@@ -371,15 +371,61 @@ class PerfScenarioViewSet(viewsets.ModelViewSet):
             base_url_mode = 'keep'
         base_url = (request.data.get('base_url') or '').strip()
 
+        from apps.api_testing.environment_resolver import (
+            BASE_URL_PREFIX_RE, EnvironmentResolver, resolve_request_base,
+        )
         from apps.api_testing.models import ApiRequest
 
+        # Imported requests must belong to projects accessible to the caller.
         api_requests = list(ApiRequest.objects.filter(
-            id__in=request_ids, request_type='HTTP'))
+            db_models.Q(collection__project__owner=request.user)
+            | db_models.Q(collection__project__members=request.user),
+            id__in=request_ids, request_type='HTTP',
+            collection__project__is_deleted=False,
+        ).select_related('collection').distinct())
         if not api_requests:
             return Response({'error': '未找到可导入的 HTTP 接口用例（WebSocket 用例不支持压测）'},
                             status=status.HTTP_400_BAD_REQUEST)
 
-        order_base = (scenario.steps.aggregate(m=db_models.Max('order'))['m'] or -1) + 1
+        environment_id = request.data.get('environment_id')
+        snapshot = None
+        if environment_id:
+            project_ids = {api.collection.project_id for api in api_requests}
+            if len(project_ids) != 1:
+                return Response({'error': '选择环境时，接口必须属于同一个项目'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            project_id = next(iter(project_ids))
+            environment = EnvironmentResolver.resolve(environment_id, user=request.user, project_id=project_id)
+            snapshot = EnvironmentResolver.snapshot(environment, user=request.user, project_id=project_id)
+
+        # Resolve named base URLs before any steps are saved. Unknown leading
+        # variables need explicit handling because the performance engine does not
+        # have the API environment's variable namespace.
+        imported_urls = {}
+        scenario_variables = {item.get('name') for item in (scenario.variables or []) if isinstance(item, dict)}
+        for api in api_requests:
+            path = api.url or ''
+            match = BASE_URL_PREFIX_RE.match(path)
+            if match:
+                token = match.group(2)
+                name = token.split('.', 1)[1] if token.startswith(('env.', 'vars.')) else token
+                if name == 'base_url':
+                    path = '{{base_url}}' + path[match.end():]
+                elif name not in ('baseUrl', 'base-url'):
+                    if snapshot and name in snapshot['base_urls']:
+                        selected, rest = resolve_request_base(path, default_base_url=snapshot['base_url'],
+                                                              base_urls=snapshot['base_urls'])
+                        path = selected.rstrip('/') + ('/' + rest.lstrip('/') if rest else '')
+                    elif name in scenario_variables and not token.startswith('env.'):
+                        # The performance engine resolves scenario variables without a namespace.
+                        path = (match.group(1) or '') + '{{' + name + '}}' + path[match.end():]
+                    else:
+                        return Response({'error': f'接口「{api.name}」的前缀 {token} 无法确定，请选择配置该前置URL的接口环境或先调整路径'},
+                                        status=status.HTTP_400_BAD_REQUEST)
+            imported_urls[api.pk] = path
+
+        max_order = scenario.steps.aggregate(m=db_models.Max('order'))['m']
+        order_base = 0 if max_order is None else max_order + 1
         body_type_map = {
             'json': 'JSON', 'raw': 'RAW', 'xml': 'XML',
             'form-data': 'FORM', 'x-www-form-urlencoded': 'FORM', 'none': 'NONE',
@@ -423,7 +469,7 @@ class PerfScenarioViewSet(viewsets.ModelViewSet):
 
             # keep 模式：把字面 base_url/ 前缀归一化为 {{base_url}}/，
             # 运行时由 VariableContext 解析场景 env_config.base_url。
-            step_url = api.url
+            step_url = imported_urls[api.pk]
             if base_url_mode == 'replace':
                 step_url = rewrite_base_url_token(step_url, base_url)
             else:
@@ -455,16 +501,13 @@ class PerfScenarioViewSet(viewsets.ModelViewSet):
                     f'接口「{api.name}」含 {len(step_files)} 个文件字段（{field_names}），'
                     f'文件内容无法随导入携带，请在压测步骤中手动上传文件')
 
-        PerfScenarioStep.objects.bulk_create(created)
-
-        # keep 模式：把用户填的 base_url 落到场景 env_config.base_url，使 {{baseUrl}} 能解析。
-        if base_url_mode == 'keep' and base_url:
-            env = scenario.env_config or {}
-            if not isinstance(env, dict):
-                env = {}
-            env['base_url'] = base_url
-            scenario.env_config = env
-            scenario.save(update_fields=['env_config'])
+        # Steps and scenario configuration must commit together.
+        with transaction.atomic():
+            PerfScenarioStep.objects.bulk_create(created)
+            if base_url_mode == 'keep' and base_url:
+                env = scenario.env_config if isinstance(scenario.env_config, dict) else {}
+                scenario.env_config = {**env, 'base_url': base_url}
+                scenario.save(update_fields=['env_config'])
 
         log_operation('UPDATE', 'SCENARIO', scenario.id, scenario.name, request.user,
                       description=f'从接口用例导入 {len(created)} 个步骤')

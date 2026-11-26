@@ -52,6 +52,12 @@
       <!-- 基础地址（baseUrl）配置：让导入的 {{baseUrl}}/path 可选、可配 -->
       <el-divider content-position="left">{{ t('performanceTesting.importApi.baseUrlTitle') }}</el-divider>
       <el-form label-width="110px" class="base-url-form">
+        <el-form-item :label="t('performanceTesting.importApi.sourceEnvironment')">
+          <el-select v-model="environmentId" clearable :placeholder="t('performanceTesting.importApi.selectEnvironment')" style="width: 100%">
+            <el-option v-for="env in environments" :key="env.id" :label="env.name" :value="env.id" />
+          </el-select>
+          <div class="form-tip">{{ t('performanceTesting.importApi.environmentTip') }}</div>
+        </el-form-item>
         <el-form-item :label="t('performanceTesting.importApi.baseUrlModeLabel')">
           <el-radio-group v-model="baseUrlMode">
             <el-radio value="keep">
@@ -118,7 +124,7 @@
 import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { getApiProjects, getApiRequests, getApiCollections } from '@/api/api-testing'
+import { getApiProjects, getApiRequests, getApiCollections, getEnvironments } from '@/api/api-testing'
 import { importStepsFromApi, getPerfScenario } from '@/api/performance-testing'
 
 // 导入 URL 中常见的 baseUrl 变量引用，仅用于在界面上展示（避免写进 i18n 触发插值陷阱）
@@ -133,6 +139,8 @@ const emit = defineEmits(['update:modelValue', 'imported'])
 const { t } = useI18n()
 const projects = ref([])
 const projectId = ref(null)
+const environmentId = ref(null)
+const environments = ref([])
 const requests = ref([])
 const filteredRequests = ref([])
 const keyword = ref('')
@@ -162,12 +170,20 @@ function toggleExpand(id) {
 // 同时折叠路径中的冗余双斜杠（保留 scheme 的 ://），与后端导入规整保持一致。
 function displayUrl(r) {
   let url = (r && r.url) || ''
+  const env = environments.value.find(item => item.id === environmentId.value)
+  const prefix = url.match(/^\/?\{\{\s*(?:(?:env|vars)\.)?([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}/)
+  const named = env?.extra_base_urls?.find(item => item.name === prefix?.[1])
+  if (named) {
+    const rest = url.slice(prefix[0].length).replace(/^\/+/, '')
+    url = named.url.replace(/\/+$/, '') + (rest ? `/${rest}` : '')
+  }
   const base = (baseUrlValue.value || '').trim().replace(/\/+$/, '')
   if (base) {
-    url = url.replace(/^\s*\/?(?:\{\{\s*base[_-]?url\s*\}\}|base[_-]?url(?=\/|$))\s*/i, (m) => {
-      const rest = url.slice(m.length).replace(/^\/+/, '')
-      return rest ? `${base}/${rest}` : base
-    })
+    const match = url.match(/^\s*\/?(?:\{\{\s*(?:(?:env|vars)\.)?base[_-]?url\s*\}\}|base[_-]?url(?=\/|$))\s*/i)
+    if (match) {
+      const rest = url.slice(match[0].length).replace(/^\/+/, '')
+      url = rest ? `${base}/${rest}` : base
+    }
   }
   // 折叠冗余双斜杠（保留 :// ）
   return url.replace(/(?<!:)\/{2,}/g, '/')
@@ -203,22 +219,19 @@ const candidateBaseUrls = computed(() => {
 })
 
 // 预览：取首个含 baseUrl 变量（或字面 base_url/ 前缀）的已选接口，按当前配置展示其解析结果
-const BASE_URL_PREFIX_RE = /^\s*\/?(?:\{\{\s*base[_-]?url\s*\}\}|base[_-]?url(?=\/|$))\s*/i
+const BASE_URL_PREFIX_RE = /^\s*\/?(?:\{\{\s*(?:(?:env|vars)\.)?base[_-]?url\s*\}\}|base[_-]?url(?=\/|$))\s*/i
 const previewUrl = computed(() => {
   const sample = requests.value.find(
     (r) => selectedIds.value.includes(r.id) && BASE_URL_PREFIX_RE.test(r.url || '')
   )
   if (!sample || !baseUrlValue.value) return ''
-  const m = sample.url.match(BASE_URL_PREFIX_RE)
-  let rest = sample.url.slice(m[0].length)
-  let base = baseUrlValue.value.replace(/\/+$/, '')
-  if (rest.startsWith('/')) rest = rest.slice(1)
-  return rest ? `${base}/${rest}` : base
+  return displayUrl(sample)
 })
 
 watch(() => props.modelValue, (v) => {
   if (v) {
     selectedIds.value = []
+    environmentId.value = null
     asSetup.value = false
     keyword.value = ''
     baseUrlMode.value = 'keep'
@@ -247,21 +260,48 @@ async function loadScenario() {
   } catch (e) { /* ignore */ }
 }
 
+let requestLoadVersion = 0
+
+async function loadAllEnvironments(params) {
+  const items = []
+  let page = 1
+  while (page) {
+    const response = await getEnvironments({ ...params, page, page_size: 500 })
+    const data = response.data
+    items.push(...(data.results || data || []))
+    page = data.next ? page + 1 : 0
+  }
+  return items
+}
+
 async function loadRequests() {
-  if (!projectId.value) { requests.value = []; filteredRequests.value = []; collectionBaseUrls.value = []; return }
+  const version = ++requestLoadVersion
+  const selectedProject = projectId.value
+  selectedIds.value = []
+  environmentId.value = null
+  environments.value = []
+  if (!projectId.value) { loading.value = false; requests.value = []; filteredRequests.value = []; collectionBaseUrls.value = []; return }
   loading.value = true
   try {
-    const res = await getApiRequests({ project: projectId.value, page_size: 500 })
+    const [globalEnvs, localEnvs] = await Promise.all([
+      loadAllEnvironments({ scope: 'GLOBAL' }),
+      loadAllEnvironments({ scope: 'LOCAL', project: selectedProject })
+    ])
+    if (version !== requestLoadVersion) return
+    environments.value = [...globalEnvs, ...localEnvs]
+    const res = await getApiRequests({ project: selectedProject, page_size: 500 })
+    if (version !== requestLoadVersion) return
     requests.value = res.data.results || res.data || []
     filterRequests()
     // 顺带收集来源集合的 base_url，作为 replace 模式的候选
-    const cres = await getApiCollections({ project: projectId.value, page_size: 200 })
+    const cres = await getApiCollections({ project: selectedProject, page_size: 200 })
+    if (version !== requestLoadVersion) return
     const cols = cres.data.results || cres.data || []
     collectionBaseUrls.value = cols.map((c) => c.base_url).filter(Boolean)
   } catch (e) {
-    ElMessage.error('加载接口用例失败')
+    if (version === requestLoadVersion) ElMessage.error('加载接口用例失败')
   } finally {
-    loading.value = false
+    if (version === requestLoadVersion) loading.value = false
   }
 }
 
@@ -279,6 +319,7 @@ async function confirm() {
   try {
     const res = await importStepsFromApi(props.scenarioId, {
       request_ids: selectedIds.value,
+      environment_id: environmentId.value,
       as_setup: asSetup.value,
       base_url_mode: baseUrlMode.value,
       base_url: (baseUrlValue.value || '').trim(),

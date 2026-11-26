@@ -474,15 +474,17 @@ def execute_api_request(api_request, environment, executed_by, scheduled_task=No
 
     与单接口页的「发送」共用环境校验、变量解析和发送逻辑，不再自带一套替换规则。
     """
-    from .request_executor import execute_request, resolve_request
+    from .request_executor import execute_request, resolve_scoped_request
     from .scenario_executor import _validation_message
 
     try:
         project_id = api_request.collection.project_id if api_request.collection_id else None
         snapshot = EnvironmentResolver.snapshot(
             environment, user=executed_by, project_id=project_id)
-        dto = resolve_request(request_from_model(api_request), snapshot['variables'])
-        sent = execute_request(dto, base_url=snapshot['base_url'])
+        dto, base_url = resolve_scoped_request(
+            request_from_model(api_request), base_url=snapshot['base_url'],
+            base_urls=snapshot.get('base_urls'), variables=snapshot['variables'])
+        sent = execute_request(dto, base_url=base_url)
         response = sent['response']
         response_time = sent['response_time']
 

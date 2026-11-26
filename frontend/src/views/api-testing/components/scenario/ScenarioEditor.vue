@@ -409,7 +409,11 @@ const selectedHasElse = computed(() => {
 })
 const selectedEnvironment = computed(() => {
   const env = props.environments.find(item => String(item.id) === String(props.environmentId))
-  return env ? { base_url: env.base_url, variables: env.variables || {} } : null
+  return env ? {
+    base_url: env.base_url,
+    extra_base_urls: env.extra_base_urls || [],
+    variables: env.variables || {}
+  } : null
 })
 // 把集合与接口组装成与接口树一致的层级结构，供单选导入使用。
 function buildApiRequestTree(collections, requests) {

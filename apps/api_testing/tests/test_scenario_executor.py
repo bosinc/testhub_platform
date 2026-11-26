@@ -152,6 +152,33 @@ class HttpStepTests(SimpleTestCase):
         self.assertIn('vars.absent', outcome['results'][0]['error'])
         self.assertEqual(transport.calls, [])
 
+    def test_steps_may_address_different_named_base_urls(self):
+        environment = {
+            'base_url': 'https://api.example.com', 'base_urls': {
+                'pay_host': 'https://pay.example.com/v1'},
+            'variables': {'pay_host': 'https://pay.example.com/v1'},
+        }
+        transport = fake_transport(FakeResponse({}))
+        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+            _, outcome = run([
+                http_node(url='/login', position=0),
+                http_node(url='{{pay_host}}/orders', position=1),
+            ], environment=environment)
+        self.assertEqual(outcome['passed'], 2)
+        self.assertEqual([call['base_url'] for call in transport.calls],
+                         ['https://api.example.com', 'https://pay.example.com/v1'])
+        # The prefix must be gone before resolution, not substituted into the path.
+        self.assertEqual([call['dto']['url'] for call in transport.calls], ['/login', '/orders'])
+
+    def test_prefix_to_a_name_the_environment_lacks_fails_before_sending(self):
+        environment = {'base_url': 'https://api.example.com', 'base_urls': {}, 'variables': {}}
+        transport = fake_transport(FakeResponse({}))
+        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+            _, outcome = run([http_node(url='{{pay_host}}/orders')], environment=environment)
+        self.assertEqual(outcome['failed'], 1)
+        self.assertIn('pay_host', outcome['results'][0]['error'])
+        self.assertEqual(transport.calls, [])
+
     def test_vars_placeholder_prefers_run_variables_then_falls_back_to_environment(self):
         environment = {'base_url': 'https://api.example.com', 'variables': {'tenant': 'from-env'}}
         for variables, expected in (({'tenant': 'from-vars'}, '/from-vars/users'), ({}, '/from-env/users')):

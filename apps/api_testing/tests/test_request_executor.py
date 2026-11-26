@@ -326,6 +326,52 @@ class RequestViewTests(TestCase):
         self.assertEqual(response.data['url'],
                          'https://test.example.com/api/v1/users/42')
 
+    def test_preview_and_execute_use_named_base_url_prefix(self):
+        self.environment.extra_base_urls = [{'name': 'pay_host', 'url': 'https://pay.example.com/v1'}]
+        self.environment.save(update_fields=['extra_base_urls'])
+        self.api_request.url = '{{pay_host}}/orders/{id}'
+        self.api_request.path_params = [entry('id', '7')]
+        self.api_request.save()
+        url = f'/api/api-testing/requests/{self.api_request.id}/'
+        expected = 'https://pay.example.com/v1/orders/7'
+
+        response = self.client.post(
+            f'{url}preview-url/', {'environment_id': self.environment.id}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['url'], expected)
+
+        answer = Mock(status_code=200, headers={}, text='ok', request=None)
+        with patch('requests.Session.request', return_value=answer) as sender:
+            response = self.client.post(
+                f'{url}execute/', {'environment_id': self.environment.id}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(sender.call_args.kwargs['url'], expected)
+
+    def test_execute_prefix_to_unconfigured_name_returns_400_without_sending(self):
+        self.api_request.url = '{{pay_host}}/orders'
+        self.api_request.save(update_fields=['url'])
+        with patch('requests.Session.request') as sender:
+            response = self.client.post(
+                f'/api/api-testing/requests/{self.api_request.id}/execute/',
+                {'environment_id': self.environment.id}, format='json')
+        self.assertEqual(response.status_code, 400)
+        sender.assert_not_called()
+        self.assertFalse(RequestHistory.objects.exists())
+
+    def test_debug_step_uses_a_named_base_url_prefix(self):
+        self.environment.extra_base_urls = [{'name': 'pay_host', 'url': 'https://pay.example.com/v1'}]
+        self.environment.save(update_fields=['extra_base_urls'])
+        scenario = ScenarioCase.objects.create(
+            project=self.project, name='场景', created_by=self.user)
+        answer = Mock(status_code=200, headers={}, text='ok', request=None)
+        with patch('requests.Session.request', return_value=answer) as sender:
+            response = self.client.post(
+                f'/api/api-testing/scenario-cases/{scenario.id}/debug-step/',
+                {'environment_id': self.environment.id,
+                 'request': {'url': '{{pay_host}}/orders'}}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(sender.call_args.kwargs['url'], 'https://pay.example.com/v1/orders')
+
     def test_preview_url_requires_environment(self):
         response = self.client.post(
             f'/api/api-testing/requests/{self.api_request.id}/preview-url/', {}, format='json')

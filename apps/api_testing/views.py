@@ -61,10 +61,10 @@ from .utils import (
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
 from .importers import parse_collection
-from .environment_resolver import EnvironmentResolver
+from .environment_resolver import EnvironmentResolver, resolve_request_base
 from .request_dto import REQUEST_FIELDS, normalize_request, request_from_model
 from .request_executor import (
-    build_transport, execute_request, resolve_request, response_body_preview)
+    build_transport, execute_request, resolve_scoped_request, response_body_preview)
 from .scenario_variables import VariableScope
 from apps.core.task_queue import enqueue_task
 from apps.core.notification_templates import render_notification, status_text
@@ -898,8 +898,14 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
         """Return the final address for the submitted draft; the backend owns addressing."""
         api_request = self.get_object()
         snapshot = self._environment_snapshot(request, api_request)
-        transport = build_transport(self._resolve_draft(request, api_request),
-                                    base_url=snapshot['base_url'], variables=snapshot['variables'])
+        draft = self._resolve_draft(request, api_request)
+        # build_transport resolves variables itself, so the prefix has to come
+        # off the draft before that call, not inside it.
+        base_url, path = resolve_request_base(
+            draft.get('url'), default_base_url=snapshot['base_url'],
+            base_urls=snapshot.get('base_urls'))
+        transport = build_transport({**draft, 'url': path}, base_url=base_url,
+                                    variables=snapshot['variables'])
         return Response({'url': transport['url'], 'environment_id': snapshot['id']})
 
     @action(detail=True, methods=['post'])
@@ -909,10 +915,12 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
         # Preflight failures (missing environment, no permission, invalid address)
         # are raised as API exceptions so nothing is sent and no history is written.
         snapshot = self._environment_snapshot(request, api_request)
-        dto = resolve_request(self._resolve_draft(request, api_request), snapshot['variables'])
-        transport = build_transport(dto, base_url=snapshot['base_url'])
+        dto, base_url = resolve_scoped_request(
+            self._resolve_draft(request, api_request), base_url=snapshot['base_url'],
+            base_urls=snapshot.get('base_urls'), variables=snapshot['variables'])
+        transport = build_transport(dto, base_url=base_url)
         try:
-            result = execute_request(dto, base_url=snapshot['base_url'])
+            result = execute_request(dto, base_url=base_url)
             response = result['response']
             response_time = result['response_time']
 
@@ -1459,10 +1467,12 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
                 environment, user=request.user, project_id=scenario_case.project_id)
             # Same scope as a real run minus earlier step outputs, so assertions
             # and extractors see resolved values too.
-            dto = resolve_request(normalize_request(payload), VariableScope(
-                environment=snapshot.get('variables') or {},
-                variables=scenario_case.variables or {}))
-            result = execute_request(dto, base_url=snapshot['base_url'])
+            dto, base_url = resolve_scoped_request(
+                normalize_request(payload), base_url=snapshot['base_url'],
+                base_urls=snapshot.get('base_urls'), variables=VariableScope(
+                    environment=snapshot.get('variables') or {},
+                    variables=scenario_case.variables or {}))
+            result = execute_request(dto, base_url=base_url)
             response = result['response']
             for assertion in dto['assertions']:
                 if assertion.get('type') == 'response_time':

@@ -107,19 +107,112 @@ export async function serializeRequestDraft(source) {
 
 export function validateBaseUrl(value, allowEmpty = false) {
   if (!value) return allowEmpty
+  if (typeof value !== 'string') return false
+  // Whitespace/control characters and backslashes never belong in an address.
+  if (/[\s\x00-\x1f\x7f-\x9f\\]/.test(value)) return false
+  if (/[?#]/.test(value)) return false
+  if (value.includes('{') || value.includes('}')) return false
+  // Check the raw text too: the URL constructor would silently resolve a
+  // traversal segment and hide it from the path check below.
+  let raw = value
+  for (let pass = 0; pass < 5; pass += 1) {
+    let decoded
+    try {
+      decoded = decodeURIComponent(raw)
+    } catch {
+      return false
+    }
+    if (decoded === raw) break
+    raw = decoded
+  }
+  if (raw.split('/').includes('..') || raw.includes('{') || raw.includes('}')) return false
+  let url
   try {
-    const url = new URL(value)
-    return ['http:', 'https:'].includes(url.protocol) && !!url.hostname && !url.username && !url.password &&
-      !url.search && !url.hash && !/[?#]/.test(value) && !/\{\{|\s/.test(value)
+    url = new URL(value)
   } catch {
     return false
   }
+  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) return false
+  if (url.username || url.password || url.search || url.hash) return false
+  if (url.port) {
+    const port = Number(url.port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false
+  }
+  if (!isValidHost(url.hostname)) return false
+  if ((url.pathname || '').split('/').includes('..')) return false
+  return true
+}
+
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+// Mirrors the backend's host rule: bracketed IPv6, ``localhost``, IPv4, or a
+// dotted domain whose labels are alphanumeric-with-dashes and whose TLD is at
+// least two characters. Single-label and underscored hosts are rejected.
+function isValidHost(host) {
+  if (!host) return false
+  if (host.startsWith('[')) return true
+  if (host.toLowerCase() === 'localhost') return true
+  if (IPV4_RE.test(host)) return true
+  const labels = host.replace(/\.$/, '').split('.')
+  if (labels.length < 2) return false
+  const labelRe = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
+  if (!labels.every(label => labelRe.test(label))) return false
+  return /^[a-z]{2,63}$/i.test(labels[labels.length - 1]) ||
+    /^xn--[a-z0-9]{1,59}$/i.test(labels[labels.length - 1])
+}
+
+// A leading ``{{name}}`` (bare, ``env.`` or ``vars.``-namespaced) optionally
+// preceded by one slash is a base-URL prefix. Everything else stays a path.
+const BASE_PREFIX_RE = /^(\/)?\{\{\s*((?:(?:env|vars)\.)?[A-Za-z0-9_.\-[\]]+)\s*\}\}/
+
+export function splitBaseUrlPrefix(url) {
+  const text = String(url ?? '')
+  const match = BASE_PREFIX_RE.exec(text)
+  if (!match) return { name: '', rest: text }
+  return { name: match[2].replace(/^(?:env|vars)\./, ''), rest: text.slice(match[0].length) }
+}
+
+// Only configured base URL names are removed; ordinary path variables remain.
+export function rewriteBaseUrlPrefix(url, name, environment) {
+  const prefix = splitBaseUrlPrefix(url)
+  const extra = extraBaseUrlMap(environment)
+  const isPrefix = prefix.name === 'base_url' || Object.hasOwn(extra, prefix.name)
+  const rest = isPrefix ? prefix.rest : String(url ?? '')
+  return name === 'base_url' || !name ? rest : `{{${name}}}${rest}`
+}
+
+// Extra base URLs are stored as ``[{name, url}]``; expose a name->url map.
+export function extraBaseUrlMap(environment) {
+  const entries = environment?.extra_base_urls
+  if (!Array.isArray(entries)) return {}
+  return Object.fromEntries(entries
+    .filter(entry => entry && entry.name && entry.url)
+    .map(entry => [entry.name, entry.url]))
+}
+
+// Which base URL a draft would use, given the environment and path prefix. A
+// leading name that the environment does not define is an ordinary variable, so
+// the default base URL stays in effect.
+export function effectiveBaseUrl(draft, environment) {
+  const { name } = splitBaseUrlPrefix(draft?.url)
+  if (name && name !== 'base_url') {
+    const extra = extraBaseUrlMap(environment)
+    if (Object.hasOwn(extra, name)) return extra[name]
+  }
+  return environment?.base_url || ''
 }
 
 // This is a display-only estimate. The backend owns variable resolution and final addressing.
 export function previewRequestUrl(draft, environment) {
-  if (!validateBaseUrl(environment?.base_url)) return ''
-  let path = String(draft.url || '')
+  const { name, rest } = splitBaseUrlPrefix(draft?.url)
+  const extra = extraBaseUrlMap(environment)
+  // Only a name the environment actually defines is a prefix. A leading name it
+  // does not define is a variable whose value is unknown here, so no address can
+  // be shown; names elsewhere in the path are left as written, as before.
+  const isPrefix = Boolean(name) && (name === 'base_url' || Object.hasOwn(extra, name))
+  if (name && !isPrefix) return ''
+  const base = effectiveBaseUrl(draft, environment)
+  if (!validateBaseUrl(base)) return ''
+  let path = isPrefix ? rest : String(draft?.url ?? '')
   if (/^[a-z][\w+.-]*:/i.test(path) || path.startsWith('//') || /[?#]/.test(path)) return ''
   for (const row of draft.path_params || []) {
     if (row.enabled !== false && row.key) path = path.split(`{${row.key}}`).join(encodeURIComponent(String(row.value)))
@@ -129,13 +222,13 @@ export function previewRequestUrl(draft, environment) {
   } catch {
     return ''
   }
-  let base = environment.base_url.replace(/\/+$/, '')
-  if (draft.request_type === 'WEBSOCKET') base = base.replace(/^http/, 'ws')
+  let cleanBase = String(base).replace(/\/+$/, '')
+  if (draft.request_type === 'WEBSOCKET') cleanBase = cleanBase.replace(/^http/, 'ws')
   const query = new URLSearchParams()
   for (const row of draft.params || []) {
     if (row.enabled !== false && row.key) query.append(row.key, String(row.value))
   }
-  return `${base}/${path.replace(/^\/+/, '')}${query.size ? `?${query}` : ''}`
+  return `${cleanBase}/${path.replace(/^\/+/, '')}${query.size ? `?${query}` : ''}`
 }
 
 export function curlModelToDraft(model) {

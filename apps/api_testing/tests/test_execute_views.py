@@ -208,6 +208,21 @@ class ScheduledExecutionAssociationTests(TestCase):
         self.assertFalse(RequestHistory.objects.exists())
 
     @patch('requests.Session.request')
+    def test_scheduled_request_uses_a_named_base_url_prefix(self, send):
+        from ..utils import execute_api_request
+
+        send.return_value = SimpleNamespace(status_code=200, headers={}, text='ok', request=None)
+        self.environment.extra_base_urls = [{'name': 'pay_host', 'url': 'https://pay.example.com/v1'}]
+        self.environment.save(update_fields=['extra_base_urls'])
+        self.request.url = '{{pay_host}}/orders'
+        self.request.save(update_fields=['url'])
+
+        result = execute_api_request(self.request, self.environment, self.user)
+
+        self.assertTrue(result['success'])
+        self.assertEqual(send.call_args.kwargs['url'], 'https://pay.example.com/v1/orders')
+
+    @patch('requests.Session.request')
     def test_scheduled_request_task_fails_when_an_assertion_does_not_pass(self, send):
         """请求发出去不等于通过：任一断言未通过，该请求和整个任务都算失败。"""
         from ..views import ScheduledTaskViewSet

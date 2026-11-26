@@ -5,6 +5,7 @@
       v-bind="$attrs"
       :model-value="modelValue"
       :environment="environment"
+      :show-base-url-tag="showBaseUrlTag"
       @update:model-value="emit('update:modelValue', $event)"
     >
       <template v-for="(_, name) in $slots" #[name]="slotProps">
@@ -25,7 +26,8 @@ defineOptions({ inheritAttrs: false })
 defineProps({
   modelValue: { type: Object, required: true },
   environment: { type: Object, default: null },
-  response: { type: Object, default: null }
+  response: { type: Object, default: null },
+  showBaseUrlTag: { type: Boolean, default: true }
 })
 const emit = defineEmits(['update:modelValue'])
 const editorRef = ref(null)

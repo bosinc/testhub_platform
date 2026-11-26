@@ -339,6 +339,9 @@ export default {
 
   // ---------- Import from API testing ----------
   importApi: {
+    sourceEnvironment: 'Source API environment',
+    selectEnvironment: 'Select an environment to resolve named base URLs',
+    environmentTip: 'Named base URLs are saved from the selected environment and do not update automatically. The default address is configured below.',
     title: 'Import steps from API testing',
     tip: 'Generate load steps from existing API cases. Later changes are not synced.',
     selectProject: 'API testing project',

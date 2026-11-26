@@ -1262,6 +1262,19 @@ class CreateApiRequestToolTest(BaseFixture):
         self.assertEqual(api_request.body, {'username': 'admin'})
         self.assertEqual(api_request.created_by_id, self.user.id)
 
+    def test_validates_request_paths(self):
+        for url in ('https://example.com/path', '/path?query=1'):
+            preview = mcp_tools.preview_create_api_request(
+                self.ctx, project_id=self.api_project.id,
+                data={'name': '接口', 'url': url, 'collection_id': self.collection.id})
+            with self.assertRaises(ToolError):
+                mcp_tools.confirm_create_api_request(self.ctx, preview['confirm_token'])
+        preview = mcp_tools.preview_create_api_request(
+            self.ctx, project_id=self.api_project.id,
+            data={'name': '接口', 'url': '{{pay_host}}/orders', 'collection_id': self.collection.id})
+        result = mcp_tools.confirm_create_api_request(self.ctx, preview['confirm_token'])
+        self.assertEqual(ApiRequest.objects.get(pk=result['request_id']).url, '{{pay_host}}/orders')
+
     def test_creates_collection_when_name_missing(self):
         preview = mcp_tools.preview_create_api_request(
             self.ctx, project_id=self.api_project.id,
@@ -1469,6 +1482,20 @@ class ApiRequestQueryToolTest(BaseFixture):
         item = next(i for i in result['items'] if i['id'] == self.profile_request.id)
         self.assertEqual(item['collection_id'], self.child_collection.id)
         self.assertEqual(item['collection_name'], '子目录')
+
+    def test_list_environments_respects_project_access_and_omits_variables(self):
+        from apps.api_testing.models import Environment
+        env = Environment.objects.create(
+            name='环境', scope='LOCAL', project=self.api_project, created_by=self.user,
+            base_url='https://api.example.com', variables={'secret': 'secret-value'},
+            extra_base_urls=[{'name': 'pay_host', 'url': 'https://pay.example.com'}])
+        result = mcp_tools.list_api_environments(self.ctx, project_id=self.api_project.id)
+        item = next(item for item in result['items'] if item['id'] == env.id)
+        self.assertEqual(item['extra_base_urls'][0]['name'], 'pay_host')
+        self.assertNotIn('variables', item)
+        foreign = ApiProject.objects.create(name='foreign', owner=self.other, project_type='HTTP')
+        with self.assertRaises(ToolError):
+            mcp_tools.list_api_environments(self.ctx, project_id=foreign.id)
 
     def test_invalid_method_rejected(self):
         with self.assertRaises(ToolError):

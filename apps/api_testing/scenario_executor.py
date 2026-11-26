@@ -20,7 +20,7 @@ from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from .models import TestExecution
-from .request_executor import execute_request, resolve_request
+from .request_executor import execute_request, resolve_scoped_request
 from .scenario_variables import (
     MISSING,
     VariableResolutionError,
@@ -219,6 +219,9 @@ class ScenarioExecutor:
         self.user = user
         self.environment = environment or {}
         self.base_url = (self.environment.get('base_url') or '').rstrip('/')
+        # Each step may address a different named base URL, so the split happens
+        # per step rather than once for the run.
+        self.base_urls = self.environment.get('base_urls') or {}
         self.scope = scope or VariableScope(
             environment=self.environment.get('variables') or {},
             variables=variables or {},
@@ -500,8 +503,10 @@ def _http_step(executor, node):
     started = _monotonic()
     request_dto = node.get('config', {}).get('request') or {}
     try:
-        resolved = resolve_request(request_dto, executor.scope)
-        sent = execute_request(resolved, base_url=executor.base_url, session=executor.session)
+        resolved, base_url = resolve_scoped_request(
+            request_dto, base_url=executor.base_url,
+            base_urls=executor.base_urls, variables=executor.scope)
+        sent = execute_request(resolved, base_url=base_url, session=executor.session)
     except VariableResolutionError as exc:
         executor._record(node, ERROR, error=str(exc), started=started)
         return executor._fail(str(exc))
@@ -858,6 +863,7 @@ def execute_scenario_tree(scenario, environment, user, execution=None, cancel_ch
     # the environment do not retroactively change a finished report.
     execution.environment_snapshot = {
         'id': snapshot['id'], 'base_url': snapshot['base_url'],
+        'base_urls': snapshot.get('base_urls') or {},
         'variables': sorted(snapshot['variables'] or {}),
     }
     execution.heartbeat_at = timezone.now()

@@ -7,7 +7,7 @@ import { transform } from 'esbuild'
 import { createRenderer, defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { ElInput, ElInputNumber, ID_INJECTION_KEY } from 'element-plus'
-import { BODY_TYPES, REQUEST_FIELDS, canonicalRows, cloneDraft, createRequestDraft, curlModelToDraft, previewRequestUrl, serializeRequestDraft, validateBaseUrl } from '../../utils/requestDraft.js'
+import { BODY_TYPES, REQUEST_FIELDS, canonicalRows, cloneDraft, createRequestDraft, curlModelToDraft, effectiveBaseUrl, extraBaseUrlMap, previewRequestUrl, rewriteBaseUrlPrefix, serializeRequestDraft, splitBaseUrlPrefix, validateBaseUrl } from '../../utils/requestDraft.js'
 import zh from '../../locales/lang/zh-cn/api-testing.js'
 import en from '../../locales/lang/en/api-testing.js'
 
@@ -68,7 +68,7 @@ const { default: VariableExtractorEditor } = await import(await compileFile('./V
 const { RequestModelParser } = await import(await compileFile('../../utils/requestModel.ts'))
 const { CodeGenerator } = await import(await compileFile('../../utils/codeGenerator.ts'))
 const { default: InterfaceManagement } = await import(await compileFile('../../views/api-testing/InterfaceManagement.vue', 'selectRequest, requestDraft, selectedRequest, selectedEnvironment, environments, selectedProject, sendRequest, saveRequest, getBackendPreview, toggleWebSocketConnection, disconnectWebSocket, websocketConnectionStatus, websocketMessageType, websocketMessageContent, websocketBinaryFile, sendWebSocketMessage, createEmptyRequest, curlPreview, applyCurlPreview'))
-const { default: EnvironmentManagement } = await import(await compileFile('../../views/api-testing/EnvironmentManagement.vue', 'form, editEnvironment, openCreateDialog, resetForm, duplicateEnvironment, submitForm'))
+const { default: EnvironmentManagement } = await import(await compileFile('../../views/api-testing/EnvironmentManagement.vue', 'form, editEnvironment, openCreateDialog, resetForm, duplicateEnvironment, submitForm, addBaseUrl, removeBaseUrl'))
 
 function memoryNode(tag, text = '') {
   return { tag, text, props: {}, style: {}, children: [], parent: null, value: '',
@@ -169,6 +169,39 @@ test('URL参考预览保留环境基础路径、编码Path、重复Query及WS映
   for (const url of ['https://other.test/x', '//other.test', '/../x', '/%2e%2e/x', '/%', '/x?q=1']) assert.equal(previewRequestUrl({ ...draft, url }, environment), '')
   for (const base of ['', 'ftp://test.test', 'https://user:pass@test.test', 'https://test.test?q=1', 'https://test.test#x', 'https://{{host}}']) assert.equal(validateBaseUrl(base), false)
   assert.equal(validateBaseUrl('', true), true)
+})
+test('前置URL表单校验与后端3.1清单对齐', () => {
+  const accepted = ['https://api.example.com', 'http://api.example.com:8080/v1', 'http://192.168.1.10:8080',
+    'http://localhost:8000', 'https://[::1]:8443', 'https://支付.example.com', 'https://xn--fiq228c.com',
+    'https://example.com.', 'https://example.com/', 'https://api.example.com/a%20b']
+  for (const url of accepted) assert.equal(validateBaseUrl(url), true, `should accept ${url}`)
+  const rejected = ['ftp://example.com', 'example.com', 'https://example.com:99999', 'https://999.1.1.1',
+    'https://example..com', 'https://-bad-.com', 'https://example', 'http://backend:8000',
+    'http://test-server/api', 'http://api_gateway.test.com', 'https://api.example.com/a/../b',
+    'https://api.example.com/{x}', 'https://api.example.com/%7Bx%7D', 'https://api.example.com/a\\b',
+    'http://a.com:0', 'https://a.com:65536', ' https://a.com', 'https://a.com/a b',
+    'https://user:pass@example.com', 'https://example.com?q=1', 'https://example.com#x']
+  for (const url of rejected) assert.equal(validateBaseUrl(url), false, `should reject ${url}`)
+})
+test('前置URL前缀拆分与本地预览使用命名地址', () => {
+  const env = { ...environment, extra_base_urls: [{ name: 'pay_host', url: 'https://pay.example.com/v1' }] }
+  const draft = createRequestDraft({ url: '{{pay_host}}/orders', params: [row('tag', 'a')] })
+  for (const url of ['{{pay_host}}/orders', '{{env.pay_host}}/orders', '{{vars.pay_host}}/orders', '/{{pay_host}}/orders', '{{ pay_host }}/orders']) {
+    assert.deepEqual(splitBaseUrlPrefix(url), { name: 'pay_host', rest: '/orders' })
+    assert.equal(previewRequestUrl({ ...draft, url }, env), 'https://pay.example.com/v1/orders?tag=a')
+    assert.equal(effectiveBaseUrl({ ...draft, url }, env), 'https://pay.example.com/v1')
+  }
+  // A name the environment does not define, and every non-leading reference,
+  // stay ordinary path variables.
+  assert.deepEqual(splitBaseUrlPrefix('{{missing}}/orders'), { name: 'missing', rest: '/orders' })
+  assert.deepEqual(splitBaseUrlPrefix('/proxy/{{pay_host}}'), { name: '', rest: '/proxy/{{pay_host}}' })
+  assert.deepEqual(splitBaseUrlPrefix('/users'), { name: '', rest: '/users' })
+  assert.equal(previewRequestUrl({ ...draft, url: '{{missing}}/orders' }, env), '')
+  assert.equal(previewRequestUrl({ ...draft, url: '/proxy/{{pay_host}}' }, env), 'https://test.example.com/api/v1/proxy/{{pay_host}}?tag=a')
+  // ``{{base_url}}`` is an explicit spelling of the default address.
+  assert.equal(previewRequestUrl({ ...draft, url: '{{base_url}}/orders' }, env), 'https://test.example.com/api/v1/orders?tag=a')
+  assert.deepEqual(extraBaseUrlMap(env), { pay_host: 'https://pay.example.com/v1' })
+  assert.deepEqual(extraBaseUrlMap({}), {})
 })
 test('真实cURL导入保留相对path、Path/Query同名条目和host建议，不覆盖环境', async () => {
   const model = await RequestModelParser.parseCurl("curl 'https://test.example.com/v1/users/{id}?id=q&tag=a&tag=b' -H 'Content-Type: application/json' --data '{\"valid\":false}'")
@@ -447,6 +480,41 @@ test('英文编辑器显示后端确认和执行环境提示', async t => {
   assert.ok(descendants(mounted.root, node => node.text === en.requestEditor.previewHint).length)
   assert.ok(descendants(mounted.root, node => node.text === en.requestEditor.environmentRequired).length)
 })
+test('编辑器标签显示前缀选中的地址，选择后改写成简写', () => {
+  const env = { ...environment, extra_base_urls: [{ name: 'pay_host', url: 'https://pay.example.com/v1' }] }
+  // The tag follows the prefix: each spelling of the same name shows its address.
+  for (const url of ['{{pay_host}}/orders', '{{env.pay_host}}/orders', '/{{pay_host}}/orders', '{{ pay_host }}/orders']) {
+    assert.equal(effectiveBaseUrl({ url }, env), 'https://pay.example.com/v1', url)
+  }
+  assert.equal(effectiveBaseUrl({ url: '/users' }, env), environment.base_url)
+  // An unknown name is not a prefix, so the default address stays in effect.
+  assert.equal(effectiveBaseUrl({ url: '{{missing}}/orders' }, env), environment.base_url)
+  // Picking a base URL rewrites whatever prefix was there.
+  assert.equal(rewriteBaseUrlPrefix('{{pay_host}}/orders', 'report_host', env), '{{report_host}}/orders')
+  assert.equal(rewriteBaseUrlPrefix('{{env.pay_host}}/orders', 'report_host', env), '{{report_host}}/orders')
+  assert.equal(rewriteBaseUrlPrefix('/{{pay_host}}/orders', 'report_host', env), '{{report_host}}/orders')
+  assert.equal(rewriteBaseUrlPrefix('{{pay_host}}/orders', 'base_url', env), '/orders')
+  assert.equal(rewriteBaseUrlPrefix('/users', 'pay_host'), '{{pay_host}}/users')
+  assert.equal(rewriteBaseUrlPrefix('{{env.api_prefix}}/users', 'pay_host', env), '{{pay_host}}{{env.api_prefix}}/users')
+  assert.equal(effectiveBaseUrl({ url: '{{constructor}}/users' }, env), environment.base_url)
+  assert.equal(previewRequestUrl({ url: '{{constructor}}/users' }, env), '')
+})
+test('RequestEditor可隐藏环境地址标签并保留自定义URL变量输入', async t => {
+  const emitted = []
+  const mounted = await mount(t, () => h(RequestEditor, {
+    modelValue: createRequestDraft({ url: '{{custom_api_host}}/users' }),
+    environment,
+    showBaseUrlTag: false,
+    'onUpdate:modelValue': value => emitted.push(value)
+  }))
+
+  assert.equal(descendants(mounted.root, node => String(node.props.class).includes('base-url-tag')).length, 0)
+  const urlInput = mounted.components(ElInput).find(node => String(node.props.class).includes('url-input'))
+  assert.ok(urlInput)
+  urlInput.props['onUpdate:modelValue']('{{custom_api_host}}/orders')
+  await flush()
+  assert.equal(emitted.at(-1).url, '{{custom_api_host}}/orders')
+})
 test('环境base_url在编辑、保存、复制、重置、新建全路径同步', async t => {
   const calls = []
   globalThis.__foundationApi = async (method, url, data) => { calls.push({ method, url, data: cloneDraft(data) }); return { data: method === 'get' ? [] : data } }
@@ -466,4 +534,107 @@ test('环境base_url在编辑、保存、复制、重置、新建全路径同步
   page.value.form.base_url = 'https://temporary.example.com'
   page.value.openCreateDialog()
   assert.equal(page.value.form.base_url, '')
+})
+test('其他前置URL在编辑、保存、复制、重置、新建全路径同步', async t => {
+  const calls = []
+  globalThis.__foundationApi = async (method, url, data) => { calls.push({ method, url, data: cloneDraft(data) }); return { data: method === 'get' ? [] : data } }
+  const page = ref(null)
+  await mount(t, () => h(EnvironmentManagement, { ref: page }))
+  const stored = { ...environment, name: 'environment', scope: 'GLOBAL', project: null,
+    extra_base_urls: [{ name: 'pay_host', url: 'https://pay.example.com' }], variables: {} }
+  page.value.editEnvironment(stored)
+  await flush()
+  assert.deepEqual(page.value.form.extra_base_urls, [{ name: 'pay_host', url: 'https://pay.example.com' }])
+  page.value.form.extra_base_urls[0].url = 'https://pay2.example.com'
+  page.value.addBaseUrl()
+  page.value.form.extra_base_urls[1].name = 'report_host'
+  page.value.form.extra_base_urls[1].url = 'https://report.example.com'
+  await page.value.submitForm()
+  assert.deepEqual(calls.find(call => call.method === 'put').data.extra_base_urls, [
+    { name: 'pay_host', url: 'https://pay2.example.com' },
+    { name: 'report_host', url: 'https://report.example.com' }])
+  await page.value.duplicateEnvironment(stored)
+  assert.deepEqual(calls.filter(call => call.method === 'post').at(-1).data.extra_base_urls,
+    [{ name: 'pay_host', url: 'https://pay.example.com' }])
+  page.value.removeBaseUrl(0)
+  assert.deepEqual(page.value.form.extra_base_urls, [{ name: 'report_host', url: 'https://report.example.com' }])
+  page.value.resetForm()
+  assert.deepEqual(page.value.form.extra_base_urls, [])
+  page.value.form.extra_base_urls = [{ name: 'temp', url: 'https://temp.example.com' }]
+  page.value.openCreateDialog()
+  assert.deepEqual(page.value.form.extra_base_urls, [])
+})
+test('复制环境显示两种后端错误格式', async t => {
+  let response
+  globalThis.__foundationApi = async method => {
+    if (method === 'get') return { data: [] }
+    const error = new Error('rejected')
+    error.response = { status: 400, data: response }
+    throw error
+  }
+  const page = ref(null)
+  await mount(t, () => h(EnvironmentManagement, { ref: page }))
+  for (const body of [
+    { errors: { 'extra_base_urls.0.url': ['地址无效'] } },
+    { name: ['名称无效'] },
+  ]) {
+    response = body
+    uiMessages.length = 0
+    await page.value.duplicateEnvironment({ ...environment, name: 'copy', scope: 'GLOBAL', variables: {} })
+    const messages = uiMessages.filter(item => item.type === 'error')
+      .map(item => typeof item.message === 'string' ? item.message : item.message?.message || '')
+    assert.ok(messages.some(message => /地址无效|名称无效/.test(message)))
+  }
+})
+test('环境弹窗的前置URL行校验、保存与错误提示', async t => {
+  const calls = []
+  const submit = async (setup, response) => {
+    globalThis.__foundationApi = async (method, url, data) => {
+      calls.push({ method, url, data: cloneDraft(data) })
+      if (method === 'get') return { data: [] }
+      if (response) {
+        const error = new Error('rejected')
+        error.response = { status: 400, data: response }
+        throw error
+      }
+      return { data }
+    }
+    const page = ref(null)
+    await mount(t, () => h(EnvironmentManagement, { ref: page }))
+    uiMessages.length = 0
+    page.value.editEnvironment({ ...environment, name: 'env', scope: 'GLOBAL', project: null, variables: {} })
+    await flush()
+    setup(page.value)
+    await page.value.submitForm()
+    return { page, errors: uiMessages.filter(message => message.type === 'error')
+      .map(message => (typeof message.message === 'string' ? message.message : message.message?.message || '')) }
+  }
+  // A bad name, a duplicate, and an invalid address each stop the save locally.
+  for (const [setup, pattern] of [
+    [page => page.form.extra_base_urls = [{ name: '1bad', url: 'https://a.example.com' }], /变量名不合法/],
+    [page => page.form.extra_base_urls = [{ name: 'dup', url: 'https://a.example.com' }, { name: 'dup', url: 'https://b.example.com' }], /重复/],
+    [page => page.form.extra_base_urls = [{ name: 'ok', url: 'ftp://a.example.com' }], /地址无效/],
+  ]) {
+    const before = calls.length
+    const { errors } = await submit(setup)
+    assert.ok(errors.some(message => pattern.test(message)), `${pattern} not in ${errors}`)
+    assert.equal(calls.filter(call => call.method === 'put').length, 0)
+    assert.ok(calls.length >= before)
+  }
+  // A valid list is sent as ``[{name, url}]``.
+  calls.length = 0
+  await submit(page => page.form.extra_base_urls = [
+    { name: 'pay_host', url: 'https://pay.example.com' }])
+  assert.deepEqual(calls.find(call => call.method === 'put').data.extra_base_urls,
+    [{ name: 'pay_host', url: 'https://pay.example.com' }])
+  // A backend error names the row and is shown instead of the generic message.
+  const { errors } = await submit(
+    page => page.form.extra_base_urls = [{ name: 'pay_host', url: 'https://pay.example.com' }],
+    { errors: { 'extra_base_urls.0.name': ['变量名 pay_host 与环境变量同名'] } })
+  assert.ok(errors.some(message => /与环境变量同名/.test(message)))
+  assert.ok(!errors.some(message => /更新失败/.test(message)))
+  // DRF's default shape (e.g. a required field) is displayed as well.
+  const drf = await submit(() => {}, { name: ['该字段是必填项。'] })
+  assert.ok(drf.errors.some(message => /该字段是必填项/.test(message)))
+  assert.ok(!drf.errors.some(message => /更新失败/.test(message)))
 })

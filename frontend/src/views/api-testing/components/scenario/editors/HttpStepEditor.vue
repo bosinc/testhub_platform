@@ -20,6 +20,7 @@
     <RequestResponsePanel
       :model-value="request"
       :environment="environment"
+      :show-base-url-tag="false"
       :response="runtimeState?.response"
       :busy="debugging"
       @update:model-value="patch({ config: { ...node.config, request: $event } })"

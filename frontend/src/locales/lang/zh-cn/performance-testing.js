@@ -339,6 +339,9 @@ export default {
 
   // ---------- 从接口导入 ----------
   importApi: {
+    sourceEnvironment: '来源接口环境',
+    selectEnvironment: '选择环境以解析其他前置 URL',
+    environmentTip: '命名前置 URL 按所选环境导入为固定地址，后续环境变更不会同步。默认地址仍由下方配置决定。',
     title: '从接口测试导入步骤',
     tip: '选择已有的接口用例批量生成压测步骤，来源变更不会自动同步',
     selectProject: '接口测试项目',

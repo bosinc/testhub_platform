@@ -3,7 +3,7 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from datetime import datetime
 
-from .environment_resolver import validate_base_url
+from .environment_resolver import validate_base_url, validate_extra_base_urls
 from .request_dto import REQUEST_FIELDS, normalize_request, request_from_model
 
 
@@ -209,6 +209,7 @@ class ApiRequestTreeSerializer(serializers.ModelSerializer):
 class EnvironmentSerializer(serializers.ModelSerializer):
     created_by = UserSerializer(read_only=True)
     base_url = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False)
+    extra_base_urls = serializers.JSONField(required=False)
     project = serializers.PrimaryKeyRelatedField(
         queryset=ApiProject.objects.all(),
         required=False,
@@ -219,8 +220,8 @@ class EnvironmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Environment
         fields = [
-            'id', 'name', 'scope', 'project', 'project_name', 'base_url', 'variables', 'is_active',
-            'created_by', 'created_at', 'updated_at'
+            'id', 'name', 'scope', 'project', 'project_name', 'base_url', 'extra_base_urls',
+            'variables', 'is_active', 'created_by', 'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at', 'created_by', 'project_name']
 
@@ -233,6 +234,11 @@ class EnvironmentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'errors': {'project': ['局部环境变量必须关联项目']}})
         validate_base_url(attrs.get('base_url', getattr(self.instance, 'base_url', '')),
                           require_base_url=False)
+        # A half-submitted update still has to be checked against the other half
+        # that stays in the database, so both sides come from the same merge.
+        variables = attrs.get('variables', getattr(self.instance, 'variables', None))
+        extra = attrs.get('extra_base_urls', getattr(self.instance, 'extra_base_urls', None))
+        validate_extra_base_urls(extra, variables=variables)
         return attrs
 
     def to_representation(self, instance):

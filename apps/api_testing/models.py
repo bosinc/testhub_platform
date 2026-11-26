@@ -139,6 +139,11 @@ class Environment(models.Model):
     scope = models.CharField(max_length=10, choices=SCOPE_CHOICES, verbose_name='作用域')
     variables = models.JSONField(default=dict, verbose_name='环境变量')
     base_url = models.TextField(blank=True, default='', verbose_name='前置URL')
+    # Only the named extra addresses live here; the default one stays in
+    # ``base_url`` so every existing reader keeps working unchanged.
+    extra_base_urls = models.JSONField(
+        default=list, blank=True, verbose_name='其他前置URL',
+        help_text='形如 [{"name": "pay_host", "url": "https://pay.test.com"}]')
     is_active = models.BooleanField(default=False, verbose_name='是否激活')
     project = models.ForeignKey(ApiProject, on_delete=models.CASCADE, null=True, blank=True,
                                 related_name='environments', verbose_name='关联项目')

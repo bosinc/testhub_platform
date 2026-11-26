@@ -6,7 +6,22 @@
           <el-option v-for="method in methods" :key="method" :label="method" :value="method" />
         </el-select>
         <div class="url-shell">
-          <el-tag v-if="baseUrl" class="base-url-tag" type="info" :title="baseUrl">{{ baseUrl }}</el-tag>
+          <el-dropdown v-if="showBaseUrlTag && baseUrlOptions.length > 1" trigger="click" @command="selectBaseUrl">
+            <el-tag class="base-url-tag base-url-select" type="info" :title="baseUrl">{{ baseUrl }}</el-tag>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item
+                  v-for="option in baseUrlOptions"
+                  :key="option.name"
+                  :command="option.name"
+                  :class="{ 'base-url-option-active': option.name === activeBaseUrlName }"
+                >
+                  {{ option.url }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-tag v-else-if="showBaseUrlTag && baseUrl" class="base-url-tag" type="info" :title="baseUrl">{{ baseUrl }}</el-tag>
           <el-input v-model="draft.url" :placeholder="$t('apiTesting.requestEditor.pathPlaceholder', { id: '{id}' })" class="url-input" />
         </div>
       </div>
@@ -110,7 +125,7 @@ import { MagicStick } from '@element-plus/icons-vue'
 import KeyValueEditor from '@/views/api-testing/components/KeyValueEditor.vue'
 import AssertionEditor from './AssertionEditor.vue'
 import VariableExtractorEditor from './VariableExtractorEditor.vue'
-import { BODY_TYPES, cloneDraft, createRequestDraft, serializeFile } from '@/utils/requestDraft'
+import { BODY_TYPES, cloneDraft, createRequestDraft, effectiveBaseUrl, rewriteBaseUrlPrefix, serializeFile, splitBaseUrlPrefix } from '@/utils/requestDraft'
 
 const props = defineProps({
   modelValue: { type: Object, required: true }, environment: { type: Object, default: null },
@@ -118,7 +133,9 @@ const props = defineProps({
   allowedProtocols: { type: Array, default: () => ['HTTP', 'WEBSOCKET'] },
   wsStatus: { type: String, default: 'disconnected' },
   // Scenario steps reuse the editor without the single-request send button.
-  showSend: { type: Boolean, default: true }
+  showSend: { type: Boolean, default: true },
+  // Some scenario URLs use custom variables and should not imply a selected environment URL.
+  showBaseUrlTag: { type: Boolean, default: true }
 })
 const emit = defineEmits(['update:modelValue', 'send', 'wsConnect', 'wsDisconnect', 'wsSend', 'preview', 'data-factory', 'variable-helper'])
 const { t } = useI18n()
@@ -152,13 +169,31 @@ watch(() => draft.value.url, url => {
   if (missing.length) draft.value.path_params = [...draft.value.path_params, ...missing.map(key => ({ key, value: '', enabled: true, type: 'text', description: '' }))]
 }, { flush: 'sync', immediate: true })
 // The environment base URL is shown inside the path input, matching the
-// reference layout; the backend still owns the final address.
+// reference layout; the backend still owns the final address. A path prefix
+// selects one of the environment's named base URLs, so the tag shows the
+// address the request will actually use.
+const baseUrlOptions = computed(() => {
+  const options = []
+  const base = props.environment?.base_url
+  if (base) options.push({ name: 'base_url', url: base })
+  for (const entry of props.environment?.extra_base_urls || []) {
+    if (entry?.name && entry?.url) options.push({ name: entry.name, url: entry.url })
+  }
+  return options
+})
+const prefixInfo = computed(() => splitBaseUrlPrefix(draft.value.url))
+const activeBaseUrlName = computed(() => baseUrlOptions.value.some(option => option.name === prefixInfo.value.name) ? prefixInfo.value.name : 'base_url')
 const baseUrl = computed(() => {
-  const value = props.environment?.base_url
-  if (!value) return ''
-  const trimmed = String(value).replace(/\/+$/, '')
+  const resolved = effectiveBaseUrl(draft.value, props.environment)
+  if (!resolved) return ''
+  const trimmed = String(resolved).replace(/\/+$/, '')
   return draft.value.request_type === 'WEBSOCKET' ? trimmed.replace(/^http/, 'ws') : trimmed
 })
+// Picking a base URL rewrites the prefix in the shorthand the editor generates;
+// picking the default drops any existing prefix, whatever spelling it used.
+function selectBaseUrl(name) {
+  draft.value.url = rewriteBaseUrlPrefix(draft.value.url, name, props.environment)
+}
 const bodyText = computed(() => typeof draft.value.body.data === 'string' ? draft.value.body.data : JSON.stringify(draft.value.body.data, null, 2))
 function changeBodyType(type) {
   if (type === 'none') {
@@ -200,11 +235,13 @@ defineExpose({ insertText })
 .url-shell {
   display: flex; align-items: center; flex: 1; min-width: 0;
   border: 1px solid var(--el-border-color); border-radius: 0 6px 6px 0;
-  background: var(--el-fill-color-blank); overflow: hidden;
+  background: var(--el-fill-color-blank); overflow: visible;
 }
 .url-shell:focus-within { border-color: var(--el-color-primary); }
-.base-url-tag { flex: 0 1 auto; max-width: 46%; margin: 0 8px; overflow: hidden; }
-.base-url-tag :deep(.el-tag__content) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.base-url-tag { flex: 0 0 auto; margin: 0 8px; }
+.base-url-tag :deep(.el-tag__content) { white-space: nowrap; }
+.base-url-select { cursor: pointer; }
+.base-url-option-active { font-weight: 600; color: var(--el-color-primary); }
 .url-shell :deep(.el-input__wrapper) { box-shadow: none !important; background: transparent; }
 .method-select.get { --method-color: #61affe; }
 .method-select.post { --method-color: #49cc90; }

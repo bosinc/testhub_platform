@@ -769,6 +769,28 @@ def get_testcase(ctx: Context, testcase_id: int) -> dict:
     return _run_tool(ctx, 'get_testcase', {'testcase_id': testcase_id}, run)
 
 
+def list_api_environments(ctx: Context, project_id: int) -> dict:
+    """列出项目可用环境及其前置 URL，不返回普通环境变量。"""
+    def run(user):
+        from django.db.models import Q
+        from apps.api_testing.environment_resolver import EnvironmentResolver
+        from apps.api_testing.models import Environment
+
+        if not act.accessible_api_projects(user).filter(id=project_id).exists():
+            raise ToolError(f'API 项目 {project_id} 不存在或无权限')
+        items = []
+        environments = Environment.objects.filter(
+            Q(scope='GLOBAL') | Q(scope='LOCAL', project_id=project_id)).order_by('id')
+        for environment in environments:
+            EnvironmentResolver._check_access(environment, user=user, project_id=project_id)
+            items.append({'id': environment.id, 'name': environment.name,
+                          'scope': environment.scope, 'base_url': environment.base_url,
+                          'extra_base_urls': environment.extra_base_urls or []})
+        return {'items': items, 'total': len(items)}
+
+    return _run_tool(ctx, 'list_api_environments', {'project_id': project_id}, run)
+
+
 def list_api_requests(ctx: Context, project_id: int, keyword: str = '',
                       method: str = '', collection_id: int = 0,
                       limit: int = 20, offset: int = 0) -> dict:
@@ -2143,7 +2165,7 @@ ALL_TOOLS = [
     list_projects, list_test_plans, get_test_plan,
     list_reviews, get_review, get_review_comments,
     list_testcases, list_testcase_modules, get_testcase,
-    list_api_requests, get_api_request, list_api_collections, list_api_scenarios,
+    list_api_environments, list_api_requests, get_api_request, list_api_collections, list_api_scenarios,
     list_scenario_case_folders, list_api_suites,
     list_ui_cases, list_ui_case_folders, list_ui_suites, list_ui_elements,
     list_perf_scenes, get_report, analyze_failure,

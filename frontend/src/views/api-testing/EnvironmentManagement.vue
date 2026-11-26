@@ -95,8 +95,55 @@
           </el-select>
         </el-form-item>
 
-        <el-form-item :label="$t('apiTesting.requestEditor.baseUrl')" prop="base_url">
-          <el-input v-model="form.base_url" :placeholder="$t('apiTesting.requestEditor.baseUrlPlaceholder')" />
+        <el-form-item :label="$t('apiTesting.environment.baseUrls')" prop="base_url">
+          <div class="variables-editor base-urls-editor">
+            <div class="variables-header">
+              <div class="column">{{ $t('apiTesting.environment.variableName') }}</div>
+              <div class="column">{{ $t('apiTesting.environment.baseUrlValue') }}</div>
+              <div class="column">{{ $t('apiTesting.common.operation') }}</div>
+            </div>
+
+            <div class="variables-body">
+              <div class="variable-row">
+                <div class="column">
+                  <el-input :model-value="'base_url'" disabled />
+                </div>
+                <div class="column">
+                  <el-input v-model="form.base_url" :placeholder="$t('apiTesting.requestEditor.baseUrlPlaceholder')" />
+                </div>
+                <div class="column">
+                  <el-text size="small" type="info">{{ $t('apiTesting.environment.defaultBaseUrlHint') }}</el-text>
+                </div>
+              </div>
+              <div
+                v-for="(entry, index) in form.extra_base_urls"
+                :key="`extra-${index}`"
+                class="variable-row"
+              >
+                <div class="column">
+                  <el-input v-model="entry.name" :placeholder="$t('apiTesting.environment.variableName')" />
+                </div>
+                <div class="column">
+                  <el-input v-model="entry.url" :placeholder="$t('apiTesting.requestEditor.baseUrlPlaceholder')" />
+                </div>
+                <div class="column">
+                  <el-button
+                    size="small"
+                    type="danger"
+                    :icon="Delete"
+                    @click="removeBaseUrl(index)"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div class="variables-footer">
+              <el-button size="small" @click="addBaseUrl">
+                <el-icon><Plus /></el-icon>
+                {{ $t('apiTesting.environment.addBaseUrl') }}
+              </el-button>
+            </div>
+          </div>
           <el-text size="small" type="info">{{ $t('apiTesting.requestEditor.baseUrlHint') }}</el-text>
         </el-form-item>
 
@@ -171,6 +218,10 @@
     >
       <div v-if="viewingEnvironment" class="view-variables">
         <p>{{ $t('apiTesting.requestEditor.baseUrl') }} {{ viewingEnvironment.base_url }}</p>
+        <el-table v-if="viewingEnvironment.extra_base_urls?.length" :data="viewingEnvironment.extra_base_urls" style="width: 100%; margin-bottom: 12px">
+          <el-table-column prop="name" :label="$t('apiTesting.environment.variableName')" width="150" />
+          <el-table-column prop="url" :label="$t('apiTesting.environment.baseUrlValue')" />
+        </el-table>
         <el-table :data="viewVariables" style="width: 100%">
           <el-table-column prop="key" :label="$t('apiTesting.environment.variableName')" width="150" />
           <el-table-column prop="initialValue" :label="$t('apiTesting.environment.initialValue')" />
@@ -196,6 +247,11 @@ import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSele
 import { validateBaseUrl } from '@/utils/requestDraft'
 
 const { t } = useI18n()
+// Mirrors the backend name rule; the namespace words are reserved because a
+// bare ``{{name}}`` cannot read them.
+const BASE_URL_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,49}$/
+const RESERVED_BASE_URL_NAMES = new Set(['base_url', 'env', 'vars', 'steps', 'loop'])
+const validateBaseUrlName = name => BASE_URL_NAME_RE.test(name) && !RESERVED_BASE_URL_NAMES.has(name)
 const activeTab = ref('GLOBAL')
 const globalEnvironments = ref([])
 const localEnvironments = ref([])
@@ -215,6 +271,7 @@ const form = reactive({
   base_url: '',
   scope: 'GLOBAL',
   project: null,
+  extra_base_urls: [],
   variables: [
     {
       key: '',
@@ -326,9 +383,38 @@ const openCreateDialog = () => {
     base_url: '',
     scope: 'GLOBAL',
     project: null,
+    extra_base_urls: [],
     variables: [{ key: '', initialValue: '', currentValue: '' }]
   })
   showCreateDialog.value = true
+}
+
+const addBaseUrl = () => {
+  form.extra_base_urls.push({ name: '', url: '' })
+}
+
+const removeBaseUrl = (index) => {
+  form.extra_base_urls.splice(index, 1)
+}
+
+// Row-level check for the base-URL list; returns the first problem, or ''.
+function validateBaseUrlRows() {
+  const names = new Set()
+  const variableNames = new Set(form.variables.filter(row => row.key).map(row => row.key))
+  for (const [index, entry] of (form.extra_base_urls || []).entries()) {
+    const name = String(entry?.name ?? '').trim()
+    if (!validateBaseUrlName(name)) {
+      return t('apiTesting.environment.invalidBaseUrlName', { index: index + 1 })
+    }
+    if (names.has(name) || variableNames.has(name)) {
+      return t('apiTesting.environment.duplicateBaseUrlName', { name })
+    }
+    names.add(name)
+    if (!validateBaseUrl(entry?.url || '')) {
+      return t('apiTesting.environment.invalidBaseUrlValue', { index: index + 1 })
+    }
+  }
+  return ''
 }
 
 const addVariable = () => {
@@ -351,6 +437,8 @@ const editEnvironment = (environment) => {
   form.base_url = environment.base_url || ''
   form.scope = environment.scope
   form.project = typeof environment.project === 'object' ? environment.project?.id : environment.project
+  form.extra_base_urls = (Array.isArray(environment.extra_base_urls) ? environment.extra_base_urls : [])
+    .map(entry => ({ name: entry.name || '', url: entry.url || '' }))
   
   // 转换变量格式
   const variables = environment.variables || {}
@@ -429,6 +517,9 @@ const duplicateEnvironment = async (environment) => {
     name: `${environment.name} - Copy`,
     scope: environment.scope,
     base_url: environment.base_url || '',
+    extra_base_urls: Array.isArray(environment.extra_base_urls)
+      ? environment.extra_base_urls.map(entry => ({ name: entry.name, url: entry.url }))
+      : [],
     project: environment.scope === 'LOCAL' ?
       (typeof environment.project === 'object' ? environment.project.id : environment.project) :
       null,
@@ -445,16 +536,24 @@ const duplicateEnvironment = async (environment) => {
       await loadLocalEnvironments()
     }
   } catch (error) {
-    ElMessage.error(t('apiTesting.messages.error.copyFailed'))
+    const reasons = errorMessages(error)
+    ElMessage.error(reasons.length ? { message: reasons.join('；'), duration: 5000 } : t('apiTesting.messages.error.copyFailed'))
   }
 }
 
 const submitForm = async () => {
   if (!formRef.value) return
-  
+
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
-  
+
+  // Rows of the base-URL list have no per-field prop, so they are checked here.
+  const rowError = validateBaseUrlRows()
+  if (rowError) {
+    ElMessage.error(rowError)
+    return
+  }
+
   submitting.value = true
   try {
     // 转换变量格式
@@ -471,11 +570,14 @@ const submitForm = async () => {
     const data = {
       name: form.name,
       base_url: form.base_url,
+      extra_base_urls: form.extra_base_urls
+        .filter(entry => entry.name || entry.url)
+        .map(entry => ({ name: String(entry.name || '').trim(), url: String(entry.url || '').trim() })),
       scope: form.scope,
       project: form.scope === 'LOCAL' ? form.project : null,
       variables
     }
-    
+
     if (editingEnvironment.value) {
       await api.put(`/api-testing/environments/${editingEnvironment.value.id}/`, data)
       ElMessage.success(t('apiTesting.messages.success.environmentUpdated'))
@@ -492,10 +594,35 @@ const submitForm = async () => {
       await loadLocalEnvironments()
     }
   } catch (error) {
-    ElMessage.error(editingEnvironment.value ? t('apiTesting.messages.error.updateFailed') : t('apiTesting.messages.error.createFailed'))
+    // The backend explains which row failed; show it instead of a bare "failed".
+    const reasons = errorMessages(error)
+    const fallback = editingEnvironment.value
+      ? t('apiTesting.messages.error.updateFailed')
+      : t('apiTesting.messages.error.createFailed')
+    if (reasons.length) {
+      ElMessage.error({ message: reasons.join('；'), duration: 5000 })
+    } else {
+      ElMessage.error(fallback)
+    }
   } finally {
     submitting.value = false
   }
+}
+
+// Both error shapes reach here: the backend's ``{"errors": {field: [why]}}``
+// and DRF's default ``{field: [why]}`` (e.g. a missing name).
+function errorMessages(error) {
+  const body = error?.response?.data
+  if (!body || typeof body !== 'object') return []
+  const groups = body.errors && typeof body.errors === 'object' ? body.errors : body
+  const messages = []
+  const visit = (value) => {
+    if (typeof value === 'string') messages.push(value)
+    else if (Array.isArray(value)) value.forEach(visit)
+    else if (value && typeof value === 'object') Object.values(value).forEach(visit)
+  }
+  visit(groups)
+  return [...new Set(messages)]
 }
 
 const resetForm = () => {
@@ -506,6 +633,7 @@ const resetForm = () => {
     base_url: '',
     scope: 'GLOBAL',
     project: null,
+    extra_base_urls: [],
     variables: [
       {
         key: '',
@@ -544,6 +672,23 @@ onMounted(async () => {
   border: 1px solid #e4e7ed;
   border-radius: 4px;
   background: white;
+}
+
+/* Keep the operation column compact so the address column gets the remaining width. */
+.base-urls-editor .variables-header .column:first-child,
+.base-urls-editor .variable-row .column:first-child {
+  flex: 0 0 32%;
+}
+
+.base-urls-editor .variables-header .column:nth-child(2),
+.base-urls-editor .variable-row .column:nth-child(2) {
+  flex: 1;
+}
+
+.base-urls-editor .variables-header .column:last-child,
+.base-urls-editor .variable-row .column:last-child {
+  flex: 0 0 72px;
+  justify-content: flex-start;
 }
 
 .variables-header {

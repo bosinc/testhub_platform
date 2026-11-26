@@ -13,7 +13,15 @@ from .models import ApiProject, Environment
 
 
 PATH_PARAMETER_RE = re.compile(r'(?<!\{)\{([A-Za-z_][\w.-]*)\}(?!\})')
-VARIABLE_RE = re.compile(r'\{\{\s*(?:env|vars|steps|loop)\.[A-Za-z0-9_.\-\[\]]+\s*\}\}')
+# Bare ``{{name}}`` reads from the scenario first and then the environment, the
+# same as headers and bodies. Paths therefore accept both spellings.
+VARIABLE_RE = re.compile(r'\{\{\s*[A-Za-z0-9_.\-\[\]]+\s*\}\}')
+# A base-URL prefix may be written bare or namespaced, and one extra slash in
+# front of it is tolerated.
+BASE_URL_PREFIX_RE = re.compile(
+    r'^(/)?\{\{\s*((?:(?:env|vars)\.)?[A-Za-z0-9_.\-\[\]]+)\s*\}\}')
+BASE_URL_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_-]{0,49}\Z')
+BASE_URL_RESERVED_NAMES = frozenset({'base_url', 'env', 'vars', 'steps', 'loop'})
 SCHEME_RE = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 CONTROL_RE = re.compile(r'[\x00-\x20\x7f-\x9f]')
 
@@ -37,17 +45,17 @@ def _decoded_path(value, field):
         value = decoded
 
 
-def validate_base_url(base_url, *, require_base_url=True):
+def validate_base_url(base_url, *, require_base_url=True, error_key='base_url'):
     """Validate without resolving variables, trimming input or performing I/O."""
     if not isinstance(base_url, str):
-        _error('base_url', _('前置URL必须是字符串'))
+        _error(error_key, _('前置URL必须是字符串'))
     if base_url == '' and not require_base_url:
         return base_url
     if not base_url:
-        _error('base_url', _('执行前必须配置环境前置URL'))
+        _error(error_key, _('执行前必须配置环境前置URL'))
     if any(marker in base_url for marker in ('?', '#', '{', '}')):
-        _error('base_url', _('前置URL不能包含查询参数、片段或变量'))
-    decoded = _decoded_path(base_url, 'base_url')
+        _error(error_key, _('前置URL不能包含查询参数、片段或变量'))
+    decoded = _decoded_path(base_url, error_key)
     try:
         parts = urlsplit(base_url)
         port = parts.port
@@ -57,10 +65,40 @@ def validate_base_url(base_url, *, require_base_url=True):
             raise ValueError
         URLValidator(schemes=['http', 'https'])(base_url)
     except (ValueError, DjangoValidationError):
-        _error('base_url', _('前置URL必须是有效的HTTP/HTTPS地址且不能包含用户认证信息'))
+        _error(error_key, _('前置URL必须是有效的HTTP/HTTPS地址且不能包含用户认证信息'))
     if '{' in decoded or '}' in decoded:
-        _error('base_url', _('前置URL不能包含变量'))
+        _error(error_key, _('前置URL不能包含变量'))
     return base_url
+
+
+def validate_extra_base_urls(entries, *, variables=None):
+    """Validate the environment's named base URLs and return them unchanged.
+
+    ``variables`` is the stored environment variable mapping, used to keep one
+    name from meaning both an address and a plain value.
+    """
+    if entries in (None, ''):
+        return []
+    if not isinstance(entries, list):
+        _error('extra_base_urls', _('其他前置URL必须是列表'))
+    seen = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            _error(f'extra_base_urls.{index}', _('其他前置URL必须是对象'))
+        name, url = entry.get('name'), entry.get('url')
+        if not isinstance(name, str) or not BASE_URL_NAME_RE.match(name):
+            _error(f'extra_base_urls.{index}.name',
+                   _('变量名必须以字母或下划线开头，只包含字母、数字、_ 或 -，且不超过50个字符'))
+        if name in BASE_URL_RESERVED_NAMES:
+            _error(f'extra_base_urls.{index}.name', _('变量名 %(name)s 是保留名称') % {'name': name})
+        if name in seen:
+            _error(f'extra_base_urls.{index}.name', _('变量名 %(name)s 重复') % {'name': name})
+        if variables and name in variables:
+            _error(f'extra_base_urls.{index}.name',
+                   _('变量名 %(name)s 与环境变量同名') % {'name': name})
+        seen.add(name)
+        validate_base_url(url, error_key=f'extra_base_urls.{index}.url')
+    return entries
 
 
 def validate_request_path(path, *, allow_variables=False):
@@ -76,11 +114,36 @@ def validate_request_path(path, *, allow_variables=False):
     if decoded != checked and ('{' in decoded or '}' in decoded):
         _error('url', _('请求路径不能包含编码后的占位符'))
     if decoded.startswith('//') or SCHEME_RE.match(decoded):
-        _error('url', _('请求路径必须是相对路径'))
+        _error('url', _('请求路径必须是相对路径；如需请求其他域名，请先在环境的“其他前置URL”中配置，再在路径开头引用'))
     without_params = PATH_PARAMETER_RE.sub('parameter', checked)
     if '{' in without_params or '}' in without_params:
         _error('url', _('请求路径包含无效的占位符'))
     return path
+
+
+def resolve_request_base(url, *, default_base_url, base_urls=None):
+    """Split a leading base-URL reference off a request path.
+
+    Returns ``(base_url, path)``. A leading ``{{name}}`` (bare, ``env.`` or
+    ``vars.``-namespaced, optionally preceded by one slash) selects that
+    environment's named address; ``base_url`` always selects the default one.
+    Any other leading placeholder, and every non-leading one, stays part of the
+    path and keeps its ordinary variable meaning.
+    """
+    path = url if isinstance(url, str) else ''
+    base_urls = base_urls or {}
+    match = BASE_URL_PREFIX_RE.match(path)
+    if match is None:
+        return default_base_url, path
+    name = match.group(2)
+    bare = name.split('.', 1)[1] if name.startswith(('env.', 'vars.')) else name
+    if bare == 'base_url':
+        selected = default_base_url
+    elif bare in base_urls:
+        selected = base_urls[bare]
+    else:
+        return default_base_url, path
+    return selected, path[match.end():]
 
 
 def build_request_url(base_url, path, path_params=None, *, request_type='HTTP'):
@@ -194,7 +257,15 @@ class EnvironmentResolver:
         validate_base_url(environment.base_url)
         # The environment page stores each variable as {initialValue, currentValue};
         # a run reads one value per name, whichever entry point started it.
-        variables = {name: _variable_value(item)
-                     for name, item in (environment.variables or {}).items()}
+        stored = environment.variables or {}
+        variables = {name: _variable_value(item) for name, item in stored.items()}
+        entries = validate_extra_base_urls(
+            getattr(environment, 'extra_base_urls', None), variables=stored)
+        base_urls = {entry['name']: entry['url'] for entry in entries}
+        # Named addresses are readable wherever a variable is, so they are
+        # merged here once instead of by each of the five entry points.
+        for name, url in base_urls.items():
+            variables.setdefault(name, url)
+        variables.setdefault('base_url', environment.base_url)
         return deepcopy({'id': environment.pk, 'base_url': environment.base_url,
-                         'variables': variables})
+                         'base_urls': base_urls, 'variables': variables})

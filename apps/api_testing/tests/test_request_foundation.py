@@ -12,12 +12,14 @@ from django.test import SimpleTestCase
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from apps.api_testing.environment_resolver import (
-    EnvironmentResolver, build_request_url, validate_base_url,
+    EnvironmentResolver, build_request_url, resolve_request_base, validate_base_url,
+    validate_extra_base_urls,
 )
 from apps.api_testing.models import ApiProject, ApiRequest, Environment
 from apps.api_testing.request_dto import (
     REQUEST_FIELDS, normalize_request, request_from_model,
 )
+from apps.api_testing.request_executor import resolve_scoped_request
 from apps.api_testing.serializers import ApiRequestSerializer, EnvironmentSerializer
 
 
@@ -108,13 +110,14 @@ class RequestDTOTests(SimpleTestCase):
 
     def test_relative_draft_paths_and_namespaced_variables(self):
         for path in ('', '/', '/users/{id}', 'users/{id}', '/users/{{vars.id}}',
+                     '/users/{{uid}}', '/{{legacy}}', '/{{pay_host}}/v1/orders',
                      '/{{env.tenant}}/{{steps.abc-123.response.body.id}}/{{loop.index}}'):
             with self.subTest(path=path):
                 self.assertEqual(normalize_request({'url': path})['url'], path)
         for path in ('https://example.com/a', 'ws://example.com/a', '//example.com/a',
                      '///example.com/a', '/a?q=1', '/a?', '/a#', '/a#fragment',
                      '/a\\b', '/a\nb', '/a/../b', '/%2e%2e/b', '/%252e%252e/b',
-                     '%2f%2fexample.com/a', '/{{legacy}}', '/{{vars.id}', '/{broken', 10):
+                     '%2f%2fexample.com/a', '/{{vars.id}', '/{broken', '/{{braces}}/{{', 10):
             with self.subTest(path=path):
                 self.assert_invalid({'url': path})
 
@@ -278,6 +281,109 @@ class URLFoundationTests(SimpleTestCase):
             build_request_url('https://example.com', '/a', request_type='FTP')
 
 
+class ExtraBaseUrlTests(SimpleTestCase):
+    def test_accepts_named_addresses_and_blank(self):
+        entries = [{'name': 'pay_host', 'url': 'https://pay.test.com/api/v1'},
+                   {'name': 'svc_2', 'url': 'http://10.0.0.2:8080'}]
+        self.assertEqual(validate_extra_base_urls(entries), entries)
+        self.assertEqual(validate_extra_base_urls(None), [])
+        self.assertEqual(validate_extra_base_urls([]), [])
+
+    def test_rejects_bad_names_with_row_indexed_errors(self):
+        for name in ('1pay', 'pay host', 'pay$', '', 'a' * 51, None):
+            with self.subTest(name=name), self.assertRaises(ValidationError) as caught:
+                validate_extra_base_urls([{'name': 'ok', 'url': 'https://a.test'},
+                                          {'name': name, 'url': 'https://b.test'}])
+            self.assertIn('extra_base_urls.1.name', caught.exception.detail['errors'])
+
+    def test_reserved_duplicate_and_variable_name_clashes(self):
+        for name in ('base_url', 'env', 'vars', 'steps', 'loop'):
+            with self.subTest(name=name), self.assertRaises(ValidationError) as caught:
+                validate_extra_base_urls([{'name': name, 'url': 'https://a.test'}])
+            self.assertIn('extra_base_urls.0.name', caught.exception.detail['errors'])
+        with self.assertRaises(ValidationError):
+            validate_extra_base_urls([{'name': 'dup', 'url': 'https://a.test'},
+                                      {'name': 'dup', 'url': 'https://b.test'}])
+        with self.assertRaises(ValidationError):
+            validate_extra_base_urls([{'name': 'token', 'url': 'https://a.test'}],
+                                     variables={'token': 'x'})
+
+    def test_rejects_bad_urls_with_row_indexed_error_key(self):
+        for url in ('ftp://a.test', 'a.test', 'https://a.test?q=1', 'https://a.test/#x',
+                    'https://user:pass@a.test', 'https://a.test/../b', 'https://a.test/{x}'):
+            with self.subTest(url=url), self.assertRaises(ValidationError) as caught:
+                validate_extra_base_urls([{'name': 'pay', 'url': url}])
+            self.assertIn('extra_base_urls.0.url', caught.exception.detail['errors'])
+
+    def test_non_list_and_non_object_rows_rejected(self):
+        with self.assertRaises(ValidationError):
+            validate_extra_base_urls('not-a-list')
+        with self.assertRaises(ValidationError):
+            validate_extra_base_urls(['nope'])
+
+
+class ResolveRequestBaseTests(SimpleTestCase):
+    def setUp(self):
+        self.default = 'https://api.test.com/api'
+        self.base_urls = {'pay_host': 'https://pay.test.com/v1'}
+
+    def test_three_spellings_and_extra_slash_are_prefixes(self):
+        for path in ('{{pay_host}}/orders', '{{env.pay_host}}/orders',
+                     '{{vars.pay_host}}/orders', '/{{pay_host}}/orders'):
+            with self.subTest(path=path):
+                self.assertEqual(resolve_request_base(
+                    path, default_base_url=self.default, base_urls=self.base_urls),
+                    ('https://pay.test.com/v1', '/orders'))
+
+    def test_prefix_with_spaces_inside_braces(self):
+        self.assertEqual(resolve_request_base(
+            '{{ pay_host }}/orders', default_base_url=self.default, base_urls=self.base_urls),
+            ('https://pay.test.com/v1', '/orders'))
+
+    def test_unknown_name_and_non_leading_prefix_stay_path(self):
+        for path in ('{{unknown}}/orders', '/proxy/{{pay_host}}', '/users',
+                     '{{env.api_prefix}}/users'):
+            with self.subTest(path=path):
+                self.assertEqual(resolve_request_base(
+                    path, default_base_url=self.default, base_urls=self.base_urls),
+                    (self.default, path))
+
+    def test_base_url_selects_default_and_missing_list_is_safe(self):
+        self.assertEqual(resolve_request_base(
+            '{{base_url}}/users', default_base_url=self.default, base_urls=None),
+            (self.default, '/users'))
+        self.assertEqual(resolve_request_base(
+            '/{{base_url}}/users', default_base_url=self.default),
+            (self.default, '/users'))
+
+
+class ScopedRequestResolutionTests(SimpleTestCase):
+    def test_splits_prefix_before_variable_resolution(self):
+        # If the prefix were resolved as a variable first, the absolute address
+        # would land in the path and be rejected. Splitting first keeps it clean.
+        resolved, base_url = resolve_scoped_request(
+            {'url': '{{pay_host}}/orders/{{id}}', 'path_params': [], 'headers': [],
+             'params': [], 'body': {'type': 'none'}, 'auth': {'type': 'none'},
+             'scripts': {}, 'assertions': [], 'extractors': [], 'settings': {},
+             'request_type': 'HTTP', 'method': 'GET'},
+            base_url='https://api.test.com', base_urls={'pay_host': 'https://pay.test.com'},
+            variables={'pay_host': 'https://pay.test.com', 'id': '7'})
+        self.assertEqual(base_url, 'https://pay.test.com')
+        self.assertEqual(resolved['url'], '/orders/7')
+
+    def test_named_address_readable_as_variable_outside_path(self):
+        resolved, base_url = resolve_scoped_request(
+            {'url': '/orders', 'headers': [{'key': 'X-Host', 'value': '{{pay_host}}',
+                                            'enabled': True, 'type': 'text', 'description': ''}],
+             'params': [], 'path_params': [], 'body': {'type': 'none'}, 'auth': {'type': 'none'},
+             'scripts': {}, 'assertions': [], 'extractors': [], 'settings': {},
+             'request_type': 'HTTP', 'method': 'GET'},
+            base_url='https://api.test.com', base_urls={'pay_host': 'https://pay.test.com'},
+            variables={'pay_host': 'https://pay.test.com'})
+        self.assertEqual(base_url, 'https://api.test.com')
+        self.assertEqual(resolved['headers'][0]['value'], 'https://pay.test.com')
+
+
 class EnvironmentResolverTests(SimpleTestCase):
     def setUp(self):
         self.user = get_user_model()(pk=1, username='tester')
@@ -381,7 +487,7 @@ class EnvironmentResolverTests(SimpleTestCase):
     def test_snapshot_deep_copy_and_revalidates_permissions_and_url(self):
         resolved = EnvironmentResolver.resolve(7, user=self.user, project_id=10)
         snapshot = EnvironmentResolver.snapshot(resolved, user=self.user, project_id=10)
-        self.assertEqual(set(snapshot), {'id', 'base_url', 'variables'})
+        self.assertEqual(set(snapshot), {'id', 'base_url', 'base_urls', 'variables'})
         snapshot['variables']['nested']['values'].append(2)
         self.assertEqual(self.environment.variables['nested']['values'], [1])
         self.assertEqual(self.projects.return_value.get.call_count, 2)
@@ -400,8 +506,11 @@ class EnvironmentResolverTests(SimpleTestCase):
                   'plain': 'acme', 'nested': {'values': [1]}}
         self.environment.variables = deepcopy(stored)
         snapshot = EnvironmentResolver.snapshot(self.environment, user=self.user, project_id=10)
+        # The default base URL joins the variable table, so {{base_url}} reads it.
         self.assertEqual(snapshot['variables'], {
-            'token': 'abc', 'uid': '42', 'blank': '', 'plain': 'acme', 'nested': {'values': [1]}})
+            'token': 'abc', 'uid': '42', 'blank': '', 'plain': 'acme',
+            'nested': {'values': [1]}, 'base_url': 'https://example.com/api'})
+        self.assertEqual(snapshot['base_urls'], {})
         self.assertEqual(self.environment.variables, stored)
 
     def test_snapshot_rechecks_project_deletion_and_rejects_unsaved_or_wrong_inputs(self):
@@ -493,6 +602,29 @@ class FoundationSerializerTests(SimpleTestCase):
         serializer = EnvironmentSerializer(env, data={'project': None}, partial=True)
         self.assertFalse(serializer.is_valid())
         self.assertIn('errors', serializer.errors)
+
+    def test_environment_extra_base_urls_saved_and_checked_against_stored_twin(self):
+        project = ApiProject(pk=10, name='project')
+        env = Environment(pk=7, scope='LOCAL', project=project, extra_base_urls=[],
+                          variables={'token': 'abc'})
+        serializer = EnvironmentSerializer(env, data={'extra_base_urls': [
+            {'name': 'pay_host', 'url': 'https://pay.test.com'}]}, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data['extra_base_urls'],
+                         [{'name': 'pay_host', 'url': 'https://pay.test.com'}])
+
+        # Submitting only the list must still see the variables left in the row.
+        serializer = EnvironmentSerializer(env, data={'extra_base_urls': [
+            {'name': 'token', 'url': 'https://pay.test.com'}]}, partial=True)
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('extra_base_urls.0.name', serializer.errors['errors'])
+
+        # Submitting only the variables must still see the list left in the row.
+        env.extra_base_urls = [{'name': 'pay_host', 'url': 'https://pay.test.com'}]
+        serializer = EnvironmentSerializer(
+            env, data={'variables': {'pay_host': 'x'}}, partial=True)
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('extra_base_urls.0.name', serializer.errors['errors'])
 
 
 class FoundationMigrationTests(SimpleTestCase):

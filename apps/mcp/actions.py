@@ -1443,6 +1443,13 @@ def create_api_request_action(arguments: dict, user) -> dict:
     url = str(data.get('url') or '').strip()
     if not url:
         raise McpActionError('data.url 不能为空')
+    # Keep MCP-created requests consistent with the API request editor.
+    from apps.api_testing.environment_resolver import validate_request_path
+    from rest_framework.exceptions import ValidationError
+    try:
+        validate_request_path(url, allow_variables=True)
+    except ValidationError as exc:
+        raise McpActionError(f'data.url 无效: {exc.detail}') from exc
 
     request_type = data.get('request_type') or (
         'WEBSOCKET' if project.project_type == 'WEBSOCKET' else 'HTTP')

@@ -150,7 +150,20 @@ class ExecutionRecordTests(TestCase):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
         execution = TestExecution.objects.get(pk=result['execution_id'])
         self.assertEqual(execution.environment_snapshot['base_url'], 'https://api.example.com')
+        self.assertEqual(execution.environment_snapshot['base_urls'], {})
+        self.assertIn('base_url', execution.environment_snapshot['variables'])
         self.assertEqual(execution.conclusion, 'PASSED')
+
+    def test_execution_snapshot_records_named_base_urls(self):
+        self.environment.extra_base_urls = [{'name': 'pay_host', 'url': 'https://pay.example.com'}]
+        self.environment.save(update_fields=['extra_base_urls'])
+        self._save([http_node()])
+        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+            result = execute_scenario_tree(self.scenario, self.environment, self.user)
+        execution = TestExecution.objects.get(pk=result['execution_id'])
+        self.assertEqual(execution.environment_snapshot['base_urls'],
+                         {'pay_host': 'https://pay.example.com'})
+        self.assertIn('pay_host', execution.environment_snapshot['variables'])
 
     def test_steps_endpoint_supports_incremental_polling(self):
         self._save([http_node(), http_node(position=1)])

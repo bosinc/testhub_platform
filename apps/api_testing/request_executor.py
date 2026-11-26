@@ -13,7 +13,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from rest_framework.exceptions import ValidationError
 
-from .environment_resolver import build_request_url
+from .environment_resolver import build_request_url, resolve_request_base
 from .request_dto import normalize_request
 from .scenario_variables import VariableResolutionError, VariableScope, _as_text
 from .utils import _api_request_retry
@@ -21,6 +21,18 @@ from .variable_resolver import VariableResolver
 
 
 LITERAL_HINT = '；如需按原文发送，请在花括号前加反斜杠，例如 \\{{ name }}'
+
+
+def resolve_scoped_request(dto, *, base_url, base_urls=None, variables):
+    """Pick the base URL from a leading prefix, then resolve the request.
+
+    Order matters: a named base URL is also readable as a variable, so splitting
+    first is what keeps the prefix from being substituted into the path and
+    rejected as an absolute address. Returns the resolved DTO and its base URL.
+    """
+    selected, path = resolve_request_base(
+        dto.get('url'), default_base_url=base_url, base_urls=base_urls)
+    return resolve_request({**dto, 'url': path}, variables), selected
 
 
 def resolve_request(dto, variables):

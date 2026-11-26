@@ -410,14 +410,17 @@ class CollectionImportParserTests(unittest.TestCase):
         self.assertIn('路径参数 id 未提供值，执行前需要填写。', item['warnings'])
         self.assertEqual(item['blocking_errors'], [])
 
-    def test_unsafe_paths_and_unscoped_variables_are_preview_blockers(self):
-        for url in ('/v1/../users', '/v1/%252e%252e/users', '/users/{{unknown}}'):
+    def test_unsafe_paths_are_preview_blockers_and_bare_variables_are_not(self):
+        for url in ('/v1/../users', '/v1/%252e%252e/users'):
             with self.subTest(url=url):
                 item = self.postman({'url': url})
                 self.assertTrue(item['blocking_errors'])
-        item = self.postman({'url': '/users/{{vars.id}}'})
-        self.assertEqual(item['url'], '/users/{{vars.id}}')
-        self.assertEqual(item['blocking_errors'], [])
+        # Request paths now accept bare ``{{name}}``, so import must not block it.
+        for url in ('/users/{{vars.id}}', '/users/{{unknown}}', '/{{pay_host}}/v1/orders'):
+            with self.subTest(url=url):
+                item = self.postman({'url': url})
+                self.assertEqual(item['url'], url)
+                self.assertEqual(item['blocking_errors'], [])
 
     def test_file_source_overrides_text_type_without_leaking_value(self):
         item = self.postman({'url': '/upload', 'body': {'mode': 'formdata', 'formdata': [

@@ -168,6 +168,13 @@ _TOOLS = [
 
     # ------------------------- 只读：接口测试 ------------------------- #
     ToolMeta(
+        name='list_api_environments', title='接口执行环境', category=CATEGORY_READ,
+        domain='api-testing', summary='列出项目可用环境及前置 URL',
+        description='列出可访问项目的全局和项目环境，返回环境 ID、名称、默认及其他前置 URL。'
+                    '请求路径可用命名前置 URL，例如 {{pay_host}}/orders。',
+        examples=({'project_id': 1},),
+    ),
+    ToolMeta(
         name='list_api_requests', title='接口请求列表', category=CATEGORY_READ,
         domain='api-testing',
         summary='列出 API 项目下的接口请求（支持关键词/方法/集合过滤）',

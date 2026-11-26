@@ -5,6 +5,10 @@ import json
 import re
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
+from rest_framework.exceptions import ValidationError
+
+from .environment_resolver import validate_request_path
+
 
 HTTP_METHODS = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'}
 PATH_PARAMETER_RE = re.compile(r'(?<!\{)\{([^{}]+)\}(?!\})')
@@ -75,15 +79,16 @@ def _path_entries(entries, warnings, blocking_errors):
 
 def _preflight(item):
     warnings, errors = item['warnings'], item['blocking_errors']
-    path = re.sub(r'\{\{(?:env|vars|steps|loop)\.[A-Za-z0-9_.-]+\}\}', 'variable', item['url'])
-    path = re.sub(r'(?<!\{)\{[A-Za-z_][\w.-]*\}(?!\})', 'parameter', path)
-    if '{' in path or '}' in path:
-        errors.append('路径包含未知变量或无效占位符，需要手工确认变量来源后再导入。')
-    decoded = path
-    while unquote(decoded) != decoded:
-        decoded = unquote(decoded)
-    if decoded.startswith('//') or '..' in decoded.split('/') or re.search(r'[\x00-\x20\x7f-\x9f\\]', decoded):
-        errors.append('请求路径包含非法地址或上级路径段，需要修正后再导入。')
+    # One path rule everywhere: a draft path may carry any variable spelling,
+    # so import and save cannot disagree about what is importable.
+    try:
+        validate_request_path(item['url'], allow_variables=True)
+    except ValidationError as exc:
+        detail = exc.detail.get('errors', {}) if isinstance(exc.detail, dict) else {}
+        messages = [str(message) for values in detail.values() for message in values]
+        if not messages:
+            messages = ['请求路径无效']
+        errors.extend(f'{message}，需要修正后再导入。' for message in messages)
     for field in ('headers', 'params'):
         for index, parameter in enumerate(item[field]):
             if parameter['enabled'] and not parameter['key']:
