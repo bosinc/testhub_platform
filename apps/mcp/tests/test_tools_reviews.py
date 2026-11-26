@@ -290,7 +290,9 @@ class UpdateReviewToolTest(ReviewToolBase):
             {'title': 'X', 'deadline': 'not-a-date'},
             {'title': 'X', 'reviewers': [987654]},
             {'title': 'X', 'reviewers': []},
-            {'title': 'X', 'testcases': [self.case.id, foreign_case.id]},
+            {'title': 'X', 'testcases': [self.case.id]},
+            {'title': 'X', 'add_testcases': [foreign_case.id]},
+            {'title': 'X', 'add_testcases': [987654]},
             {'title': 'X', 'template': 424242},
             {'title': ''},
         ]
@@ -303,13 +305,53 @@ class UpdateReviewToolTest(ReviewToolBase):
         self.assertEqual(self.reviewer_ids(), [self.reviewer_a.id])
         self.assertFalse(McpPendingConfirm.objects.exists())
 
-    def test_testcases_replacement_accepts_cases_of_review_projects(self):
-        _, result = self.update_review({'testcases': [self.case.id, self.outside_case.id]})
+    def test_testcases_can_be_added_and_removed_incrementally(self):
+        preview, result = self.update_review({
+            'add_testcases': [self.outside_case.id],
+            'remove_testcases': [self.case.id],
+        })
 
         self.assertEqual(
-            sorted(self.review.testcases.values_list('id', flat=True)),
-            sorted([self.case.id, self.outside_case.id]))
-        self.assertEqual((result['testcases_added'], result['testcases_removed']), (1, 0))
+            list(self.review.testcases.values_list('id', flat=True)),
+            [self.outside_case.id])
+        self.assertIn('评审用例新增 1 条、移除 1 条', preview['preview'])
+        self.assertEqual((result['testcases_added'], result['testcases_removed']), (1, 1))
+
+    def test_testcases_can_be_added_or_removed_individually(self):
+        _, added = self.update_review({'add_testcases': [self.outside_case.id]})
+        self.assertEqual(
+            set(self.review.testcases.values_list('id', flat=True)),
+            {self.case.id, self.outside_case.id})
+        self.assertEqual((added['testcases_added'], added['testcases_removed']), (1, 0))
+
+        _, removed = self.update_review({'remove_testcases': [self.outside_case.id]})
+        self.assertEqual(list(self.review.testcases.values_list('id', flat=True)), [self.case.id])
+        self.assertEqual((removed['testcases_added'], removed['testcases_removed']), (0, 1))
+
+    def test_adding_an_already_associated_testcase_is_idempotent(self):
+        _, result = self.update_review({'add_testcases': [self.case.id, self.case.id]})
+
+        self.assertEqual(list(self.review.testcases.values_list('id', flat=True)), [self.case.id])
+        self.assertEqual((result['testcases_added'], result['testcases_removed']), (0, 0))
+
+    def test_invalid_testcase_changes_are_rejected_without_pending_confirmation(self):
+        foreign_project = Project.objects.create(name='别人项目', owner=self.other)
+        foreign_case = FunctionalTestCase.objects.create(
+            project=foreign_project, title='跨项目用例', author=self.other)
+        invalid_payloads = [
+            {'remove_testcases': [self.outside_case.id]},
+            {'remove_testcases': [self.case.id]},
+            {'add_testcases': [self.case.id], 'remove_testcases': [self.case.id]},
+            {'add_testcases': [foreign_case.id]},
+            {'add_testcases': [987654]},
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload), self.assertRaises(ToolError):
+                mcp_tools.preview_update_review(
+                    self.ctx, review_id=self.review.id, data=payload)
+
+        self.assertEqual(list(self.review.testcases.values_list('id', flat=True)), [self.case.id])
+        self.assertFalse(McpPendingConfirm.objects.exists())
 
     def test_only_creator_can_update_open_review(self):
         with self.assertRaises(ToolError):

@@ -2011,8 +2011,11 @@ def preview_update_review(ctx: Context, review_id: int, data: dict) -> dict:
     data 只需包含要改的字段，未传的保持原样：{title?, description?,
     priority?（low/medium/high/urgent）, deadline?（ISO 8601 时间，null 清空）,
     template?（评审模板 ID，null 清空）, projects?: [项目 ID]（整体替换，至少一个）,
-    testcases?: [功能用例 ID]（整体替换，至少一个；新增的用例须属于评审关联项目）,
+    add_testcases?: [功能用例 ID]（增量新增，已关联用例按幂等处理；用例须属于更新后的评审项目）,
+    remove_testcases?: [功能用例 ID]（增量移除，必须是当前已关联用例；评审至少保留一条用例）,
     reviewers?: [用户 ID]（整体替换，至少一个）}。
+    add_testcases 与 remove_testcases 可单独或同时传入，不能对同一用例同时操作；
+    data.testcases 不支持全量替换。
     reviewers 按差量同步：留在名单里的评审人保留已提交的结论，被移除的评审人其结论一并删除。
     评审状态由评审人提交结论后自动流转，不支持直接修改。
     """

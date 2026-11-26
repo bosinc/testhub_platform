@@ -1864,8 +1864,11 @@ def _flatten_errors(errors) -> str:
     return str(errors)
 
 
-_REVIEW_FIELDS = {'title', 'description', 'priority', 'deadline',
-                  'projects', 'testcases', 'reviewers', 'template'}
+_REVIEW_CREATE_FIELDS = {'title', 'description', 'priority', 'deadline',
+                         'projects', 'testcases', 'reviewers', 'template'}
+_REVIEW_UPDATE_FIELDS = {'title', 'description', 'priority', 'deadline',
+                         'projects', 'add_testcases', 'remove_testcases',
+                         'reviewers', 'template'}
 _COMMENT_UPDATE_FIELDS = {'content', 'comment_type', 'testcase', 'step_number', 'is_resolved'}
 _COMMENT_TYPE_LABELS = {'general': '整体意见', 'testcase': '用例意见', 'step': '步骤意见'}
 
@@ -1882,7 +1885,7 @@ def _review_serializer(payload, user, review=None):
 
 
 def _resolve_review_create(arguments: dict, user):
-    payload = dict(_data_dict(arguments, _REVIEW_FIELDS))
+    payload = dict(_data_dict(arguments, _REVIEW_CREATE_FIELDS))
     for field in ('projects', 'testcases', 'reviewers'):
         payload[field] = _id_list(payload.get(field), f'data.{field}', allow_empty=False)
 
@@ -1920,7 +1923,7 @@ def _resolve_review_update(arguments: dict, user):
     if review.status not in services.OPEN_STATUSES:
         raise McpActionError(f'评审已结束（{review.get_status_display()}），不能再修改')
 
-    data = _data_dict(arguments, _REVIEW_FIELDS)
+    data = _data_dict(arguments, _REVIEW_UPDATE_FIELDS)
     payload = dict(data)
     impact = {}
 
@@ -1931,21 +1934,39 @@ def _resolve_review_update(arguments: dict, user):
             user, project_ids, new_project_ids)
         project_ids = payload['projects'] = new_project_ids
 
-    if 'testcases' in data:
-        testcase_ids = _id_list(data['testcases'], 'data.testcases', allow_empty=False)
-        current = set(review.testcases.values_list('id', flat=True))
-        added = [case_id for case_id in testcase_ids if case_id not in current]
-        # 新增的用例须属于评审关联项目，且当前用户对该项目有访问权限；已在评审里的不重复校验
+    testcase_fields = {'add_testcases', 'remove_testcases'} & set(data)
+    if testcase_fields:
+        current_ids = list(review.testcases.values_list('id', flat=True))
+        current = set(current_ids)
+        added_ids = _id_list(data.get('add_testcases', []), 'data.add_testcases')
+        removed_ids = _id_list(data.get('remove_testcases', []), 'data.remove_testcases')
+        overlap = sorted(set(added_ids) & set(removed_ids))
+        if overlap:
+            raise McpActionError(f'同一用例不能同时新增和移除: {_fmt_ids(overlap)}')
+
+        not_associated = [case_id for case_id in removed_ids if case_id not in current]
+        if not_associated:
+            raise McpActionError(
+                f'data.remove_testcases 包含未关联到当前评审的用例: {_fmt_ids(not_associated)}')
+
+        # 新增用例须属于更新后的评审项目，且当前用户有权访问其所属项目。
+        new_ids = [case_id for case_id in added_ids if case_id not in current]
         allowed_projects = _accessible_project_ids(user, project_ids)
         valid = set(TestCase.objects.filter(
-            id__in=added, project_id__in=allowed_projects).values_list('id', flat=True))
-        invalid = [case_id for case_id in added if case_id not in valid]
+            id__in=new_ids, project_id__in=allowed_projects).values_list('id', flat=True))
+        invalid = [case_id for case_id in new_ids if case_id not in valid]
         if invalid:
             raise McpActionError(
-                f'data.testcases 新增的用例不存在，或不属于评审关联且你有权限的项目: {_fmt_ids(invalid)}')
-        payload['testcases'] = testcase_ids
-        impact['testcases_added'] = len(added)
-        impact['testcases_removed'] = len(current - set(testcase_ids))
+                'data.add_testcases 包含不存在或不属于评审关联且你有权限的项目的用例: '
+                f'{_fmt_ids(invalid)}')
+
+        final_ids = ([case_id for case_id in current_ids if case_id not in removed_ids]
+                     + new_ids)
+        if not final_ids:
+            raise McpActionError('评审至少需要保留一条用例')
+        payload['testcases'] = final_ids
+        impact['testcases_added'] = len(new_ids)
+        impact['testcases_removed'] = len(removed_ids)
 
     if 'reviewers' in data:
         reviewer_ids = _id_list(data['reviewers'], 'data.reviewers', allow_empty=False)
