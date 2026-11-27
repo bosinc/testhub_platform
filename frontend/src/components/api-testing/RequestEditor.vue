@@ -22,7 +22,7 @@
             </template>
           </el-dropdown>
           <el-tag v-else-if="showBaseUrlTag && baseUrl" class="base-url-tag" type="info" :title="baseUrl">{{ baseUrl }}</el-tag>
-          <el-input v-model="draft.url" :placeholder="$t('apiTesting.requestEditor.pathPlaceholder', { id: '{id}' })" class="url-input" />
+          <el-input v-model="urlInput" :placeholder="$t('apiTesting.requestEditor.pathPlaceholder', { id: '{id}' })" class="url-input" />
         </div>
       </div>
       <el-button v-if="showSend && draft.request_type !== 'WEBSOCKET'" type="primary" :loading="busy" @click="emit('send')">
@@ -188,6 +188,24 @@ const baseUrl = computed(() => {
   if (!resolved) return ''
   const trimmed = String(resolved).replace(/\/+$/, '')
   return draft.value.request_type === 'WEBSOCKET' ? trimmed.replace(/^http/, 'ws') : trimmed
+})
+// A visible address tag represents the configured prefix. Keep that prefix in
+// the DTO for save/send while displaying and editing only its remaining path.
+const hasTaggedPrefix = computed(() => props.showBaseUrlTag && Boolean(baseUrl.value) &&
+  baseUrlOptions.value.some(option => option.name === prefixInfo.value.name))
+const urlInput = computed({
+  get: () => hasTaggedPrefix.value ? prefixInfo.value.rest : draft.value.url,
+  set(value) {
+    const inputPrefix = splitBaseUrlPrefix(value)
+    const hasExplicitPrefix = inputPrefix.name === 'base_url' ||
+      baseUrlOptions.value.some(option => option.name === inputPrefix.name)
+    // Pasting an explicit prefix switches the selected address. Path edits
+    // retain its original spelling, including legacy env/vars namespaces.
+    const prefix = hasTaggedPrefix.value && !hasExplicitPrefix
+      ? draft.value.url.slice(0, draft.value.url.length - prefixInfo.value.rest.length)
+      : ''
+    draft.value.url = `${prefix}${value}`
+  }
 })
 // Picking a base URL rewrites the prefix in the shorthand the editor generates;
 // picking the default drops any existing prefix, whatever spelling it used.

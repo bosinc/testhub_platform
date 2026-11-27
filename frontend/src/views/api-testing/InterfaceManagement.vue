@@ -469,6 +469,7 @@
                 node-key="id"
                 check-strictly
                 clearable
+                filterable
                 default-expand-all
                 :render-after-expand="false"
                 :placeholder="$t('apiTesting.interface.importBatch.selectCollection')"
