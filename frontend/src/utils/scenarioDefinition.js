@@ -20,6 +20,7 @@ export const STEP_TYPE_META = {
   break_if: { label: 'Break If', icon: 'Switch', container: false },
   script: { label: '脚本', icon: 'Document', container: false },
   wait: { label: '等待', icon: 'Timer', container: false },
+  database: { label: '数据库操作', icon: 'Coin', container: false },
   scenario_ref: { label: '引用场景', icon: 'Files', container: false }
 }
 

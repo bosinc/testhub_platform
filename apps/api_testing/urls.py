@@ -11,6 +11,7 @@ from .views import (
     ApiDashboardViewSet, AIServiceConfigViewSet,
     TestSuiteViewSet, ScenarioCaseFolderViewSet
 )
+from .database_views import DatabaseConnectionViewSet
 
 router = DefaultRouter()
 router.register(r'dashboard', ApiDashboardViewSet, basename='dashboard')
@@ -34,6 +35,7 @@ router.register(r'notification-logs', NotificationLogViewSet)
 router.register(r'task-notification-settings', TaskNotificationSettingViewSet)
 router.register(r'operation-logs', OperationLogViewSet)
 router.register(r'ai-service-configs', AIServiceConfigViewSet, basename='aiserviceconfig')
+router.register(r'database-connections', DatabaseConnectionViewSet, basename='database-connection')
 
 urlpatterns = [
     path('api-testing/', include(router.urls)),

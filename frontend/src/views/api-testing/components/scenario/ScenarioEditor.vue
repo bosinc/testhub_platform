@@ -79,6 +79,18 @@
           @keyup.enter="saveMeta"
         />
         <el-tag v-if="hasUnsavedChanges" size="small" type="warning">{{ $t('apiTesting.scenarioEditor.unsaved') }}</el-tag>
+        <el-button
+          v-if="linkedTestCases.length"
+          class="linked-test-case-button"
+          :icon="Link"
+          :disabled="savingFunctionalLinks"
+          @click="showLinkedTestCases = true"
+        >
+          {{ t('testcase.title') }}
+        </el-button>
+        <el-button v-else :icon="Plus" :disabled="savingFunctionalLinks" @click="openFunctionalCaseSelector">
+          {{ t('uiAutomation.testCase.linkCases') }}
+        </el-button>
       </div>
       <el-input
         v-model="localDescription"
@@ -209,12 +221,16 @@
               :has-else="selectedHasElse"
               :children="selectedNode ? childrenOf(steps, selectedNode.id) : []"
               :runtime-state="selectedRuntimeState"
+              :connections="databaseConnections"
+              :projects="projects"
+              :project-id="scenarioCase?.project"
               @patch="patchStep"
               @add-else="addElse"
               @add-break-if="addBreakIf"
               @update-break-if="updateBreakIf"
               @remove-break-if="removeBreakIf"
               @runtime-update="updateStepRuntimeState"
+              @connections-changed="loadDatabaseConnections"
               @save="saveStep"
             />
             <el-empty v-else :image-size="90" :description="$t('apiTesting.scenarioEditor.selectStepHint')" />
@@ -223,6 +239,23 @@
       </ResizableSplitPane>
       </div>
     </template>
+
+    <!-- 与 UI 用例复用选择弹窗和详情抽屉，候选用例限定在场景所属的统一项目内。 -->
+    <TestCaseSelectorDialog
+      v-model="showFunctionalCaseSelector"
+      :projects="functionalCaseSelectorProjects"
+      :selected-ids="linkedTestCases.map(testCase => testCase.id)"
+      :selected-cases="linkedTestCases"
+      :title="t('uiAutomation.testCase.linkCases')"
+      @confirm="onFunctionalCasesSelected"
+    />
+    <LinkedTestCaseDrawer
+      v-model="showLinkedTestCases"
+      :test-cases="linkedTestCases"
+      :busy="savingFunctionalLinks"
+      @link="openFunctionalCaseSelector"
+      @unlink="unlinkFunctionalCase"
+    />
 
     <!-- 从单接口用例导入 -->
     <el-dialog v-model="importRequestVisible" :title="$t('apiTesting.scenarioEditor.importRequestTitle')" width="640px" destroy-on-close>
@@ -303,9 +336,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, VideoPlay, VideoPause, DocumentChecked, Clock, Refresh, ArrowLeft, Folder, Delete } from '@element-plus/icons-vue'
+import { Plus, VideoPlay, VideoPause, DocumentChecked, Clock, Refresh, ArrowLeft, Folder, Delete, Link } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
+import LinkedTestCaseDrawer from '@/components/testcases/LinkedTestCaseDrawer.vue'
+import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialog.vue'
+import { createTestCaseAutomationLink, deleteTestCaseAutomationLink } from '@/api/testcases'
 import { serializeStepRequest, cloneDraft, createRequestDraft } from '@/utils/requestDraft'
 import {
   buildTree, childrenOf, cloneNode, createId, createNode, deleteNode, ensureElse,
@@ -313,8 +349,9 @@ import {
   pairedElse, resolveNodeDrop, rewriteStepReferences
 } from '@/utils/scenarioDefinition'
 import {
-  cancelExecution, deleteScenarioExecution, executeScenarioCase, getAllApiCollections, getAllApiRequests, getApiRequest,
-  getExecutionSteps, getScenarioCaseExecutions,
+  cancelExecution, deleteScenarioExecution, executeScenarioCase, getAllApiCollections, getAllApiRequests,
+  getAllDatabaseConnections, getApiRequest,
+  getExecutionSteps, getScenarioCaseExecutions, getScenarioCaseDetail,
   getScenarioDefinition, patchScenarioCase, saveScenarioDefinition, saveScenarioStep
 } from '@/api/api-testing'
 import AddStepMenu from './AddStepMenu.vue'
@@ -330,10 +367,86 @@ const props = defineProps({
   // 环境列表由页面加载并统一维护，编辑器直接复用，不再重复请求
   environments: { type: Array, default: () => [] },
   // 环境由页面顶部统一选择，编辑器不再单独维护
-  environmentId: { type: [Number, String], default: null }
+  environmentId: { type: [Number, String], default: null },
+  // 项目列表由页面加载，数据库连接弹窗的项目下拉直接复用
+  projects: { type: Array, default: () => [] }
 })
 const emit = defineEmits(['updated'])
 const { t, te } = useI18n()
+
+const showFunctionalCaseSelector = ref(false)
+const showLinkedTestCases = ref(false)
+const linkedTestCases = ref([])
+const savingFunctionalLinks = ref(false)
+let functionalLinkContext = 0
+const functionalCaseSelectorProjects = computed(() => {
+  const workspaceId = props.scenarioCase?.workspace_project_id
+  return workspaceId ? [{ id: workspaceId, name: props.scenarioCase.project_name || '' }] : []
+})
+
+// 切换场景即清空弹层上下文，过期关联请求不能回写到新场景。
+watch(() => props.scenarioCase?.id, () => {
+  functionalLinkContext += 1
+  showFunctionalCaseSelector.value = false
+  showLinkedTestCases.value = false
+})
+watch([() => props.scenarioCase?.id, () => props.scenarioCase?.linked_test_cases], ([, cases]) => {
+  linkedTestCases.value = cases || []
+}, { immediate: true })
+
+function openFunctionalCaseSelector() {
+  if (props.scenarioCase?.id && !savingFunctionalLinks.value) showFunctionalCaseSelector.value = true
+}
+
+async function updateFunctionalLinks(operation, successKey, failureKey) {
+  if (!props.scenarioCase?.id || savingFunctionalLinks.value) return
+  const scenarioId = props.scenarioCase.id
+  const context = functionalLinkContext
+  const isCurrent = () => context === functionalLinkContext
+  savingFunctionalLinks.value = true
+  let failure = null
+  try {
+    await operation(scenarioId, isCurrent)
+  } catch (error) {
+    failure = error
+  }
+  try {
+    if (isCurrent()) {
+      // 只刷新关联数据，保留尚未保存的名称、描述和步骤；部分关联成功时也同步回显。
+      const { data } = await getScenarioCaseDetail(scenarioId)
+      if (isCurrent()) linkedTestCases.value = data.linked_test_cases || []
+    }
+  } catch (error) {
+    failure ||= error
+  } finally {
+    savingFunctionalLinks.value = false
+  }
+  if (!isCurrent()) return
+  if (failure) ElMessage.error(failure.response?.data?.detail || failure.message || t(failureKey))
+  else ElMessage.success(t(successKey))
+}
+
+async function onFunctionalCasesSelected(selectedIds) {
+  // 已关联项只用于回显；仅新增所选用例，解除关联沿用抽屉中的独立操作。
+  const linkedIds = new Set(linkedTestCases.value.map(testCase => String(testCase.id)))
+  const newIds = [...new Set((selectedIds || []).filter(Boolean).map(String))]
+    .filter(id => !linkedIds.has(id))
+  if (!newIds.length) return
+  await updateFunctionalLinks(async (scenarioId, isCurrent) => {
+    for (const id of newIds) {
+      if (!isCurrent()) break
+      await createTestCaseAutomationLink(id, { type: 'api_scenario_case', object_id: scenarioId })
+    }
+  }, 'uiAutomation.testCase.functionalCaseLinked', 'uiAutomation.testCase.functionalCaseLinkFailed')
+}
+
+async function unlinkFunctionalCase(testCase) {
+  if (!testCase?.automation_link_id) return
+  await updateFunctionalLinks(
+    () => deleteTestCaseAutomationLink(testCase.id, testCase.automation_link_id),
+    'uiAutomation.testCase.unlinkCaseSuccess', 'uiAutomation.testCase.unlinkCaseFailed'
+  )
+}
 
 const loading = ref(false)
 const saving = ref(false)
@@ -368,6 +481,8 @@ let editorResizeObserver = null
 // 可引用/导入的其他场景：排除当前场景自身。
 const scenarios = computed(() => props.projectScenarios.filter(
   item => String(item.id) !== String(props.scenarioCase?.id)))
+// 当前项目可以选用的数据库连接：全局连接加本项目的项目级连接。
+const databaseConnections = ref([])
 const draggingId = ref(null)
 const dropTargetId = ref(null)
 const addStepVisible = ref(false)
@@ -466,6 +581,18 @@ function onImportRequestNodeClick(data) {
 watch(requestKeyword, value => {
   importRequestTreeRef.value?.filter(value)
 })
+
+async function loadDatabaseConnections() {
+  if (!props.scenarioCase?.project) return
+  try {
+    databaseConnections.value = await getAllDatabaseConnections({ for_project: props.scenarioCase.project })
+  } catch {
+    // 连接列表只用于下拉，加载失败不影响步骤编辑。
+    databaseConnections.value = []
+  }
+}
+
+watch(() => props.scenarioCase?.project, loadDatabaseConnections, { immediate: true })
 
 watch(() => props.scenarioCase?.id, () => {
   // 场景切换后不复用上一个场景的调试数据，避免相同步骤 ID 造成串结果。
@@ -694,7 +821,8 @@ function removeBreakIf(id) {
 
 function updateStepRuntimeState(state) {
   const node = selectedNode.value
-  if (!node || node.type !== 'http') return
+  // HTTP debugging keeps a response; database debugging keeps a result set.
+  if (!node || !['http', 'database'].includes(node.type)) return
   const nextRuntimeStates = new Map(stepRuntimeStates.value)
   nextRuntimeStates.set(node.id, state)
   stepRuntimeStates.value = nextRuntimeStates
@@ -762,6 +890,13 @@ function buildNode(type) {
     return createNode('scenario_ref', {
       config: { input_mapping: {}, output_mapping: {} },
       sourceType: 'scenario_case'
+    })
+  }
+  if (type === 'database') {
+    // A draft may be saved without a connection; running reports it.
+    return createNode('database', {
+      name: t('apiTesting.scenarioEditor.typeDatabase'),
+      config: { sql: '', extractors: [] }
     })
   }
   return createNode(type, { config: {} })
@@ -1310,6 +1445,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // 离开页面时终止后续批量关联，忽略尚未完成请求的回显。
+  functionalLinkContext += 1
   editorResizeObserver?.disconnect()
   stopPolling()
 })
@@ -1322,6 +1459,14 @@ onBeforeUnmount(() => {
 }
 .scenario-header { padding: 0 10px 10px; border-bottom: 1px solid #f0f2f5; }
 .scenario-title-row { display: flex; align-items: center; gap: 10px; }
+.scenario-title-row > .el-button { flex: 0 0 auto; }
+.title-input { flex: 1; min-width: 0; }
+.linked-test-case-button {
+  /* 沿用 UI 用例关联入口的淡蓝色样式。 */
+  --el-button-bg-color: var(--el-button-hover-bg-color);
+  --el-button-border-color: var(--el-button-hover-border-color);
+  --el-button-text-color: var(--el-button-hover-text-color);
+}
 .scenario-id { flex: none; color: #909399; font-size: 14px; }
 .title-input :deep(.el-input__wrapper) { box-shadow: none; padding: 0 4px; }
 .title-input :deep(.el-input__inner) { font-size: 18px; font-weight: 600; color: #303133; }

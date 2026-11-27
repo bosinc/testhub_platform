@@ -114,7 +114,7 @@ import { useI18n } from 'vue-i18n'
 import {
   ArrowDown, CopyDocument, Delete, Link, Document,
   Folder, BottomLeft, BottomRight, Refresh, RefreshRight, Timer, Files, Plus,
-  CircleCloseFilled, WarningFilled
+  CircleCloseFilled, WarningFilled, Coin
 } from '@element-plus/icons-vue'
 import StepAddPopover from './StepAddPopover.vue'
 import { isContainer } from '@/utils/scenarioDefinition'
@@ -139,7 +139,7 @@ const canHaveChildren = computed(() => isContainer(props.node.type))
 const ICONS = {
   http: Link, group: Folder, condition: BottomLeft, else: BottomRight,
   foreach: Refresh, for: RefreshRight, script: Document, wait: Timer,
-  scenario_ref: Files, break_if: WarningFilled
+  scenario_ref: Files, break_if: WarningFilled, database: Coin
 }
 
 const TYPE_LABEL_KEYS = {
@@ -152,6 +152,7 @@ const TYPE_LABEL_KEYS = {
   wait: 'apiTesting.scenarioEditor.typeWait',
   script: 'apiTesting.scenarioEditor.typeScript',
   scenario_ref: 'apiTesting.scenarioEditor.typeScenarioRef',
+  database: 'apiTesting.scenarioEditor.typeDatabase',
   break_if: 'apiTesting.scenarioEditor.breakIfRow'
 }
 
@@ -177,6 +178,11 @@ const summary = computed(() => {
   if (props.node.type === 'wait') return `${config.duration_ms ?? 0} ms`
   if (props.node.type === 'script') return config.language || ''
   if (props.node.type === 'scenario_ref') return config.source_meta?.name || props.node.source_id || ''
+  if (props.node.type === 'database') {
+    const connection = config.source_meta?.name || ''
+    const firstLine = String(config.sql || '').split('\n')[0].trim()
+    return [connection, firstLine].filter(Boolean).join(' · ')
+  }
   if (props.node.type === 'group') return t('apiTesting.scenarioEditor.childCount', { n: props.node.children.length })
   if (props.node.type === 'break_if') return conditionSummary(config)
   return ''
@@ -303,6 +309,7 @@ function dropKey(mode) {
 .step-icon.scenario_ref { color: #909399; }
 .step-icon.on-error { color: #f56c6c; }
 .step-icon.break_if { color: #e6a23c; }
+.step-icon.database { color: #67c23a; }
 .step-name { font-size: 13px; font-weight: 500; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-summary { flex: 1; min-width: 0; font-size: 12px; color: #909399; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-reference { display: none; color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; }

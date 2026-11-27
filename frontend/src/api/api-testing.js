@@ -461,3 +461,51 @@ export function getOperationLogs(params) {
     params
   })
 }
+
+// -- 数据库连接 --------------------------------------------------------------
+
+// 全部环境（自动翻页），用于连接参数里的变量渲染
+export async function getAllEnvironments(params = {}) {
+  return getAllPages('/api-testing/environments/', params)
+}
+
+// 查询数据库连接；for_project 返回全局连接加该项目的项目级连接
+export async function getDatabaseConnections(params = {}) {
+  return getAllPages('/api-testing/database-connections/', params)
+}
+
+export function createDatabaseConnection(data) {
+  return request({
+    url: '/api-testing/database-connections/',
+    method: 'post',
+    data
+  })
+}
+
+export function updateDatabaseConnection(id, data) {
+  return request({
+    url: `/api-testing/database-connections/${id}/`,
+    method: 'patch',
+    data
+  })
+}
+
+export function deleteDatabaseConnection(id) {
+  return request({
+    url: `/api-testing/database-connections/${id}/`,
+    method: 'delete'
+  })
+}
+
+// 测试连接：连得上与连不上都返回 200，由 success 区分
+export function testDatabaseConnection(data) {
+  return request({
+    url: '/api-testing/database-connections/test/',
+    method: 'post',
+    data
+  })
+}
+
+export async function getAllDatabaseConnections(params = {}) {
+  return getAllPages('/api-testing/database-connections/', params)
+}

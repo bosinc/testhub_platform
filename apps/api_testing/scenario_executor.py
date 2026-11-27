@@ -19,6 +19,8 @@ import requests
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
+from . import database_service
+from .database_service import DatabaseStepError
 from .models import TestExecution
 from .request_executor import execute_request, resolve_scoped_request
 from .scenario_variables import (
@@ -46,7 +48,7 @@ SKIPPED = 'SKIPPED'
 # isolated runtime, so it is rejected before execution instead of being silently
 # treated as a no-op.
 RUNNABLE_TYPES = frozenset({'http', 'group', 'condition', 'else', 'break_if', 'for', 'foreach',
-                            'wait', 'scenario_ref'})
+                            'wait', 'scenario_ref', 'database'})
 
 # Container steps aggregate their subtree; they must not be counted as leaf
 # passes/failures or as HTTP requests in the report totals.
@@ -773,6 +775,82 @@ def _scenario_ref_step(executor, node):
     return CONTINUE
 
 
+def _database_step(executor, node):
+    """Run one database statement, extract from its result, and record it."""
+    started = _monotonic()
+    config = node.get('config') or {}
+    source_id = node.get('source_id')
+    if not source_id:
+        message = '未选择数据库连接'
+        executor._record(node, ERROR, error=message, started=started)
+        return executor._fail(message)
+
+    try:
+        connection = _load_database_connection(executor, source_id)
+        remaining = max(1, executor.deadline - _monotonic())
+        outcome = database_service.run_step(
+            connection, config, executor.scope,
+            timeout=min(database_service.EXECUTE_TIMEOUT, remaining),
+        )
+    except (DatabaseStepError, VariableResolutionError, ValidationError) as exc:
+        message = _validation_message(exc) if isinstance(exc, ValidationError) else str(exc)
+        executor._record(node, ERROR, error=message, started=started)
+        return executor._fail(message)
+
+    result = outcome['result']
+    failed = [item for item in outcome['extraction_results'] if not item['success']]
+    # Publish variables only when every enabled extractor succeeds.
+    extracted = {} if failed else outcome['extracted']
+    if extracted:
+        executor.scope.variables.update(extracted)
+    # In-memory output keeps exact integers so later steps substitute them
+    # precisely; only the record and the response turn them into strings.
+    executor.scope.record_output(
+        node['id'], {'passed': False} if failed else
+        database_service.step_output(result, extracted, passed=True))
+    output = {
+        'row_count': result['row_count'],
+        'total_row_count': result['total_row_count'],
+        'affected_rows': result['affected_rows'],
+        'extracted': database_service.shrink(extracted),
+    }
+    error = ('变量提取失败：' + '、'.join(item['name'] or item['expression'] for item in failed)
+             if failed else None)
+    params = outcome['params']
+    request_info = {
+        # Never the username or the password: a record is readable by anyone
+        # who can read the execution.
+        'connection': {
+            'id': node.get('source_id'),
+            'name': connection.name,
+            **params.summary(),
+        },
+        'sql': outcome['sql'],
+    }
+    executor._record(
+        node, FAILED if error else PASSED, started=started, error=error,
+        request_info=request_info,
+        response_info=database_service.record_payload(result),
+        extractions=[{'name': item['name'], 'expression': item['expression'],
+                      'success': item['success'], 'value': item['value'],
+                      'error': item['error']} for item in outcome['extraction_results']],
+        output=output,
+    )
+    if error:
+        return executor._fail(error)
+    return CONTINUE
+
+
+def _load_database_connection(executor, connection_id):
+    from .scenario_service import resolve_source
+
+    connection = resolve_source(executor.scenario, 'database_connection', connection_id,
+                                user=executor.user)
+    if connection is None:
+        raise DatabaseStepError('数据库连接不存在或无权限')
+    return connection
+
+
 STEP_HANDLERS = {
     'http': _http_step,
     'group': _group_step,
@@ -781,6 +859,7 @@ STEP_HANDLERS = {
     'for': _for_step,
     'foreach': _foreach_step,
     'scenario_ref': _scenario_ref_step,
+    'database': _database_step,
 }
 
 

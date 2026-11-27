@@ -53,7 +53,7 @@
 </template>
 
 <script setup>
-import { Link, Document, MagicStick, Folder, BottomLeft, Refresh, RefreshRight, Timer, Files, Download } from '@element-plus/icons-vue'
+import { Link, Document, MagicStick, Folder, BottomLeft, Refresh, RefreshRight, Timer, Files, Download, Coin } from '@element-plus/icons-vue'
 
 const emit = defineEmits(['select'])
 
@@ -62,7 +62,7 @@ const emit = defineEmits(['select'])
 function choose(key) {
   emit('select', key)
 }
-// 方案 5.1：不提供“从接口导入”“从接口调试记录导入”和“数据库操作”。
+// 不提供“从接口调试记录导入”。数据库操作见 otherItems 的“数据库操作”一项。
 const requestItems = [
   { key: 'import-request', icon: Document, tone: 'warning', label: 'apiTesting.scenarioEditor.addFromApiRequest' },
   { key: 'http', icon: Link, tone: 'primary', label: 'apiTesting.scenarioEditor.addHttp' },
@@ -75,7 +75,8 @@ const otherItems = [
   { key: 'foreach', icon: Refresh, tone: 'warning', label: 'apiTesting.scenarioEditor.addForEach' },
   { key: 'for', icon: RefreshRight, tone: 'warning', label: 'apiTesting.scenarioEditor.addFor' },
   { key: 'script', icon: Document, tone: 'info', label: 'apiTesting.scenarioEditor.addScript' },
-  { key: 'wait', icon: Timer, tone: 'primary', label: 'apiTesting.scenarioEditor.addWait' }
+  { key: 'wait', icon: Timer, tone: 'primary', label: 'apiTesting.scenarioEditor.addWait' },
+  { key: 'database', icon: Coin, tone: 'success', label: 'apiTesting.scenarioEditor.addDatabase' }
 ]
 
 const scenarioItems = [

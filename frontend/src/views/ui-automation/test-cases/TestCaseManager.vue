@@ -590,39 +590,13 @@
       </el-tabs>
     </el-dialog>
     
-    <!-- 详情随 UI 用例接口返回，抽屉只负责选择并展示，不额外请求接口。 -->
-    <el-drawer
+    <!-- 与接口场景复用关联详情抽屉，详情数据仍随 UI 用例接口返回。 -->
+    <LinkedTestCaseDrawer
       v-model="showLinkedTestCases"
-      :with-header="false"
-      :aria-label="t('testcase.detail')"
-      append-to-body
-      destroy-on-close
-    >
-      <div v-if="linkedTestCases.length" class="linked-test-case-toolbar">
-        <el-button
-          class="linked-case-nav-button"
-          :icon="ArrowUp"
-          :aria-label="t('common.previous')"
-          :disabled="activeLinkedTestCaseIndex <= 0"
-          @click="navigateLinkedTestCase(-1)"
-        />
-        <span class="linked-case-count">
-          {{ activeLinkedTestCaseIndex + 1 }} / {{ linkedTestCases.length }}
-        </span>
-        <el-button
-          class="linked-case-nav-button"
-          :icon="ArrowDown"
-          :aria-label="t('common.next')"
-          :disabled="activeLinkedTestCaseIndex >= linkedTestCases.length - 1"
-          @click="navigateLinkedTestCase(1)"
-        />
-        <el-button class="linked-case-action-button" :icon="Plus" :aria-label="t('uiAutomation.testCase.linkCases')" @click="openFunctionalCaseSelector" />
-        <el-button class="linked-case-action-button" type="danger" plain :icon="Close" :aria-label="t('uiAutomation.testCase.unlinkCase')" @click="unlinkActiveFunctionalCase">
-          {{ t('uiAutomation.testCase.unlinkCase') }}
-        </el-button>
-      </div>
-      <TestCaseDetailPanel v-if="activeLinkedTestCase" :test-case="activeLinkedTestCase" />
-    </el-drawer>
+      :test-cases="linkedTestCases"
+      @link="openFunctionalCaseSelector"
+      @unlink="unlinkActiveFunctionalCase"
+    />
 
     <DataFactorySelector
       v-model="showDataFactorySelector"
@@ -633,7 +607,7 @@
 
 <script setup>
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
-import TestCaseDetailPanel from '@/components/testcases/TestCaseDetailPanel.vue'
+import LinkedTestCaseDrawer from '@/components/testcases/LinkedTestCaseDrawer.vue'
 import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialog.vue'
 import StructuredStepEditor from '@/components/ui-automation/StructuredStepEditor.vue'
 import VariableEditor from '@/components/ui-automation/VariableEditor.vue'
@@ -642,7 +616,7 @@ import { loadUiVariables, formatUiVariables, getUiActionLabel, closeReservedUiRe
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Search, Plus, Edit, Delete, Check, CaretRight, Picture, Warning, View, ZoomIn, Refresh, WarningFilled, MagicStick, Setting, Upload, Folder, FolderAdd, Document, CopyDocument, Expand, Fold, Link, ArrowUp, ArrowDown, Filter, Close
+  Search, Plus, Edit, Delete, Check, CaretRight, Picture, Warning, View, ZoomIn, Refresh, WarningFilled, MagicStick, Setting, Upload, Folder, FolderAdd, Document, CopyDocument, Expand, Fold, Link, ArrowDown, Filter
 } from '@element-plus/icons-vue'
 import DataFactorySelector from '@/components/DataFactorySelector.vue'
 import { useI18n } from 'vue-i18n'
@@ -707,31 +681,18 @@ const updatePriority = priority => {
 // 用例切换或项目切换后忽略过期详情，避免错误回显和覆盖当前编辑内容。
 let testCaseDetailRequestId = 0
 const showLinkedTestCases = ref(false)
-const activeLinkedTestCaseId = ref(null)
 const linkedTestCases = computed(() => selectedTestCase.value?.linked_test_cases || [])
-const activeLinkedTestCase = computed(() => linkedTestCases.value.find(
-  testCase => testCase.id === activeLinkedTestCaseId.value
-))
-const activeLinkedTestCaseIndex = computed(() => linkedTestCases.value.findIndex(
-  testCase => testCase.id === activeLinkedTestCaseId.value
-))
 
 const openLinkedTestCases = () => {
   if (!linkedTestCases.value.length) return
-  activeLinkedTestCaseId.value = linkedTestCases.value[0].id
   showLinkedTestCases.value = true
 }
 
-const navigateLinkedTestCase = offset => {
-  const nextCase = linkedTestCases.value[activeLinkedTestCaseIndex.value + offset]
-  if (nextCase) activeLinkedTestCaseId.value = nextCase.id
-}
-
-const unlinkActiveFunctionalCase = async () => {
-  const linkId = activeLinkedTestCase.value?.automation_link_id
+const unlinkActiveFunctionalCase = async testCase => {
+  const linkId = testCase?.automation_link_id
   if (!selectedTestCase.value || !linkId) return
   try {
-    await deleteTestCaseAutomationLink(activeLinkedTestCase.value.id, linkId)
+    await deleteTestCaseAutomationLink(testCase.id, linkId)
     const { data } = await getTestCaseDetail(selectedTestCase.value.id)
     selectedTestCase.value = data
     ElMessage.success(t('uiAutomation.testCase.unlinkCaseSuccess'))
@@ -740,16 +701,9 @@ const unlinkActiveFunctionalCase = async () => {
   }
 }
 
-// 切换 UI 用例或关联被清空后关闭抽屉，避免展示上一个用例的数据。
+// 切换 UI 用例后关闭抽屉，避免展示上一个用例的数据。
 watch(() => selectedTestCase.value?.id, () => {
   showLinkedTestCases.value = false
-  activeLinkedTestCaseId.value = null
-})
-watch(linkedTestCases, cases => {
-  if (!cases.length) showLinkedTestCases.value = false
-  if (!cases.some(testCase => testCase.id === activeLinkedTestCaseId.value)) {
-    activeLinkedTestCaseId.value = cases[0]?.id ?? null
-  }
 })
 const currentSteps = ref([])
 const currentVariables = ref([])
@@ -2379,29 +2333,6 @@ onMounted(async () => {
   --el-button-bg-color: var(--el-button-hover-bg-color);
   --el-button-border-color: var(--el-button-hover-border-color);
   --el-button-text-color: var(--el-button-hover-text-color);
-}
-
-.linked-test-case-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.linked-case-nav-button {
-  width: 32px;
-  height: 32px;
-  padding: 0;
-}
-
-.linked-case-action-button {
-  height: 32px;
-  padding: 0 10px;
-}
-
-.linked-case-count {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
 }
 
 .detail-description-input {

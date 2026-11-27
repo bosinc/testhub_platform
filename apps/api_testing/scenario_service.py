@@ -14,7 +14,7 @@ from django.db import transaction
 from django.db.models import Q
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
-from .models import ApiProject, ApiRequest, ScenarioCase, ScenarioStep
+from .models import ApiProject, ApiRequest, DatabaseConnection, ScenarioCase, ScenarioStep
 from .request_dto import request_from_model
 from .scenario_definition import clone_definition, validate_definition
 from .step_registry import STEP_REGISTRY, StepValidationError
@@ -69,6 +69,18 @@ def resolve_source(scenario, source_type, source_id, *, user):
         if target.project_id != scenario.project_id or not _can_access_project(user, target.project_id):
             return None
         return target
+    if source_type == 'database_connection':
+        # Check access to the scenario's project for every execution entry point.
+        connection = DatabaseConnection.objects.filter(pk=identifier).first()
+        if connection is None:
+            return None
+        if not _can_access_project(user, scenario.project_id):
+            return None
+        if connection.scope == 'GLOBAL':
+            return connection
+        if connection.scope == 'LOCAL' and connection.project_id == scenario.project_id:
+            return connection
+        return None
     return None
 
 

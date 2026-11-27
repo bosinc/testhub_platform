@@ -139,6 +139,12 @@
               :hide-assertions="true"
               :fill-height="true"
             />
+            <DatabaseStepDebugResult
+              v-else-if="selectedStep.type_snapshot === 'database'"
+              :result="databaseRecord(selectedStep)"
+              :error="selectedStep.error || ''"
+              fill-height
+            />
             <div v-else class="control-detail">
               <div class="control-detail-title">{{ controlTitle(selectedStep) }}</div>
               <div v-if="selectedStep.error" class="result-error">{{ selectedStep.error }}</div>
@@ -164,8 +170,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowDown, ArrowUp, BottomLeft, BottomRight, Connection, Document, Folder, Link, Refresh, WarningFilled } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, BottomLeft, BottomRight, Coin, Connection, Document, Folder, Link, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import ResponseViewer from '@/components/api-testing/ResponseViewer.vue'
+import DatabaseStepDebugResult from '@/components/api-testing/DatabaseStepDebugResult.vue'
 
 const props = defineProps({
   execution: { type: Object, default: null },
@@ -411,6 +418,7 @@ function iconFor(row) {
     foreach: Refresh,
     scenario_ref: Connection,
     wait: Document,
+    database: Coin,
     break_if: WarningFilled
   }[row.type_snapshot] || Document
 }
@@ -427,6 +435,7 @@ function displayName(row) {
     script: 'apiTesting.scenarioEditor.typeScript',
     scenario_ref: 'apiTesting.scenarioEditor.typeScenarioRef',
     http: 'apiTesting.scenarioEditor.typeHttp',
+    database: 'apiTesting.scenarioEditor.typeDatabase',
     break_if: 'apiTesting.scenarioEditor.breakIfRow'
   }
   // 系统默认名称直接显示类型文案，自定义名称不再重复拼接类型前缀。
@@ -462,6 +471,21 @@ function rowSummary(row) {
   }
   if (row.type_snapshot === 'for') return String(output.count ?? '')
   if (row.type_snapshot === 'wait') return `${output.duration_ms ?? 0} ms`
+  if (row.type_snapshot === 'database') {
+    const connection = row.request_data?.connection?.name || ''
+    const sql = String(row.request_data?.sql || '').split('\n')[0]
+    const result = row.response_data || {}
+    const total = result.total_row_count ?? (result.truncated ? null : output.row_count)
+    let counts = ''
+    if (result.columns?.length) {
+      counts = total === null
+        ? t('apiTesting.database.keptRows', { count: output.row_count })
+        : t('apiTesting.database.totalRows', { count: total })
+    } else if (output.affected_rows != null) {
+      counts = `${output.affected_rows} ${t('apiTesting.database.affectedRows')}`
+    }
+    return [connection, sql, counts].filter(Boolean).join(' · ')
+  }
   if (row.type_snapshot === 'group') return ''
   return output.passed === false ? '未通过' : ''
 }
@@ -526,6 +550,16 @@ function controlDetails(row) {
   }
   if (row.iteration_path) details.push({ label: '循环路径', value: row.iteration_path })
   return details
+}
+
+// The record holds at most 100 rows; the panel says so under the table.
+function databaseRecord(row) {
+  const response = row.response_data || {}
+  return {
+    ...response,
+    sql: row.request_data?.sql || '',
+    extraction_results: row.extraction_results || []
+  }
 }
 
 function responseFor(row) {

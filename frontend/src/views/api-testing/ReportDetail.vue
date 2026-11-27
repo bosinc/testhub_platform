@@ -29,15 +29,15 @@
             <span class="card-title">{{ $t('apiTesting.report.basicInfo') }}</span>
           </template>
           <el-descriptions :column="3" border>
+            <!-- 与 UI 报告对齐首行信息；手动执行或关联任务已删除时显示占位符。 -->
             <el-descriptions-item :label="$t('apiTesting.report.reportId')">{{ report.id }}</el-descriptions-item>
             <el-descriptions-item :label="$t('apiTesting.report.testSuite')">{{ report.test_suite_name || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('apiTesting.report.project')">{{ report.project_name || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('apiTesting.report.description')">{{ report.test_suite_description || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('apiTesting.report.environment')">{{ report.environment_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('apiTesting.scheduledTask.relatedTask')">{{ report.scheduled_task_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('apiTesting.report.executionStatus')">
               <el-tag :type="getStatusType(report.status)">{{ getStatusText(report.status) }}</el-tag>
             </el-descriptions-item>
             <el-descriptions-item :label="$t('apiTesting.report.executor')">{{ report.executed_by_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('apiTesting.report.environment')">{{ report.environment_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('apiTesting.report.executionTime')">{{ formatDate(report.created_at) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('apiTesting.report.startTime')">{{ formatDate(report.start_time) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('apiTesting.report.endTime')">{{ formatDate(report.end_time) }}</el-descriptions-item>
@@ -79,7 +79,7 @@
           </template>
 
           <el-collapse v-if="scenarioResults.length" v-model="expandedScenarioIds">
-            <el-collapse-item v-for="scenario in scenarioResults" :key="scenario.id || scenario.execution_id" :name="scenario.id || scenario.execution_id">
+            <el-collapse-item v-for="(scenario, index) in scenarioResults" :key="index" :name="String(index)">
               <template #title>
                 <div class="scenario-title">
                   <span class="status-dot" :class="statusDotClass(scenario)" />
@@ -88,10 +88,25 @@
                   <span class="scenario-stat">{{ scenario.passed_requests || 0 }}/{{ scenario.total_requests || 0 }}</span>
                 </div>
               </template>
-              <StepResultPanel
-                :execution="toPanelExecution(scenario)"
-                :steps="scenario.steps || []"
-              />
+              <!-- 折叠项只渲染摘要，展开时才请求并创建对应的步骤面板。 -->
+              <template v-if="expandedScenarioIds.includes(String(index))">
+                <el-alert
+                  v-if="!scenario.detail_available"
+                  type="info"
+                  :closable="false"
+                  :title="scenario.error || $t('apiTesting.report.stepsUnavailable')"
+                />
+                <div v-else-if="scenarioDetails[scenario.id]?.loading" v-loading="true" class="scenario-loading" />
+                <div v-else-if="scenarioDetails[scenario.id]?.failed" class="scenario-load-error">
+                  <span>{{ $t('apiTesting.report.stepsLoadFailed') }}</span>
+                  <el-button :icon="Refresh" @click="loadScenarioDetail(scenario)">{{ $t('apiTesting.report.retryLoad') }}</el-button>
+                </div>
+                <StepResultPanel
+                  v-else-if="scenarioDetails[scenario.id]?.data"
+                  :execution="toPanelExecution(scenario, scenarioDetails[scenario.id].data)"
+                  :steps="scenarioDetails[scenario.id].data.steps || []"
+                />
+              </template>
             </el-collapse-item>
           </el-collapse>
           <el-empty v-else :description="$t('apiTesting.report.noScenarioResults')" />
@@ -107,11 +122,11 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
-import { getApiSuiteExecution } from '@/api/api-testing'
+import { getApiSuiteExecution, getExecutionSteps } from '@/api/api-testing'
 import StepResultPanel from './components/scenario/StepResultPanel.vue'
 
 const { t } = useI18n()
@@ -121,6 +136,8 @@ const reportId = computed(() => route.params.id)
 const report = ref(null)
 const loading = ref(false)
 const expandedScenarioIds = ref([])
+const scenarioDetails = ref({})
+let reportRequestId = 0
 
 const scenarioResults = computed(() => report.value?.scenario_results || [])
 const stats = computed(() => {
@@ -146,21 +163,45 @@ const progressTooltip = computed(() => progressSegments.value.map((segment) => `
 
 const loadReport = async () => {
   if (!reportId.value) return
+  const requestId = ++reportRequestId
   loading.value = true
+  report.value = null
+  expandedScenarioIds.value = []
+  scenarioDetails.value = {}
   try {
     const response = await getApiSuiteExecution(reportId.value)
+    if (requestId !== reportRequestId) return
     report.value = response.data
-    // 通过场景默认折叠，失败场景展开后由步骤结果面板继续只展开失败路径。
-    expandedScenarioIds.value = scenarioResults.value
-      .filter((scenario) => isScenarioFailed(scenario))
-      .map((scenario) => scenario.id || scenario.execution_id)
   } catch (error) {
+    if (requestId !== reportRequestId) return
     report.value = null
     console.error('加载接口测试报告详情失败:', error)
   } finally {
-    loading.value = false
+    if (requestId === reportRequestId) loading.value = false
   }
 }
+
+// 同一报告内复用已加载的明细；刷新、切换报告或卸载后忽略旧响应。
+const loadScenarioDetail = async (scenario) => {
+  if (!scenario?.detail_available || !scenario.id) return
+  const cached = scenarioDetails.value[scenario.id]
+  if (cached?.loading || cached?.data) return
+  const requestId = reportRequestId
+  scenarioDetails.value[scenario.id] = { loading: true, failed: false, data: null }
+  try {
+    const { data } = await getExecutionSteps(scenario.id)
+    if (requestId !== reportRequestId) return
+    scenarioDetails.value[scenario.id] = { loading: false, failed: false, data }
+  } catch (error) {
+    if (requestId !== reportRequestId) return
+    scenarioDetails.value[scenario.id] = { loading: false, failed: true, data: null }
+    console.error('加载场景步骤明细失败:', error)
+  }
+}
+
+watch(expandedScenarioIds, (ids) => {
+  ids.forEach(id => loadScenarioDetail(scenarioResults.value[Number(id)]))
+})
 
 const goBack = () => router.push('/api-testing/reports')
 
@@ -180,15 +221,14 @@ const isScenarioPassed = (scenario) => {
   if (scenario.conclusion) return scenario.conclusion === 'PASSED'
   return scenario.status === 'COMPLETED' && !scenario.failed_requests
 }
-const isScenarioFailed = (scenario) => !isScenarioPassed(scenario)
 const scenarioStatusType = (scenario) => isScenarioPassed(scenario) ? 'success' : 'danger'
 const scenarioStatusText = (scenario) => scenarioStatusType(scenario) === 'success' ? t('apiTesting.report.passed') : t('apiTesting.report.failed')
 const statusDotClass = (scenario) => scenarioStatusType(scenario) === 'success' ? 'is-passed' : 'is-failed'
-const toPanelExecution = (scenario) => ({
-  passed: scenario.passed_requests || 0,
-  failed: scenario.failed_requests || 0,
-  skipped: scenario.skipped_steps || 0,
-  total: scenario.total_requests || 0
+const toPanelExecution = (scenario, detail) => ({
+  passed: detail?.passed ?? scenario.passed_requests ?? 0,
+  failed: detail?.failed ?? scenario.failed_requests ?? 0,
+  skipped: detail?.skipped ?? scenario.skipped_steps ?? 0,
+  total: detail?.total ?? scenario.total_requests ?? 0
 })
 const formatDate = (value) => value ? new Date(value).toLocaleString() : '-'
 const formatDuration = (seconds) => {
@@ -202,6 +242,8 @@ watch(reportId, () => {
   report.value = null
   loadReport()
 }, { immediate: true })
+
+onBeforeUnmount(() => { reportRequestId++ })
 </script>
 
 <style scoped lang="scss">
@@ -239,6 +281,8 @@ watch(reportId, () => {
 .status-dot.is-failed { background: var(--el-color-danger); }
 .scenario-name { min-width: 0; overflow: hidden; color: #303133; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .scenario-stat { margin-left: auto; color: #909399; font-size: 13px; }
+.scenario-loading { min-height: 120px; }
+.scenario-load-error { display: flex; align-items: center; gap: 12px; padding: 16px 0; color: var(--el-color-danger); }
 .error-text { margin: 0; padding: 14px; overflow: auto; color: var(--el-color-danger); background: #fff5f5; border-radius: 4px; white-space: pre-wrap; }
 @media screen and (max-width: 720px) { .page-title { font-size: 18px; } .report-metrics__track { flex-basis: 100%; order: 3; } }
 </style>

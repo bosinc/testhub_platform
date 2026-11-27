@@ -152,6 +152,7 @@
             :project-scenarios="scenarioCases"
             :environments="environments"
             :environment-id="pageEnvironment"
+            :projects="projects"
             @updated="onScenarioEdited"
           />
         </div>

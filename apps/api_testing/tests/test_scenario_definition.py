@@ -70,6 +70,7 @@ class StepRegistryTests(unittest.TestCase):
     def test_fixed_registry_is_immutable_and_has_no_execution_handlers(self):
         self.assertEqual(set(STEP_REGISTRY), {
             'http', 'group', 'condition', 'else', 'break_if', 'for', 'foreach', 'wait', 'script', 'scenario_ref',
+            'database',
         })
         with self.assertRaises(TypeError):
             STEP_REGISTRY['custom'] = object()
@@ -81,18 +82,18 @@ class StepRegistryTests(unittest.TestCase):
 
     def test_capabilities_match_container_name_and_source_rules(self):
         # 系统节点使用面向用户的名称，其余类型仍以类型键作为系统名称。
-        display_names = {'condition': 'If', 'else': 'Else'}
+        display_names = {'condition': 'If', 'else': 'Else', 'break_if': 'Break If'}
         for key in STEP_REGISTRY:
             with self.subTest(key=key):
                 capability = get_step_type(key)
                 self.assertEqual(capability.allows_children, key in {'group', 'condition', 'else', 'for', 'foreach'})
-                self.assertEqual(capability.name_editable, key == 'http')
+                self.assertEqual(capability.name_editable, key in {'http', 'database'})
                 self.assertEqual(capability.system_name, display_names.get(key, key))
         self.assertFalse(get_step_type('else').independently_creatable)
         self.assertTrue(get_step_type('scenario_ref').source_required)
 
     def test_registry_rejects_unknown_or_unhashable_types(self):
-        for key in ('database', 'branch', '', None, [], {}):
+        for key in ('unknown_type', 'branch', '', None, [], {}):
             with self.subTest(key=key), self.assertRaises(StepValidationError):
                 get_step_type(key)
 
@@ -320,7 +321,7 @@ class ScenarioDefinitionTests(unittest.TestCase):
             validate_definition([node(255), node(256, id=uid(255).upper())])
 
     def test_rejects_nonlist_nodes_and_unknown_types(self):
-        for steps in ({}, (), None, [None], [1], [dict(node(1), type='database')], [dict(node(1), type=[])], [{1: 'bad'}]):
+        for steps in ({}, (), None, [None], [1], [dict(node(1), type='unknown_type')], [dict(node(1), type=[])], [{1: 'bad'}]):
             with self.subTest(steps=steps), self.assertRaises(StepValidationError):
                 validate_definition(steps)
 

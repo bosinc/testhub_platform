@@ -2,7 +2,11 @@
   <div class="page-container">
     <div class="page-header">
       <h1 class="page-title">{{ $t('apiTesting.environment.title') }}</h1>
-      <el-button type="primary" @click="openCreateDialog">
+      <el-button
+        v-if="activeTab !== 'DATABASE'"
+        type="primary"
+        @click="openCreateDialog"
+      >
         <el-icon><Plus /></el-icon>
         {{ $t('apiTesting.environment.createEnvironment') }}
       </el-button>
@@ -22,7 +26,7 @@
           />
         </el-tab-pane>
         <el-tab-pane :label="$t('apiTesting.environment.scopeTypes.local')" name="LOCAL">
-          <div class="local-env-header">
+          <div class="local-env-header local-env-actions">
             <el-select
               v-model="selectedProject"
               :placeholder="$t('apiTesting.common.selectProject')"
@@ -45,6 +49,49 @@
             @delete="deleteEnvironment"
             @activate="activateEnvironment"
             @duplicate="duplicateEnvironment"
+          />
+        </el-tab-pane>
+        <el-tab-pane :label="$t('apiTesting.database.title')" name="DATABASE">
+          <div class="local-env-header local-env-actions">
+            <el-radio-group v-model="databaseScope" @change="loadDatabaseConnections">
+              <el-radio-button value="GLOBAL">{{ $t('apiTesting.database.scopeGlobal') }}</el-radio-button>
+              <el-radio-button value="LOCAL">{{ $t('apiTesting.database.scopeProject') }}</el-radio-button>
+            </el-radio-group>
+            <el-select
+              v-if="databaseScope === 'LOCAL'"
+              v-model="selectedProject"
+              :placeholder="$t('apiTesting.common.selectProject')"
+              style="width: 200px;"
+              @change="loadDatabaseConnections"
+            >
+              <el-option
+                v-for="project in projects"
+                :key="project.id"
+                :label="project.name"
+                :value="project.id"
+              />
+            </el-select>
+            <!-- 页签已标明数据库连接，新建入口使用简短文案和普通按钮样式。 -->
+            <el-button v-if="canManageDatabaseConnections" @click="openDatabaseDialog">
+              <el-icon><Plus /></el-icon>
+              {{ $t('apiTesting.database.createConnectionShort') }}
+            </el-button>
+          </div>
+          <DatabaseConnectionTable
+            :data="databaseConnections"
+            :loading="databaseLoading"
+            :can-manage="canManageDatabaseConnections"
+            @edit="editDatabaseConnection"
+            @delete="deleteDatabaseConnectionRow"
+          />
+          <DatabaseConnectionDialog
+            v-model="databaseDialogVisible"
+            :connection="editingDatabaseConnection"
+            :projects="projects"
+            :default-project="selectedProject"
+            :default-scope="databaseScope"
+            lock-context
+            @saved="loadDatabaseConnections"
           />
         </el-tab-pane>
       </el-tabs>
@@ -242,7 +289,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { Plus, Delete } from '@element-plus/icons-vue'
 import api from '@/utils/api'
+import { useUserStore } from '@/stores/user'
 import EnvironmentTable from './components/EnvironmentTable.vue'
+import DatabaseConnectionTable from '@/components/api-testing/DatabaseConnectionTable.vue'
+import DatabaseConnectionDialog from '@/components/api-testing/DatabaseConnectionDialog.vue'
+import {
+  deleteDatabaseConnection as deleteDatabaseConnectionRequest,
+  getDatabaseConnections
+} from '@/api/api-testing'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
 import { validateBaseUrl } from '@/utils/requestDraft'
 
@@ -259,6 +313,18 @@ const projects = ref([])
 const selectedProject = ref(null)
 useRememberedProject(selectedProject, projects)
 const loading = ref(false)
+const userStore = useUserStore()
+const ownsSelectedProject = computed(() => {
+  const project = projects.value.find(item => item.id === selectedProject.value)
+  return Boolean(userStore.user && project?.owner?.id === userStore.user.id)
+})
+const databaseScope = ref(userStore.user?.is_superuser ? 'GLOBAL' : 'LOCAL')
+const canManageDatabaseConnections = computed(() => databaseScope.value === 'GLOBAL'
+  ? Boolean(userStore.user?.is_superuser) : ownsSelectedProject.value)
+const databaseConnections = ref([])
+const databaseLoading = ref(false)
+const databaseDialogVisible = ref(false)
+const editingDatabaseConnection = ref(null)
 const showCreateDialog = ref(false)
 const showViewDialog = ref(false)
 const editingEnvironment = ref(null)
@@ -365,8 +431,65 @@ const loadLocalEnvironments = async () => {
 const onTabChange = (tab) => {
   if (tab === 'GLOBAL') {
     loadGlobalEnvironments()
-  } else {
+  } else if (tab === 'LOCAL') {
     loadLocalEnvironments()
+  } else if (tab === 'DATABASE') {
+    loadDatabaseConnections()
+  }
+}
+
+const loadDatabaseConnections = async () => {
+  const scope = databaseScope.value
+  const project = selectedProject.value
+  const isCurrent = () => scope === databaseScope.value && project === selectedProject.value
+  databaseConnections.value = []
+  if (scope === 'LOCAL' && !project) {
+    databaseLoading.value = false
+    return
+  }
+  databaseLoading.value = true
+  try {
+    const connections = await getDatabaseConnections({
+      scope,
+      ...(scope === 'LOCAL' ? { project } : {})
+    })
+    if (isCurrent()) databaseConnections.value = connections
+  } catch (error) {
+    if (isCurrent()) ElMessage.error(t('apiTesting.common.failed'))
+  } finally {
+    if (isCurrent()) databaseLoading.value = false
+  }
+}
+
+const openDatabaseDialog = () => {
+  editingDatabaseConnection.value = null
+  databaseDialogVisible.value = true
+}
+
+const editDatabaseConnection = (row) => {
+  editingDatabaseConnection.value = row
+  databaseDialogVisible.value = true
+}
+
+const deleteDatabaseConnectionRow = async (row) => {
+  try {
+    await ElMessageBox.confirm(
+      t('apiTesting.messages.confirm.deleteTitle'),
+      t('apiTesting.common.tip'),
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteDatabaseConnectionRequest(row.id)
+    ElMessage.success(t('apiTesting.messages.success.delete'))
+    await loadDatabaseConnections()
+  } catch (error) {
+    const reasons = errorMessages(error)
+    ElMessage.error(reasons.length
+      ? { message: reasons.join('；'), duration: 5000 }
+      : t('apiTesting.messages.error.deleteFailed'))
   }
 }
 
@@ -661,6 +784,13 @@ onMounted(async () => {
 
 .local-env-header {
   margin-bottom: 10px;
+}
+
+.local-env-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 
 .scope-help {

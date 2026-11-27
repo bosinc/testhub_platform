@@ -14,8 +14,8 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = ['id', 'username', 'email', 'first_name', 'last_name', 
                  'avatar', 'phone', 'department', 'position', 'is_active',
-                 'date_joined', 'created_at', 'updated_at']
-        read_only_fields = ['id', 'date_joined', 'created_at', 'updated_at']
+                 'date_joined', 'created_at', 'updated_at', 'is_superuser']
+        read_only_fields = ['id', 'date_joined', 'created_at', 'updated_at', 'is_superuser']
 
 class UserCreateSerializer(serializers.ModelSerializer):
     username = serializers.CharField(min_length=3, max_length=20, validators=[])

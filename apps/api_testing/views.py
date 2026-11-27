@@ -3,7 +3,7 @@ from rest_framework import serializers
 from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
@@ -46,8 +46,8 @@ from .serializers import (
     NotificationLogSerializer, TaskNotificationSettingSerializer,
     NotificationLogDetailSerializer,
     TaskNotificationSettingDetailSerializer, OperationLogSerializer,
-    TestSuiteSerializer, ApiSuiteExecutionSerializer, AIServiceConfigSerializer,
-    ScenarioCaseTreeSerializer, ScenarioCaseFolderTreeSerializer,
+    TestSuiteSerializer, ApiSuiteExecutionSerializer, ApiSuiteExecutionReportSerializer, AIServiceConfigSerializer,
+    ScenarioCaseTreeSerializer, ScenarioCaseFolderTreeSerializer, ScenarioCaseDetailSerializer,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,11 +61,18 @@ from .utils import (
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
 from .importers import parse_collection
-from .environment_resolver import EnvironmentResolver, resolve_request_base
+from .environment_resolver import EnvironmentResolver, environment_variables, resolve_request_base
 from .request_dto import REQUEST_FIELDS, normalize_request, request_from_model
 from .request_executor import (
     build_transport, execute_request, resolve_scoped_request, response_body_preview)
 from .scenario_variables import VariableScope
+from .database_service import (
+    DEBUG_TIMEOUT,
+    DatabaseStepError,
+    result_payload,
+    run_step as run_database_step,
+    shrink,
+)
 from apps.core.task_queue import enqueue_task
 from apps.core.notification_templates import render_notification, status_text
 from .scenario_service import (
@@ -73,6 +80,7 @@ from .scenario_service import (
     import_api_request,
     import_scenario_steps,
     load_definition,
+    resolve_source,
     save_definition,
     step_capabilities,
     validate_only,
@@ -1150,6 +1158,12 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ['project']
 
+    def get_serializer_class(self):
+        # 仅详情展开关联功能用例，避免树、列表和套件批量查询额外加载详情。
+        if self.action == 'retrieve':
+            return ScenarioCaseDetailSerializer
+        return ScenarioCaseSerializer
+
     def get_queryset(self):
         user = self.request.user
         queryset = ScenarioCase.objects.filter(
@@ -1160,6 +1174,8 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
         if self.action in ('list', 'retrieve'):
             # 列表和详情都会序列化创建人，联表取出避免逐行查询用户。
             queryset = queryset.select_related('created_by')
+        if self.action == 'retrieve':
+            queryset = queryset.select_related('project')
         if self.action == 'list':
             # 列表不返回变量和执行配置，不读取这两个 JSON 列。
             queryset = queryset.defer('variables', 'execution_config')
@@ -1455,6 +1471,8 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
         so a reference such as ``{{ steps.x... }}`` fails before sending.
         """
         scenario_case = self.get_object()
+        if request.data.get('type') == 'database':
+            return self._debug_database_step(request, scenario_case)
         payload = request.data.get('request')
         if not isinstance(payload, dict):
             return Response({'errors': {'request': ['请求配置必须是对象']}},
@@ -1500,6 +1518,57 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
             logger.warning('场景步骤调试失败 scenario_id=%s: %s', scenario_case.id, exc)
             return Response({'errors': {'request': [str(exc)]}},
                             status=status.HTTP_400_BAD_REQUEST)
+
+    def _debug_database_step(self, request, scenario_case):
+        """Run one SQL draft; earlier step outputs are unavailable, as for HTTP."""
+        config = request.data.get('config')
+        if not isinstance(config, dict):
+            return Response({'errors': {'sql': ['步骤配置必须是对象']}},
+                            status=status.HTTP_400_BAD_REQUEST)
+        source_id = request.data.get('source_id')
+        connection = None
+        if source_id:
+            connection = resolve_source(
+                scenario_case, 'database_connection', source_id, user=request.user)
+            if connection is None:
+                return Response({'errors': {'source_id': ['数据库连接不存在或无权限']}},
+                                status=status.HTTP_400_BAD_REQUEST)
+            # Global connections can run in saved scenarios, while draft SQL
+            # debugging is restricted to superusers.
+            if connection.scope == 'GLOBAL' and not request.user.is_superuser:
+                raise PermissionDenied('只有超级管理员可以调试全局数据库连接步骤')
+        environment = None
+        if request.data.get('environment_id'):
+            environment = EnvironmentResolver.resolve(
+                request.data['environment_id'], user=request.user,
+                project_id=scenario_case.project_id, require_base_url=False)
+        # Same scope as HTTP debugging: the environment plus the scenario's
+        # initial variables, never earlier step output.
+        scope = VariableScope(
+            environment=environment_variables(environment),
+            variables=scenario_case.variables or {})
+        try:
+            if connection is None:
+                raise DatabaseStepError('未选择数据库连接')
+            outcome = run_database_step(
+                connection, config, scope, timeout=DEBUG_TIMEOUT)
+        except ValidationError as exc:
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+        except DatabaseStepError as exc:
+            return Response({'errors': {'sql': [str(exc)]}},
+                            status=status.HTTP_400_BAD_REQUEST)
+        extraction_results = outcome['extraction_results']
+        return Response({
+            **result_payload(outcome['result']),
+            'connection': {
+                'id': str(connection.pk), 'name': connection.name,
+                **outcome['params'].summary(),
+            },
+            'sql': outcome['sql'],
+            'extraction_results': shrink(extraction_results),
+            'extracted_variables': shrink(outcome['extracted'])
+            if all(item['success'] for item in extraction_results) else {},
+        })
 
 class TestSuiteViewSet(viewsets.ModelViewSet):
     """测试套件：固定场景用例集合。"""
@@ -2208,6 +2277,11 @@ class ApiSuiteExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelV
     ordering = ['-created_at']
     pagination_class = StandardPagination
 
+    def get_serializer_class(self):
+        if self.action == 'retrieve':
+            return ApiSuiteExecutionReportSerializer
+        return ApiSuiteExecutionSerializer
+
     def get_queryset(self):
         user = self.request.user
         return ApiSuiteExecution.objects.filter(
@@ -2215,7 +2289,15 @@ class ApiSuiteExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelV
                 models.Q(owner=user) | models.Q(members=user)
             )
         ).select_related(
-            'test_suite', 'test_suite__project', 'test_suite__environment', 'executed_by'
+            'test_suite__project', 'test_suite__environment', 'executed_by', 'scheduled_task',
+        ).only(
+            # 与报告展示字段对应，避免关联查询顺带读取环境变量、任务配置和用户资料。
+            'id', 'test_suite_id', 'test_suite__name', 'test_suite__description',
+            'test_suite__project_id', 'test_suite__project__name',
+            'test_suite__environment_id', 'test_suite__environment__name',
+            'scheduled_task_id', 'scheduled_task__name', 'executed_by_id', 'executed_by__username',
+            'status', 'start_time', 'end_time', 'total_scenarios', 'passed_scenarios',
+            'failed_scenarios', 'results', 'error_message', 'created_at',
         ).distinct()
 
     @action(detail=False, methods=['post'], url_path='batch-delete')

@@ -1,6 +1,11 @@
 from django.db import models
+from django.db.models import Case, F, Q, When
 from django.contrib.auth import get_user_model
+from django.conf import settings
 from django.utils import timezone
+from cryptography.fernet import Fernet
+import base64
+import hashlib
 import json
 import uuid
 from apps.projects.models import Project
@@ -158,6 +163,97 @@ class Environment(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.get_scope_display()})"
+
+
+def _database_fernet_key():
+    # Fernet wants 32 bytes, url-safe base64 encoded; derive it from SECRET_KEY
+    # so no separate key has to be configured.
+    digest = hashlib.sha256(settings.SECRET_KEY.encode('utf-8')).digest()
+    return base64.urlsafe_b64encode(digest)
+
+
+class DatabaseConnection(models.Model):
+    """Saved database connection for scenario database steps.
+
+    Global rows can be used by any project, and local rows belong to one
+    project. Scenario steps reference a row through
+    ``source_type='database_connection'`` so a reference survives copying.
+
+    The password is stored encrypted; ``set_password`` takes plaintext and
+    ``decrypt_password`` returns it.
+    """
+    SCOPE_CHOICES = [
+        ('GLOBAL', '全局'),
+        ('LOCAL', '项目级'),
+    ]
+    DB_TYPES = [
+        ('mysql', 'MySQL'),
+        ('postgresql', 'PostgreSQL'),
+    ]
+    DEFAULT_PORTS = {'mysql': 3306, 'postgresql': 5432}
+
+    scope = models.CharField(max_length=10, choices=SCOPE_CHOICES, verbose_name='作用域')
+    project = models.ForeignKey(ApiProject, on_delete=models.CASCADE, null=True, blank=True,
+                                related_name='database_connections', verbose_name='关联项目')
+    name = models.CharField(max_length=200, verbose_name='连接名称')
+    # MySQL supports a unique index on a stored generated column. Local rows
+    # use NULL here and keep their separate project/name constraint.
+    global_name = models.GeneratedField(
+        expression=Case(When(scope='GLOBAL', then=F('name'))),
+        output_field=models.CharField(max_length=200), db_persist=True, null=True,
+    )
+    db_type = models.CharField(max_length=20, choices=DB_TYPES, verbose_name='数据库类型')
+    host = models.CharField(max_length=255, verbose_name='数据库地址')
+    port = models.PositiveIntegerField(verbose_name='端口')
+    username = models.CharField(max_length=255, blank=True, default='', verbose_name='用户名')
+    encrypted_password = models.TextField(blank=True, default='',
+                                          verbose_name='密码', db_column='password')
+    database = models.CharField(max_length=255, blank=True, default='', verbose_name='数据库名')
+    created_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建者')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
+
+    class Meta:
+        db_table = 'api_database_connections'
+        verbose_name = '数据库连接'
+        verbose_name_plural = '数据库连接'
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['global_name'], name='api_db_connection_global_key_uniq'),
+            models.UniqueConstraint(fields=['project', 'name'],
+                                    name='api_db_connection_project_name_uniq'),
+        ]
+
+    def __str__(self):
+        return f'{self.name} ({self.db_type})'
+
+    @property
+    def has_password(self):
+        return bool(self.encrypted_password)
+
+    def set_password(self, plaintext):
+        """Store ``plaintext`` encrypted; an empty value clears it."""
+        if not plaintext:
+            self.encrypted_password = ''
+            return
+        self.encrypted_password = Fernet(_database_fernet_key()).encrypt(
+            plaintext.encode('utf-8')).decode('utf-8')
+
+    def decrypt_password(self):
+        """Return the plaintext, ``''`` when no password is stored, or ``None``.
+
+        ``None`` means the stored ciphertext cannot be read (for example after a
+        ``SECRET_KEY`` change); callers must report that instead of connecting
+        with an empty password.
+        """
+        if not self.encrypted_password:
+            return ''
+        try:
+            return Fernet(_database_fernet_key()).decrypt(
+                self.encrypted_password.encode('utf-8')).decode('utf-8')
+        except Exception:  # noqa: BLE001 - any decryption failure means unusable
+            return None
 
 
 class RequestHistory(models.Model):
@@ -799,6 +895,7 @@ class OperationLog(models.Model):
         ('request', '请求'),
         ('scenario_case', '场景用例'),
         ('environment', '环境'),
+        ('database_connection', '数据库连接'),
         ('task', '定时任务'),
         ('execution', '执行记录'),
     ]

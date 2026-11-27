@@ -1,6 +1,6 @@
 <template>
   <div class="step-editor-panel">
-    <div v-if="node.type !== 'http'" class="panel-header">
+    <div v-if="!['http', 'database'].includes(node.type)" class="panel-header">
       <span class="panel-reference">#{{ node.reference_id }}</span>
       <span class="panel-type" :class="node.type">{{ typeLabel }}</span>
       <span v-if="node.type === 'condition'" class="panel-title">{{ $t('apiTesting.scenarioEditor.conditionTitle') }}</span>
@@ -17,6 +17,21 @@
       @patch="emit('patch', $event)"
       @save="emit('save')"
       @runtime-update="emit('runtime-update', $event)"
+    />
+    <DatabaseStepEditor
+      v-else-if="node.type === 'database'"
+      :node="node"
+      :scenario-id="scenarioId"
+      :environment-id="environmentId"
+      :connections="connections"
+      :projects="projects"
+      :project-id="projectId"
+      :saving="saving"
+      :runtime-state="runtimeState"
+      @patch="emit('patch', $event)"
+      @save="emit('save')"
+      @runtime-update="emit('runtime-update', $event)"
+      @connections-changed="emit('connections-changed')"
     />
     <ConditionStepEditor
       v-else-if="node.type === 'condition'"
@@ -89,6 +104,7 @@ import ConditionFields from './editors/ConditionFields.vue'
 import WaitStepEditor from './editors/WaitStepEditor.vue'
 import ScriptStepEditor from './editors/ScriptStepEditor.vue'
 import ScenarioRefStepEditor from './editors/ScenarioRefStepEditor.vue'
+import DatabaseStepEditor from './editors/DatabaseStepEditor.vue'
 
 const props = defineProps({
   node: { type: Object, required: true },
@@ -96,6 +112,9 @@ const props = defineProps({
   environmentId: { type: [Number, String], default: null },
   scenarioId: { type: [Number, String], default: null },
   scenarios: { type: Array, default: () => [] },
+  connections: { type: Array, default: () => [] },
+  projects: { type: Array, default: () => [] },
+  projectId: { type: [Number, String], default: null },
   children: { type: Array, default: () => [] },
   saving: { type: Boolean, default: false },
   hasElse: { type: Boolean, default: false },
@@ -103,7 +122,7 @@ const props = defineProps({
 })
 const emit = defineEmits([
   'patch', 'add-else', 'add-break-if', 'update-break-if', 'remove-break-if',
-  'save', 'runtime-update'
+  'save', 'runtime-update', 'connections-changed'
 ])
 const { t } = useI18n()
 
@@ -117,6 +136,7 @@ const TYPE_LABELS = {
   wait: 'apiTesting.scenarioEditor.typeWait',
   script: 'apiTesting.scenarioEditor.typeScript',
   scenario_ref: 'apiTesting.scenarioEditor.typeScenarioRef',
+  database: 'apiTesting.scenarioEditor.typeDatabase',
   break_if: 'apiTesting.scenarioEditor.breakIfRow'
 }
 
@@ -138,6 +158,7 @@ const typeLabel = computed(() => t(TYPE_LABELS[props.node.type] || props.node.ty
 .panel-type.wait { color: #409eff; background: #ecf5ff; }
 .panel-type.condition, .panel-type.else { color: #f56c6c; background: #fef0f0; }
 .panel-type.for, .panel-type.foreach, .panel-type.break_if { color: #e6a23c; background: #fdf6ec; }
+.panel-type.database { color: #67c23a; background: #f0f9eb; }
 .panel-title { font-size: 15px; font-weight: 600; color: #303133; }
 .container-info { padding: 24px 0; }
 .condition-editor { max-width: 720px; }

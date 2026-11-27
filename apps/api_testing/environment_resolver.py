@@ -192,6 +192,35 @@ def _variable_value(item):
     return item
 
 
+def environment_variables(environment):
+    """Return one value per stored variable name, in run order.
+
+    The environment page stores each variable as ``{initialValue, currentValue}``;
+    every reader (test connection, step debug, scenario run) must see the same
+    value, so the rule lives here instead of in each entry point.
+    """
+    if environment is None:
+        return {}
+    return {name: _variable_value(item) for name, item in (environment.variables or {}).items()}
+
+
+def environment_scope_variables(environment):
+    """Variable mapping with the named base URLs and ``base_url`` merged in.
+
+    Named addresses are readable wherever a variable is; this is what a snapshot
+    hands to the executor. Without an environment the mapping is empty.
+    """
+    if environment is None:
+        return {}
+    variables = environment_variables(environment)
+    entries = validate_extra_base_urls(
+        getattr(environment, 'extra_base_urls', None), variables=environment.variables or {})
+    for entry in entries:
+        variables.setdefault(entry['name'], entry['url'])
+    variables.setdefault('base_url', environment.base_url)
+    return variables
+
+
 class EnvironmentResolver:
     """No implicit active-environment lookup and no privileged-user bypass."""
 
@@ -257,15 +286,11 @@ class EnvironmentResolver:
         validate_base_url(environment.base_url)
         # The environment page stores each variable as {initialValue, currentValue};
         # a run reads one value per name, whichever entry point started it.
-        stored = environment.variables or {}
-        variables = {name: _variable_value(item) for name, item in stored.items()}
         entries = validate_extra_base_urls(
-            getattr(environment, 'extra_base_urls', None), variables=stored)
+            getattr(environment, 'extra_base_urls', None), variables=environment.variables or {})
         base_urls = {entry['name']: entry['url'] for entry in entries}
         # Named addresses are readable wherever a variable is, so they are
         # merged here once instead of by each of the five entry points.
-        for name, url in base_urls.items():
-            variables.setdefault(name, url)
-        variables.setdefault('base_url', environment.base_url)
+        variables = environment_scope_variables(environment)
         return deepcopy({'id': environment.pk, 'base_url': environment.base_url,
                          'base_urls': base_urls, 'variables': variables})

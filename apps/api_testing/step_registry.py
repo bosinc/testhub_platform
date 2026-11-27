@@ -217,6 +217,42 @@ def _scenario_ref(config):
     return result
 
 
+def _extractors(value):
+    if not isinstance(value, list):
+        raise StepValidationError('extractors 必须是规则对象列表')
+    for index, rule in enumerate(value):
+        if not isinstance(rule, dict):
+            raise StepValidationError(f'extractors.{index} 必须是对象')
+        if 'enabled' in rule and type(rule['enabled']) is not bool:
+            raise StepValidationError(f'extractors.{index}.enabled 必须是布尔值')
+        name = rule.get('name')
+        if name is not None and not isinstance(name, str):
+            raise StepValidationError(f'extractors.{index}.name 必须是字符串')
+        expression = rule.get('expression')
+        if expression is not None and not isinstance(expression, str):
+            raise StepValidationError(f'extractors.{index}.expression 必须是字符串')
+        _json_value(rule)
+    return deepcopy(value)
+
+
+DATABASE_SQL_MAX_LENGTH = 20000
+
+
+def _database(config):
+    _object(config, {'sql', 'extractors', 'source_meta'}, {'sql'})
+    sql = config['sql']
+    if not isinstance(sql, str):
+        raise StepValidationError('sql 必须是字符串')
+    if len(sql) > DATABASE_SQL_MAX_LENGTH:
+        raise StepValidationError(f'sql 长度不能超过 {DATABASE_SQL_MAX_LENGTH} 个字符')
+    result = {'sql': sql}
+    if 'extractors' in config:
+        result['extractors'] = _extractors(config['extractors'])
+    if 'source_meta' in config:
+        result['source_meta'] = _source_meta(config['source_meta'])
+    return result
+
+
 @dataclass(frozen=True)
 class StepType:
     key: str
@@ -248,6 +284,8 @@ STEP_REGISTRY = MappingProxyType({
         StepType('script', 'script', False, False, frozenset(), False, True, _script),
         StepType('scenario_ref', 'scenario_ref', False, False,
                  frozenset({'scenario_case'}), True, True, _scenario_ref),
+        StepType('database', 'database', False, True,
+                 frozenset({'database_connection'}), False, True, _database),
     )
 })
 

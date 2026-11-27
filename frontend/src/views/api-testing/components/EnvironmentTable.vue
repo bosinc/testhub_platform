@@ -3,15 +3,8 @@
     <el-table :data="data" v-loading="loading" style="width: 100%">
       <el-table-column prop="id" :label="$t('apiTesting.component.environmentTable.id')" width="60" />
       <el-table-column prop="name" :label="$t('apiTesting.component.environmentTable.environmentName')" min-width="150" />
-      <el-table-column prop="base_url" :label="$t('apiTesting.environment.baseUrls')" min-width="240">
-        <template #default="scope">
-          <div>{{ scope.row.base_url }}</div>
-          <div v-for="entry in scope.row.extra_base_urls || []" :key="entry.name" class="extra-base-url">
-            <el-tag size="small" type="info">{{ entry.name }}</el-tag>
-            <span>{{ entry.url }}</span>
-          </div>
-        </template>
-      </el-table-column>
+      <!-- 列表仅展示默认前置 URL，其他 URL 可在详情或编辑环境时查看。 -->
+      <el-table-column prop="base_url" :label="$t('apiTesting.environment.baseUrls')" min-width="240" />
       <el-table-column prop="scope" :label="$t('apiTesting.component.environmentTable.scope')" width="120">
         <template #default="scope">
           <el-tag :type="scope.row.scope === 'GLOBAL' ? 'primary' : 'success'">
@@ -186,15 +179,6 @@ const viewVariables = (environment) => {
 
 .env-info {
   margin-bottom: 20px;
-}
-
-.extra-base-url {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  color: #606266;
-  font-size: 12px;
 }
 
 .variables-table h4 {

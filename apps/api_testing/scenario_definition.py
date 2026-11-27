@@ -34,15 +34,18 @@ def _source(node, capability):
     if source_type is not None and source_type not in capability.allowed_source_types:
         raise StepValidationError(f'{capability.key} 不允许来源类型 {source_type!r}')
     if capability.source_required and source_type is None:
-        raise StepValidationError(f'{capability.key} 必须指定 scenario_case 来源')
+        required = '、'.join(sorted(capability.allowed_source_types))
+        raise StepValidationError(f'{capability.key} 步骤必须指定来源（{required}）')
     return source_type, source_id
 
 
-def _http_name(value):
+def _step_name(value):
+    # Shared by every type whose name the user edits; the type is added by the
+    # caller's message context, so the text does not say "HTTP".
     if not isinstance(value, str) or not value.strip() or len(value) > 255:
-        raise StepValidationError('HTTP name 必须是 1..255 字符的非空字符串')
+        raise StepValidationError('name 必须是 1..255 字符的非空字符串')
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise StepValidationError('HTTP name 不允许控制字符')
+        raise StepValidationError('name 不允许控制字符')
     return value.strip()
 
 
@@ -75,11 +78,11 @@ def _node(value, previous):
     if type(enabled) is not bool:
         raise StepValidationError('enabled 必须是布尔值')
     if capability.name_editable:
-        name = _http_name(value.get('name', old['name'] if old else capability.system_name))
+        name = _step_name(value.get('name', old['name'] if old else capability.system_name))
     else:
         name = old['name'] if old else capability.system_name
         if old is not None and value.get('name', name) != name:
-            raise StepValidationError(f'已有 {capability.key} 步骤的系统 name 不允许修改')
+            raise StepValidationError(f'已有步骤的系统 name 不允许修改')
     source_type, source_id = _source(value, capability)
     return {
         'id': step_id,

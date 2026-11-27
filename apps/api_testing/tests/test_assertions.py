@@ -68,7 +68,7 @@ class JsonPathAssertionOperatorTests(SimpleTestCase):
         response = _FakeResponse(self.PAYLOAD)
         [result] = execute_assertions(
             response,
-            [{'type': 'json_path', 'json_path': '$.message', 'expected': 'success'}],
+            [{'type': 'json_path', 'expression': '$.message', 'expected': 'success'}],
         )
         self.assertFalse(result['passed'])
         self.assertIsNone(result['json_path'])

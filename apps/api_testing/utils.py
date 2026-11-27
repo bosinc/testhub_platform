@@ -42,10 +42,32 @@ def normalize_scenario_case_assertions(assertions, response_time=None):
 
 def extract_response_variables(response, extractors):
     """从 JSON 响应中按接口配置提取变量，并返回逐条结果和变量映射。"""
+    def load():
+        return json.loads(response.text or '')
+
+    return extract_variables_from_data(load, extractors, load_error='响应不是有效 JSON')
+
+
+def extract_variables_from_data(data, extractors, load_error='数据无法解析'):
+    """Extract from already-parsed data, or from a loader called on first use.
+
+    The HTTP path passes a loader so a response without extractors is never
+    parsed; a database step passes the already-converted result rows.
+    """
     results = []
     extracted = {}
-    response_json = None
-    response_json_loaded = False
+    loaded = {'done': False, 'value': None, 'error': ''}
+
+    def parsed():
+        if not loaded['done']:
+            loaded['done'] = True
+            try:
+                loaded['value'] = data() if callable(data) else data
+            except ValueError:
+                loaded['error'] = load_error
+        if loaded['error']:
+            raise ValueError(loaded['error'])
+        return loaded['value']
 
     for extractor in extractors or []:
         if not isinstance(extractor, dict) or extractor.get('enabled') is False:
@@ -59,12 +81,9 @@ def extract_response_variables(response, extractors):
                 raise ValueError('变量名不能为空')
             if not expression:
                 raise ValueError('JSONPath 表达式不能为空')
-            if not response_json_loaded:
-                response_json = json.loads(response.text or '')
-                response_json_loaded = True
 
             from jsonpath_ng import parse
-            matches = parse(expression).find(response_json)
+            matches = parse(expression).find(parsed())
             if matches:
                 value = matches[0].value
             elif extractor.get('default_value') not in (None, ''):

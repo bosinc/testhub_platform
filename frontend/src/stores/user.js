@@ -384,8 +384,8 @@ export const useUserStore = defineStore('user', () => {
         }
       }
 
-      // 获取用户信息
-      if (!user.value) {
+      // 旧登录缓存可能缺少数据库连接页面使用的管理员标志。
+      if (!user.value || user.value.is_superuser === undefined) {
         try {
           await fetchProfile()
         } catch (error) {

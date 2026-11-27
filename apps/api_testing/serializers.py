@@ -327,6 +327,48 @@ class ScenarioCaseSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class ScenarioCaseDetailSerializer(ScenarioCaseSerializer):
+    """场景详情返回可访问的功能用例，列表和写入接口保持轻量。"""
+
+    linked_test_cases = serializers.SerializerMethodField()
+    workspace_project_id = serializers.IntegerField(source='project.workspace_project_id', read_only=True)
+    project_name = serializers.CharField(source='project.name', read_only=True)
+
+    class Meta(ScenarioCaseSerializer.Meta):
+        fields = [*ScenarioCaseSerializer.Meta.fields, 'workspace_project_id', 'project_name', 'linked_test_cases']
+
+    def get_linked_test_cases(self, obj):
+        from django.db.models import Q
+        from apps.projects.models import Project
+        from apps.testcases.models import TestCase, TestCaseAutomationLink
+        from apps.testcases.serializers import TestCaseListSerializer
+
+        workspace_id = obj.project.workspace_project_id
+        if not workspace_id:
+            return []
+
+        # 关联必须属于同一统一项目且用户可访问，避免历史残留关联泄露其他项目用例。
+        user = self.context['request'].user
+        accessible_projects = Project.objects.filter(Q(owner=user) | Q(members=user))
+        cases = TestCase.objects.filter(
+            project_id=workspace_id,
+            project__in=accessible_projects,
+            automation_links__case_type='api_scenario_case',
+            automation_links__object_id=obj.pk,
+        ).select_related('project', 'author', 'assignee', 'module').prefetch_related(
+            'step_details', 'versions'
+        ).order_by('id')
+        serialized = TestCaseListSerializer(cases, many=True, context=self.context).data
+        link_ids = dict(TestCaseAutomationLink.objects.filter(
+            test_case_id__in=[case.id for case in cases],
+            case_type='api_scenario_case',
+            object_id=obj.pk,
+        ).values_list('test_case_id', 'id'))
+        for item in serialized:
+            item['automation_link_id'] = link_ids.get(item['id'])
+        return serialized
+
+
 class ScenarioCaseTreeSerializer(serializers.ModelSerializer):
     """场景树使用的轻量场景字段，避免序列化创建人等详情数据。"""
 
@@ -406,7 +448,7 @@ class TestExecutionSerializer(serializers.ModelSerializer):
 
 
 class ApiSuiteExecutionSerializer(serializers.ModelSerializer):
-    """套件执行报告序列化器，详情中同时返回各场景的步骤结果。"""
+    """套件执行摘要；列表不展开场景及其步骤、请求和响应。"""
 
     test_suite_name = serializers.CharField(source='test_suite.name', read_only=True)
     test_suite_description = serializers.CharField(source='test_suite.description', read_only=True)
@@ -414,7 +456,6 @@ class ApiSuiteExecutionSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source='test_suite.project.name', read_only=True)
     executed_by_name = serializers.CharField(source='executed_by.username', read_only=True)
     duration = serializers.ReadOnlyField()
-    scenario_results = serializers.SerializerMethodField()
     scheduled_task_name = serializers.CharField(source='scheduled_task.name', read_only=True, allow_null=True)
 
     class Meta:
@@ -424,34 +465,71 @@ class ApiSuiteExecutionSerializer(serializers.ModelSerializer):
             'environment_name', 'project_name', 'status',
             'start_time', 'end_time', 'duration', 'total_scenarios',
             'passed_scenarios', 'failed_scenarios', 'results', 'error_message',
-            'executed_by', 'executed_by_name', 'created_at', 'scenario_results',
+            'executed_by', 'executed_by_name', 'created_at',
         ]
 
-    def get_scenario_results(self, instance):
-        execution_ids = [
-            item.get('execution_id')
-            for item in (instance.results or [])
-            if isinstance(item, dict) and item.get('execution_id')
+
+class ApiSuiteScenarioResultSerializer(serializers.ModelSerializer):
+    """报告首屏的场景摘要，步骤明细沿用执行记录的 /steps/ 接口。"""
+
+    scenario_case_name = serializers.CharField(source='scenario_case.name', read_only=True)
+    scenario_case_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = TestExecution
+        fields = [
+            'id', 'scenario_case_id', 'scenario_case_name', 'status', 'conclusion',
+            'start_time', 'end_time', 'total_requests', 'passed_requests',
+            'failed_requests', 'skipped_steps', 'created_at',
         ]
-        executions = TestExecution.objects.filter(id__in=execution_ids).select_related(
-            'scenario_case', 'executed_by'
-        ).prefetch_related('step_executions')
-        execution_map = {execution.id: execution for execution in executions}
+
+
+class ApiSuiteExecutionReportSerializer(ApiSuiteExecutionSerializer):
+    """详情只批量读取场景摘要，不预取步骤或嵌套场景定义。"""
+
+    scenario_results = serializers.SerializerMethodField()
+
+    class Meta(ApiSuiteExecutionSerializer.Meta):
+        fields = [*ApiSuiteExecutionSerializer.Meta.fields, 'scenario_results']
+
+    def get_scenario_results(self, instance):
+        items = [item for item in (instance.results or []) if isinstance(item, dict)]
+        execution_ids = [
+            item['execution_id'] for item in items if item.get('execution_id')
+        ]
+        # 执行 ID 来自历史 JSON，仅允许读取本套件项目下的记录；显式选列避开大 JSON。
+        executions = TestExecution.objects.filter(
+            id__in=execution_ids, scenario_case__project_id=instance.test_suite.project_id,
+        ).select_related('scenario_case').only(
+            'id', 'scenario_case_id', 'scenario_case__name', 'status', 'conclusion',
+            'start_time', 'end_time', 'total_requests', 'passed_requests',
+            'failed_requests', 'skipped_steps', 'created_at',
+        )
+        execution_map = {
+            str(data['id']): data
+            for data in ApiSuiteScenarioResultSerializer(executions, many=True).data
+        }
         scenario_results = []
-        for item in instance.results or []:
-            if not isinstance(item, dict):
-                continue
-            execution = execution_map.get(item.get('execution_id'))
-            if execution is None:
-                item['suite_status'] = item.get('status')
-                scenario_results.append(item)
-                continue
-            data = TestExecutionSerializer(execution).data
+        for item in items:
+            data = execution_map.get(str(item.get('execution_id')))
+            if data is None:
+                # 已删除或未生成执行记录时保留套件快照，不发起无效的明细请求。
+                data = {
+                    'id': item.get('execution_id'),
+                    'scenario_case_id': item.get('scenario_case_id'),
+                    'scenario_case_name': item.get('scenario_case_name') or item.get('name', ''),
+                    'status': item.get('status'),
+                    'passed_requests': item.get('passed', 0),
+                    'failed_requests': item.get('failed', 0),
+                    'total_requests': item.get('total', 0),
+                    'skipped_steps': 0,
+                    'detail_available': False,
+                }
+            else:
+                data = {**data, 'detail_available': True}
             # 保留套件本次执行的场景结论，避免单次执行记录与套件汇总状态不一致时误显示为通过。
             data['suite_status'] = item.get('status')
-            data['steps'] = StepExecutionSerializer(
-                execution.step_executions.order_by('sequence'), many=True
-            ).data
+            data['error'] = item.get('error') or ''
             scenario_results.append(data)
         return scenario_results
 

@@ -1,5 +1,5 @@
 <template>
-  <div class="extractors-editor" :class="{ compact }">
+  <div class="extractors-editor" :class="{ compact, 'no-source': !showSource }">
     <div class="extractors-header">
       <span v-if="showTitle">{{ $t('apiTesting.interface.variableExtraction') }}</span>
       <el-button type="primary" @click="addExtractor">
@@ -11,7 +11,7 @@
     <div v-if="extractors.length" class="extractors-list">
       <div v-for="(extractor, index) in extractors" :key="index" class="extractor-row">
         <el-input v-model="extractor.name" :placeholder="$t('apiTesting.interface.variableName')" />
-        <el-select v-model="extractor.source" class="extractor-source">
+        <el-select v-if="showSource" v-model="extractor.source" class="extractor-source">
           <el-option :label="$t('apiTesting.interface.responseBody')" value="body" />
         </el-select>
         <el-select v-model="extractor.type" class="extractor-type">
@@ -73,6 +73,11 @@ const props = defineProps({
   showTitle: {
     type: Boolean,
     default: true
+  },
+  // 数据库步骤从结果行提取，没有“响应体”之类的来源可选。
+  showSource: {
+    type: Boolean,
+    default: true
   }
 })
 
@@ -85,7 +90,7 @@ const extractors = computed({
 const addExtractor = () => {
   emit('update:modelValue', [
     ...extractors.value,
-    { name: '', source: 'body', type: 'json_path', expression: '', default_value: '', enabled: true }
+    { name: '', ...(props.showSource ? { source: 'body' } : {}), type: 'json_path', expression: '', default_value: '', enabled: true }
   ])
 }
 
@@ -101,6 +106,10 @@ const formatValue = value => (
 <style scoped>
 /* 与 KeyValueEditor 保持一致的紧凑分区：8px 内边距与间距。 */
 .extractors-editor {
+  /* 在表单的 Flex 布局中，空状态也占满整行，保持添加按钮靠右。 */
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   background: white;
   border: 1px solid #e4e7ed;
   border-radius: 4px;
@@ -181,6 +190,10 @@ const formatValue = value => (
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.extractors-editor.no-source .extractor-row {
+  grid-template-columns: minmax(90px, 1fr) 96px minmax(150px, 1.7fr) minmax(96px, 1fr) 24px;
 }
 
 @media (max-width: 900px) {

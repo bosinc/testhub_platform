@@ -1,21 +1,19 @@
 <template>
   <div class="http-step-editor">
-    <div class="step-title-row">
-      <span class="step-reference">#{{ node.reference_id }}</span>
-      <el-input
-        :model-value="node.name"
-        class="name-input"
-        maxlength="255"
-        :placeholder="$t('apiTesting.scenarioEditor.httpNamePlaceholder')"
-        @update:model-value="patch({ name: $event })"
-      />
-      <el-tag v-if="node.source_type === 'api_request'" size="small" type="warning">
-        {{ $t('apiTesting.scenarioEditor.fromApiRequest', { id: node.source_id }) }}
-      </el-tag>
-      <el-button class="save-step-button" :loading="saving" @click="emit('save')">
-        {{ $t('apiTesting.common.save') }}
-      </el-button>
-    </div>
+    <EditableStepTitle
+      :reference-id="node.reference_id"
+      :name="node.name"
+      :placeholder="$t('apiTesting.scenarioEditor.httpNamePlaceholder')"
+      :saving="saving"
+      @update:name="patch({ name: $event })"
+      @save="emit('save')"
+    >
+      <template #tags>
+        <el-tag v-if="node.source_type === 'api_request'" size="small" type="warning">
+          {{ $t('apiTesting.scenarioEditor.fromApiRequest', { id: node.source_id }) }}
+        </el-tag>
+      </template>
+    </EditableStepTitle>
     <!-- 与接口管理共用同一请求/响应组件：编辑之外还能直接调试该步骤 -->
     <RequestResponsePanel
       :model-value="request"
@@ -34,6 +32,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import RequestResponsePanel from '@/components/api-testing/RequestResponsePanel.vue'
+import EditableStepTitle from './EditableStepTitle.vue'
 import { createRequestDraft, serializeStepRequest } from '@/utils/requestDraft'
 import { debugScenarioStep } from '@/api/api-testing'
 
@@ -98,12 +97,3 @@ function flatten(value) {
 }
 </script>
 
-<style scoped>
-.step-title-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.step-reference {
-  color: var(--el-text-color-secondary); font-size: 14px;
-  text-align: left; white-space: nowrap;
-}
-.name-input { max-width: 360px; }
-.save-step-button { margin-left: auto; flex: none; }
-</style>

@@ -171,13 +171,30 @@ class VariableScope:
 
         return PLACEHOLDER.sub(replace, text)
 
+    def render_text(self, text):
+        """Always return text, even when the whole string is one placeholder.
+
+        SQL and connection parameters are sent verbatim, so a whole-value
+        placeholder must be rendered as its JSON text form instead of keeping
+        the native type. Backslash escapes still keep the braces literally.
+        """
+        if not isinstance(text, str):
+            return text
+
+        def replace(match):
+            if match.group(1):
+                return match.group(0)[1:]
+            return _as_text(self.require(match.group(2)))
+
+        return PLACEHOLDER.sub(replace, text)
+
 
 def resolve_value(value, scope):
     return scope.resolve_value(value)
 
 
 def resolve_text(text, scope):
-    return scope.resolve_string(text)
+    return scope.render_text(text)
 
 
 def expression_names(expression):
