@@ -129,8 +129,8 @@ def start_suite_execution(suite, user, engine='playwright', browser='chrome',
     """异步启动 UI 测试套件执行，立即返回 TestExecution（status='RUNNING'）。
 
     与页面 ``TestSuiteViewSet.run_suite`` 一致：套件必须包含测试用例，
-    执行前校验浏览器环境；结果落在 TestExecution.result_data，
-    每个用例另有一条 TestCaseExecution 记录。
+    执行前校验浏览器环境；TestExecution 保存总体统计，
+    每个用例的执行详情保存在关联的 TestCaseExecution 记录中。
 
     Raises:
         ValueError: 套件为空或执行环境检查失败

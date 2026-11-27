@@ -36,7 +36,7 @@ from .serializers import (
     TestScriptSerializer, TestScriptCreateSerializer, TestScriptUpdateSerializer,
     TestSuiteSerializer, TestSuiteListSerializer, TestSuiteCreateSerializer, TestSuiteUpdateSerializer, TestSuiteWithScriptsSerializer,
     TestSuiteScriptSerializer, TestSuiteTestCaseSerializer,
-    TestExecutionSerializer, TestExecutionListSerializer, TestExecutionCreateSerializer,
+    TestExecutionSerializer, TestExecutionListSerializer, TestExecutionReportSerializer, TestExecutionCreateSerializer,
     ScreenshotSerializer,
     ElementGroupSerializer, ElementGroupCreateSerializer,
     ElementGroupTreeSerializer,
@@ -303,6 +303,22 @@ def _execution_list_queryset(queryset):
         'total_cases', 'passed_cases', 'failed_cases', 'skipped_cases',
         'started_at', 'finished_at', 'duration', 'report_url', 'created_at',
     ).order_by('-created_at', '-id')
+
+
+class _ExecutionLogStepCount(models.Func):
+    """数据库只返回步骤数，空日志和非数组日志按零步处理。"""
+    output_field = models.IntegerField()
+
+    def as_sql(self, compiler, connection, **extra_context):
+        (logs,) = self.source_expressions
+        column, params = compiler.compile(logs)
+        length_function = 'JSON_LENGTH' if connection.vendor == 'mysql' else 'JSON_ARRAY_LENGTH'
+        sql = (
+            f'CASE WHEN JSON_VALID({column}) THEN '
+            f"CASE WHEN LOWER(JSON_TYPE({column})) = 'array' THEN {length_function}({column}) ELSE 0 END "
+            'ELSE 0 END'
+        )
+        return sql, params * 3
 
 
 class UiProjectViewSet(viewsets.ModelViewSet):
@@ -1680,6 +1696,19 @@ class TestExecutionViewSet(viewsets.ModelViewSet):
         queryset = TestExecution.objects.filter(project__in=accessible_projects)
         if self.action == 'list':
             return _execution_list_queryset(queryset)
+        if self.action == 'retrieve':
+            # 按父执行记录读取本次运行的用例摘要，顺序与逐用例执行记录的创建顺序一致。
+            case_results = TestCaseExecution.objects.filter(
+                project_id=models.F('suite_execution__project_id'),
+            ).select_related('test_case').only(
+                'id', 'suite_execution_id', 'test_case_id', 'test_case__name', 'status', 'started_at',
+            ).annotate(step_count=_ExecutionLogStepCount('execution_logs')).order_by('id')
+            return queryset.select_related('test_suite', 'executed_by', 'scheduled_task').only(
+                'id', 'test_suite_id', 'test_suite__name', 'executed_by_id', 'executed_by__username',
+                'scheduled_task_id', 'scheduled_task__name', 'status', 'engine', 'browser', 'headless',
+                'started_at', 'finished_at', 'created_at', 'duration', 'total_cases', 'passed_cases',
+                'failed_cases', 'skipped_cases', 'error_message',
+            ).prefetch_related(models.Prefetch('case_executions', queryset=case_results, to_attr='case_results'))
         return queryset.select_related('project', 'test_suite', 'test_script', 'executed_by', 'scheduled_task')
 
     def get_serializer_class(self):
@@ -1687,6 +1716,8 @@ class TestExecutionViewSet(viewsets.ModelViewSet):
             return TestExecutionCreateSerializer
         if self.action == 'list':
             return TestExecutionListSerializer
+        if self.action == 'retrieve':
+            return TestExecutionReportSerializer
         return TestExecutionSerializer
 
     def perform_destroy(self, instance):

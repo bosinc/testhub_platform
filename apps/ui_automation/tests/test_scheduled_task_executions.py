@@ -221,6 +221,32 @@ class ScheduledTaskExecutionTests(TestCase):
                 self.assertEqual(parent.case_executions.count(), 2)
                 self.assertEqual(parent.case_executions.filter(
                     scheduled_task=task, execution_source='scheduled', status='passed').count(), 2)
+                parent.refresh_from_db()
+                self.assertIsNone(parent.result_data)
+                self.assertEqual(parent.passed_cases, 2)
+
+    def test_suite_navigation_failures_are_stored_on_case_executions(self):
+        for engine in ('playwright', 'selenium'):
+            with self.subTest(engine=engine):
+                parent = TestExecution.objects.create(project=self.project, test_suite=self.suite)
+                executor = TestExecutor(test_suite=self.suite, engine=engine, executed_by=self.user, execution=parent)
+                executor.project.base_url = 'https://example.test'
+                executor.get_test_cases()
+                driver = MagicMock()
+                driver.get.side_effect = RuntimeError('navigation failed')
+                with patch('apps.ui_automation.test_executor.sync_playwright', return_value=MagicMock()), \
+                        patch.object(executor, '_goto_with_load_fallback', side_effect=RuntimeError('navigation failed')), \
+                        patch.object(executor, 'create_selenium_driver', return_value=driver):
+                    if engine == 'playwright':
+                        executor.run_with_playwright()
+                    else:
+                        executor.run_with_selenium()
+
+                parent.refresh_from_db()
+                self.assertEqual(parent.failed_cases, 2)
+                self.assertEqual(parent.case_executions.filter(
+                    status='failed', finished_at__isnull=False, error_message__contains='navigation failed',
+                ).count(), 2)
 
     def test_task_filters_permissions_and_deletion_preserve_history(self):
         task = self.make_task('TEST_SUITE')

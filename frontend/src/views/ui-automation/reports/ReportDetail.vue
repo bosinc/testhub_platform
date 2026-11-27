@@ -36,12 +36,13 @@
             <span class="card-title">{{ $t('uiAutomation.report.basicInfo') }}</span>
           </template>
           <el-descriptions :column="3" border>
+            <!-- 首行与接口报告一致：报告 ID、测试套件、关联定时任务。 -->
             <el-descriptions-item :label="$t('uiAutomation.report.reportId')">{{ report.id }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('uiAutomation.scheduledTask.relatedTask')">
-              {{ report.scheduled_task_name || '-' }}
-            </el-descriptions-item>
             <el-descriptions-item :label="$t('uiAutomation.report.testSuite')">
               {{ report.test_suite_name || '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('uiAutomation.scheduledTask.relatedTask')">
+              {{ report.scheduled_task_name || '-' }}
             </el-descriptions-item>
             <el-descriptions-item :label="$t('uiAutomation.report.executionStatus')">
               <el-tag :type="getReportStatusType(report.status)">
@@ -114,21 +115,17 @@
               </span>
             </div>
           </template>
-          <el-table :data="caseList" border empty-text="-">
+          <el-table :data="caseList" row-key="id" border empty-text="-">
             <el-table-column type="index" :label="$t('uiAutomation.report.sequence')" width="60" />
             <el-table-column prop="test_case_name" :label="$t('uiAutomation.report.testCase')" min-width="220" show-overflow-tooltip />
             <el-table-column :label="$t('uiAutomation.report.executionStatus')" width="110" align="center">
               <template #default="{ row }">
-                <el-tag :type="row.status === 'passed' ? 'success' : 'danger'">
-                  {{ row.status === 'passed' ? $t('uiAutomation.report.casePassed') : $t('uiAutomation.report.caseFailed') }}
-                </el-tag>
+                <el-tag :type="caseStatusTypes[row.status] || 'info'">{{ $t(`uiAutomation.status.${row.status}`) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column :label="$t('uiAutomation.report.stepCount')" width="100" align="center">
-              <template #default="{ row }">{{ row.steps ? row.steps.length : 0 }}</template>
-            </el-table-column>
+            <el-table-column prop="step_count" :label="$t('uiAutomation.report.stepCount')" width="100" align="center" />
             <el-table-column :label="$t('uiAutomation.report.startTime')" width="180" align="center">
-              <template #default="{ row }">{{ formatReportDate(row.start_time) }}</template>
+              <template #default="{ row }">{{ formatReportDate(row.started_at) }}</template>
             </el-table-column>
             <el-table-column :label="$t('uiAutomation.common.operation')" width="120" align="center">
               <template #default="{ row }">
@@ -159,14 +156,23 @@
     <!-- 用例详情对话框 -->
     <el-dialog
       v-model="showCaseDetailDialog"
-      :title="`${$t('uiAutomation.report.caseDetail')} - ${currentCase?.test_case_name || ''}`"
+      :title="`${$t('uiAutomation.report.caseDetail')} - ${selectedCase?.test_case_name || ''}`"
       width="900px"
       :close-on-click-modal="false"
     >
-      <div v-if="currentCase" class="case-detail">
+      <div v-if="caseDetailLoading" v-loading="true" class="case-detail-loading" />
+      <el-alert
+        v-else-if="caseDetailFailed"
+        :title="$t('uiAutomation.execution.messages.loadDetailFailed')"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <div v-else-if="currentCase" class="case-detail">
         <!-- 用例执行成功 - 只显示执行日志 -->
         <div v-if="currentCase.status === 'passed'">
           <h4>{{ $t('uiAutomation.report.executionLogs') }}</h4>
+          <el-empty v-if="!currentCase.steps.length" :description="$t('uiAutomation.execution.noLogs')" />
           <div class="log-container">
             <div v-for="(step, index) in currentCase.steps || []" :key="index" class="log-item">
               <div class="log-header">
@@ -188,6 +194,7 @@
         <div v-else>
           <el-tabs v-model="activeTab" type="border-card">
             <el-tab-pane :label="$t('uiAutomation.report.executionLogs')" name="logs">
+              <el-empty v-if="!currentCase.steps.length" :description="$t('uiAutomation.execution.noLogs')" />
               <div class="log-container">
                 <div v-for="(step, index) in currentCase.steps || []" :key="index" class="log-item">
                   <div class="log-header">
@@ -223,9 +230,9 @@
 
             <el-tab-pane :label="$t('uiAutomation.report.errorInfo')" name="error">
               <div class="errors-container">
-                <div v-if="currentCase.error" class="error-item">
+                <div v-if="currentCase.error_message" class="error-item">
                   <div class="error-content">
-                    <pre class="error-text">{{ currentCase.error }}</pre>
+                    <pre class="error-text">{{ currentCase.error_message }}</pre>
                   </div>
                 </div>
                 <el-empty v-else :description="$t('uiAutomation.report.noError')" />
@@ -256,7 +263,7 @@ import { ElMessage } from 'element-plus'
 import { ArrowLeft, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import { getUiActionLabel } from '@/utils/ui-automation'
 import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
-import { getTestExecutionDetail } from '@/api/ui_automation'
+import { getTestCaseExecutionDetail, getTestExecutionDetail } from '@/api/ui_automation'
 import {
   getReportStatusType,
   getReportStatusText,
@@ -276,8 +283,12 @@ const loading = ref(false)
 
 // 用例详情对话框
 const showCaseDetailDialog = ref(false)
+const selectedCase = ref(null)
 const currentCase = ref(null)
+const caseDetailLoading = ref(false)
+const caseDetailFailed = ref(false)
 const activeTab = ref('logs')
+const caseStatusTypes = { running: 'warning', passed: 'success', failed: 'danger', error: 'danger' }
 
 // 失败截图放大预览
 const showScreenshotPreview = ref(false)
@@ -288,7 +299,7 @@ const openScreenshotPreview = (screenshot) => {
   showScreenshotPreview.value = true
 }
 
-const caseList = computed(() => report.value?.result_data?.test_cases || [])
+const caseList = computed(() => report.value?.case_results || [])
 
 // 统计沿用报告自身的字段：总用例数 / 通过数 / 失败数 / 跳过数 / 通过率
 const stats = computed(() => {
@@ -319,7 +330,7 @@ const progressTooltip = computed(() =>
   progressSegments.value.map((segment) => `${t(segment.labelKey)} ${segment.value}`).join(' · ')
 )
 
-// 列表不包含执行结果和日志，详情页按报告 ID 单独读取完整数据。
+// 报表接口只返回首屏字段和用例结果摘要。
 let detailRequestId = 0
 const loadReport = async () => {
   const id = reportId.value
@@ -349,16 +360,53 @@ const goBack = () => {
   router.push({ path: '/ui-automation/reports', query })
 }
 
-const viewCaseDetail = (caseData) => {
-  currentCase.value = caseData
+const parseCaseSteps = (logs) => {
+  try {
+    const steps = JSON.parse(logs || '[]')
+    return Array.isArray(steps) ? steps : []
+  } catch {
+    return []
+  }
+}
+
+// 按逐用例执行记录 ID 请求详情，关闭弹窗或切换报表后忽略旧响应。
+let caseDetailRequestId = 0
+const viewCaseDetail = async (caseData) => {
+  const requestId = ++caseDetailRequestId
+  selectedCase.value = caseData
+  currentCase.value = null
+  caseDetailFailed.value = false
+  caseDetailLoading.value = true
   activeTab.value = 'logs'
   showCaseDetailDialog.value = true
+  try {
+    const { data } = await getTestCaseExecutionDetail(caseData.id)
+    if (requestId !== caseDetailRequestId) return
+    currentCase.value = { ...data, steps: parseCaseSteps(data.execution_logs) }
+  } catch (error) {
+    if (requestId !== caseDetailRequestId) return
+    caseDetailFailed.value = true
+    console.error('加载用例执行详情失败:', error)
+  } finally {
+    if (requestId === caseDetailRequestId) caseDetailLoading.value = false
+  }
 }
 
 // 获取操作类型文本（执行日志用），与步骤编辑器共用同一套文案键
 const getActionText = (actionType) => getUiActionLabel(t, actionType)
 
+watch(showCaseDetailDialog, (isOpen) => {
+  if (!isOpen) {
+    caseDetailRequestId++
+    currentCase.value = null
+    selectedCase.value = null
+  }
+})
+
 watch(reportId, () => {
+  showCaseDetailDialog.value = false
+  showScreenshotPreview.value = false
+  currentScreenshot.value = null
   report.value = null
   loadReport()
 }, { immediate: true })
@@ -562,6 +610,10 @@ watch(reportId, () => {
 }
 
 // 用例详情（对话框内）
+.case-detail-loading {
+  min-height: 140px;
+}
+
 .case-detail {
   h4 {
     margin: 0 0 16px 0;

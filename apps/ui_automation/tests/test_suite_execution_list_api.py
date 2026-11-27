@@ -1,3 +1,5 @@
+import json
+
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import TestCase
@@ -7,7 +9,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.ui_automation.models import (
-    TestCase as UiTestCase, TestExecution, TestScript, TestSuite,
+    TestCase as UiTestCase, TestCaseExecution, TestExecution, TestScript, TestSuite,
     TestSuiteScript, TestSuiteTestCase, UiProject,
 )
 
@@ -156,18 +158,72 @@ class SuiteExecutionListApiTests(TestCase):
         self.assertEqual(row['executed_by_name'], '-')
         self.assertEqual(row['pass_rate'], 0)
 
-    def test_execution_detail_and_logs_keep_full_data(self):
-        response = self.client.get(f'{self.execution_url}{self.execution.pk}/')
+    def test_execution_report_selects_only_case_summaries_and_loads_logs_on_demand(self):
+        cases = list(UiTestCase.objects.filter(project=self.project).order_by('id'))
+        steps = [{'description': 'click'}, {'description': 'assert'}]
+        screenshots = [{'url': 'data:image/png;base64,' + 'a' * 10000}]
+        child = TestCaseExecution.objects.create(
+            project=self.project, test_case=cases[0], suite_execution=self.execution,
+            created_by=self.owner, status='failed', started_at=timezone.now(),
+            execution_logs=json.dumps(steps), screenshots=screenshots, error_message='Assertion failed',
+        )
+        other_execution = TestExecution.objects.create(project=self.project, test_suite=self.suite)
+        TestCaseExecution.objects.create(
+            project=self.project, test_case=cases[0], suite_execution=other_execution, created_by=self.owner,
+        )
+        report_url = f'{self.execution_url}{self.execution.pk}/'
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(report_url)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['execution_logs'], self.execution.execution_logs)
-        self.assertEqual(response.data['result_data'], self.execution.result_data)
-        self.assertEqual(response.data['run_config'], self.execution.run_config)
-        self.assertEqual(response.data['artifact_manifest'], self.execution.artifact_manifest)
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(response.data['test_suite_name'], self.suite.name)
+        self.assertEqual(response.data['executed_by_name'], self.owner.username)
+        self.assertEqual(response.data['pass_rate'], 50)
         self.assertEqual(response.data['error_message'], self.execution.error_message)
-        self.assertEqual(response.data['test_script']['content'], self.script.content)
-        self.assertEqual(response.data['test_suite']['test_case_count'], 3)
+        self.assertEqual(len(response.data['case_results']), 1)
+        row = response.data['case_results'][0]
+        self.assertEqual(set(row), {'id', 'test_case_name', 'status', 'started_at', 'step_count'})
+        self.assertEqual(row['id'], child.pk)
+        self.assertEqual(row['test_case_name'], child.test_case.name)
+        self.assertEqual(row['status'], 'failed')
+        self.assertIsNotNone(row['started_at'])
+        self.assertEqual(row['step_count'], 2)
+        for field in ('project', 'test_suite', 'test_script', 'result_data', 'execution_logs',
+                      'run_config', 'artifact_manifest'):
+            self.assertNotIn(field, response.data)
+        parents_sql, cases_sql = [query['sql'] for query in queries]
+        for field in ('result_data', 'execution_logs', 'run_config', 'artifact_manifest', 'content'):
+            self.assertNotIn(f'"{field}"', parents_sql)
+        self.assertNotIn('"screenshots"', cases_sql)
+        self.assertNotIn('"error_message"', cases_sql)
+
+        detail_url = f'/api/ui-automation/test-case-executions/{child.pk}/'
+        self.client.force_authenticate(self.member)
+        detail = self.client.get(detail_url)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(json.loads(detail.data['execution_logs']), steps)
+        self.assertEqual(detail.data['screenshots'], screenshots)
+        self.assertEqual(detail.data['error_message'], 'Assertion failed')
         logs = self.client.get(f'{self.execution_url}{self.execution.pk}/logs/')
         self.assertEqual(logs.data['logs'], self.execution.execution_logs)
+        self.client.force_authenticate(get_user_model().objects.create_user(username='report-outsider'))
+        self.assertEqual(self.client.get(report_url).status_code, 404)
+        self.assertEqual(self.client.get(detail_url).status_code, 404)
+
+    def test_report_orders_case_results_and_handles_missing_or_non_array_logs(self):
+        case = UiTestCase.objects.filter(project=self.project).first()
+        children = TestCaseExecution.objects.bulk_create([
+            TestCaseExecution(project=self.project, test_case=case, suite_execution=self.execution,
+                              created_by=self.owner, execution_logs=logs)
+            for logs in ('', 'plain text', '{"step": 1}', '[]')
+        ])
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(f'{self.execution_url}{self.execution.pk}/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(queries), 2)
+        self.assertEqual([row['id'] for row in response.data['case_results']], [child.pk for child in children])
+        self.assertEqual([row['step_count'] for row in response.data['case_results']], [0, 0, 0, 0])
 
     def test_execution_filters_search_and_pagination_keep_working(self):
         newer = TestExecution.objects.create(project=self.project, status='SUCCESS')

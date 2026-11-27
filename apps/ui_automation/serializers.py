@@ -554,6 +554,33 @@ class TestExecutionListSerializer(serializers.ModelSerializer):
         )
 
 
+class TestExecutionReportCaseSerializer(serializers.ModelSerializer):
+    test_case_name = serializers.CharField(source='test_case.name', read_only=True)
+    step_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = TestCaseExecution
+        fields = ('id', 'test_case_name', 'status', 'started_at', 'step_count')
+
+
+class TestExecutionReportSerializer(serializers.ModelSerializer):
+    """报表首屏只返回展示字段和逐用例摘要。"""
+    scheduled_task_name = serializers.CharField(source='scheduled_task.name', default=None, read_only=True)
+    test_suite_name = serializers.CharField(source='test_suite.name', default='-', read_only=True)
+    executed_by_name = serializers.CharField(source='executed_by.username', default='-', read_only=True)
+    pass_rate = serializers.ReadOnlyField()
+    case_results = TestExecutionReportCaseSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = TestExecution
+        fields = (
+            'id', 'scheduled_task', 'scheduled_task_name', 'test_suite_name', 'executed_by_name',
+            'status', 'engine', 'browser', 'headless', 'started_at', 'finished_at', 'created_at',
+            'duration', 'total_cases', 'passed_cases', 'failed_cases', 'skipped_cases', 'pass_rate',
+            'error_message', 'case_results',
+        )
+
+
 class TestExecutionCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = TestExecution

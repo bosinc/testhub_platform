@@ -67,7 +67,6 @@ class TestExecutor:
         # 预建套件记录和自动创建记录使用同一任务来源，并传递给逐用例记录。
         self.scheduled_task_id = scheduled_task_id or getattr(execution, 'scheduled_task_id', None)
         self.test_cases = []
-        self.results = []
         # 共享字典仅存活于这次套件运行；单用例和其他执行器各自创建上下文。
         self.run_variables = {}
         self.variables = UiVariableContext()
@@ -122,18 +121,11 @@ class TestExecutor:
         self.execution.duration = duration
         self.execution.finished_at = timezone.now()
         self.execution.error_message = error_msg
-        self.execution.result_data = {
-            'test_cases': self.results,
-            'summary': {
-                'total': self.execution.total_cases,
-                'passed': passed,
-                'failed': failed,
-                'skipped': skipped,
-                'pass_rate': round((passed / self.execution.total_cases * 100) if self.execution.total_cases > 0 else 0,
-                                   2)
-            }
-        }
-        self.execution.save()
+        # 套件记录只写总体统计，步骤和截图由逐用例执行记录保存。
+        self.execution.save(update_fields=[
+            'status', 'passed_cases', 'failed_cases', 'skipped_cases', 'total_cases',
+            'duration', 'finished_at', 'error_message',
+        ])
 
         # 更新套件统计
         self.test_suite.passed_count = passed
@@ -398,17 +390,9 @@ class TestExecutor:
                                 f"✓ 成功导航到: {self.project.base_url} (已等待页面加载完成，额外{extra_wait}秒)")
                         except Exception as e:
                             print(f"✗ 导航失败: {str(e)}")
-                            # 导航失败，记录错误并继续下一个用例
-                            self.results.append({
-                                'test_case_id': case_data['id'],
-                                'test_case_name': case_data['name'],
-                                'status': 'failed',
-                                'steps': [],
-                                'error': f"导航到基础URL失败: {str(e)}",
-                                'start_time': datetime.now().isoformat(),
-                                'end_time': datetime.now().isoformat(),
-                                'screenshots': []
-                            })
+                            # 报表从逐用例记录读取结果，提前退出也要保存失败状态。
+                            error_message = f"导航到基础URL失败: {str(e)}"
+                            self._save_case_failure(case_execution, error_message)
                             failed += 1
                             browser.close()
                             print(f"✓ 浏览器已关闭")
@@ -416,7 +400,6 @@ class TestExecutor:
 
                     # 执行测试用例（不再传递page参数，使用self.current_page）
                     case_result = self.execute_test_case_playwright_no_db(case_data)
-                    self.results.append(case_result)
                     print(f"✓ 用例执行完成，状态: {case_result['status']}")
 
                     # 立即更新该用例的执行记录（包含准确的执行时间）
@@ -443,27 +426,8 @@ class TestExecutor:
 
                 except Exception as e:
                     print(f"✗ 用例执行出现异常: {str(e)}")
-                    # 记录异常
-                    self.results.append({
-                        'test_case_id': case_data['id'],
-                        'test_case_name': case_data['name'],
-                        'status': 'failed',
-                        'steps': [],
-                        'error': f"用例执行异常: {str(e)}",
-                        'start_time': datetime.now().isoformat(),
-                        'end_time': datetime.now().isoformat(),
-                        'screenshots': []
-                    })
                     failed += 1
-
-                    # 更新执行记录
-                    case_execution = case_executions[case_data['id']]
-                    case_execution.status = 'failed'
-                    case_execution.finished_at = timezone.now()
-                    case_execution.execution_time = (
-                                case_execution.finished_at - case_execution.started_at).total_seconds()
-                    case_execution.error_message = f"用例执行异常: {str(e)}"
-                    case_execution.save()
+                    self._save_case_failure(case_execution, f"用例执行异常: {str(e)}")
 
                 finally:
                     # 确保每个用例执行后都关闭浏览器
@@ -478,6 +442,14 @@ class TestExecutor:
         duration = time.time() - start_time
         status = 'SUCCESS' if failed == 0 else 'FAILED'
         self.update_execution_result(status, passed, failed, skipped, duration)
+
+    def _save_case_failure(self, case_execution, error_message):
+        """持久化提前退出的用例，让报表和逐用例详情都能看到失败。"""
+        case_execution.status = 'failed'
+        case_execution.finished_at = timezone.now()
+        case_execution.execution_time = (case_execution.finished_at - case_execution.started_at).total_seconds()
+        case_execution.error_message = error_message
+        case_execution.save(update_fields=['status', 'finished_at', 'execution_time', 'error_message'])
 
     def execute_test_case_playwright_no_db(self, case_data):
         """使用 Playwright 执行单个测试用例（不访问数据库）
@@ -1601,27 +1573,11 @@ class TestExecutor:
                 print(f"✓ 浏览器已启动（将复用于所有用例）\n")
             except Exception as e:
                 print(f"✗ 浏览器启动失败: {str(e)}")
-                # 标记所有用例为失败
-                for case_data in test_cases_data:
-                    self.results.append({
-                        'test_case_id': case_data['id'],
-                        'test_case_name': case_data['name'],
-                        'status': 'failed',
-                        'steps': [],
-                        'error': f"浏览器启动失败: {str(e)}",
-                        'start_time': datetime.now().isoformat(),
-                        'end_time': datetime.now().isoformat(),
-                        'screenshots': []
-                    })
-                    failed += 1
-                # 更新执行记录并返回
-                for case_result in self.results:
-                    case_execution = case_executions[case_result['test_case_id']]
-                    case_execution.status = 'failed'
-                    case_execution.finished_at = timezone.now()
-                    case_execution.execution_time = 0
-                    case_execution.error_message = case_result['error']
-                    case_execution.save()
+                # 浏览器尚未启动，本次套件预建的用例都以零执行时长结束。
+                self.execution.case_executions.filter(pk__in=[case.pk for case in case_executions.values()]).update(
+                    status='failed', finished_at=timezone.now(), execution_time=0,
+                    error_message=f"浏览器启动失败: {str(e)}",
+                )
                 duration = time.time() - start_time
                 self.update_execution_result('FAILED', 0, len(test_cases_data), 0, duration)
                 return
@@ -1649,24 +1605,8 @@ class TestExecutor:
                     print(f"✓ Safari 浏览器已启动")
                 except Exception as e:
                     print(f"✗ Safari 浏览器启动失败: {str(e)}")
-                    self.results.append({
-                        'test_case_id': case_data['id'],
-                        'test_case_name': case_data['name'],
-                        'status': 'failed',
-                        'steps': [],
-                        'error': f"浏览器启动失败: {str(e)}",
-                        'start_time': datetime.now().isoformat(),
-                        'end_time': datetime.now().isoformat(),
-                        'screenshots': []
-                    })
                     failed += 1
-                    # 更新执行记录
-                    case_execution.status = 'failed'
-                    case_execution.finished_at = timezone.now()
-                    case_execution.execution_time = (
-                                case_execution.finished_at - case_execution.started_at).total_seconds()
-                    case_execution.error_message = f"浏览器启动失败: {str(e)}"
-                    case_execution.save()
+                    self._save_case_failure(case_execution, f"浏览器启动失败: {str(e)}")
                     continue
 
             try:
@@ -1714,23 +1654,13 @@ class TestExecutor:
                             f"✓ 成功导航到: {self.project.base_url} (已等待页面加载完成，额外{extra_wait}秒)")
                     except Exception as e:
                         print(f"✗ 导航失败: {str(e)}")
-                        # 导航失败，记录错误并继续下一个用例
-                        self.results.append({
-                            'test_case_id': case_data['id'],
-                            'test_case_name': case_data['name'],
-                            'status': 'failed',
-                            'steps': [],
-                            'error': f"导航到基础URL失败: {str(e)}",
-                            'start_time': datetime.now().isoformat(),
-                            'end_time': datetime.now().isoformat(),
-                            'screenshots': []
-                        })
+                        error_message = f"导航到基础URL失败: {str(e)}"
+                        self._save_case_failure(case_execution, error_message)
                         failed += 1
                         continue
 
                 # 执行测试用例
                 case_result = self.execute_test_case_selenium_no_db(driver, case_data)
-                self.results.append(case_result)
                 print(f"✓ 用例执行完成，状态: {case_result['status']}")
 
                 # 立即更新该用例的执行记录（包含准确的执行时间）
@@ -1756,26 +1686,8 @@ class TestExecutor:
 
             except Exception as e:
                 print(f"✗ 用例执行出现异常: {str(e)}")
-                # 记录异常
-                self.results.append({
-                    'test_case_id': case_data['id'],
-                    'test_case_name': case_data['name'],
-                    'status': 'failed',
-                    'steps': [],
-                    'error': f"用例执行异常: {str(e)}",
-                    'start_time': datetime.now().isoformat(),
-                    'end_time': datetime.now().isoformat(),
-                    'screenshots': []
-                })
                 failed += 1
-
-                # 更新执行记录
-                case_execution = case_executions[case_data['id']]
-                case_execution.status = 'failed'
-                case_execution.finished_at = timezone.now()
-                case_execution.execution_time = (case_execution.finished_at - case_execution.started_at).total_seconds()
-                case_execution.error_message = f"用例执行异常: {str(e)}"
-                case_execution.save()
+                self._save_case_failure(case_execution, f"用例执行异常: {str(e)}")
 
             finally:
                 # Safari：每个用例执行完都关闭浏览器
