@@ -1350,7 +1350,7 @@ export default {
     breakIf: '中断条件',
     breakIfRow: 'Break If',
     onErrorRow: 'On Error',
-    breakIfHint: '中断条件在每轮子步骤执行完后判断，可通过 loop.item 引用本轮请求结果。',
+    breakIfHint: "中断条件在每轮子步骤执行完后判断，可通过 {'{{loop.item}}'} 引用本轮请求结果。",
     waitTitle: '等待',
     durationMs: '时长（毫秒）',
     waitHint: '等待期间可取消，并受场景总超时约束。',

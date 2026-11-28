@@ -278,6 +278,17 @@ _TOOLS = [
         examples=({'project_id': 1, 'folder_id': 7, 'keyword': '登录', 'limit': 20},),
     ),
     ToolMeta(
+        name='get_ui_case', title='UI 用例详情', category=CATEGORY_READ,
+        domain='ui-automation',
+        summary='获取 UI 用例及完整步骤、稳定步骤 ID',
+        description='读取可访问的 UI 用例详情，不使用缓存。返回 case_id/name/description/'
+                    'project_id/project_name/folder_id/folder_path/priority/status/created_at/updated_at，'
+                    'steps 按执行顺序包含 id/step_number/action_type/element_id/input_value/'
+                    'action_params/wait_time/assert_type/assert_value/description。'
+                    '修改指定步骤前读取本工具，以 steps[].id 作为 step_ops 的 step_id，序号仅用于展示。',
+        examples=({'case_id': 8},),
+    ),
+    ToolMeta(
         name='list_ui_case_folders', title='UI 用例目录', category=CATEGORY_READ,
         domain='ui-automation',
         summary='列出 UI 项目的用例目录（含完整路径与用例数）',
@@ -685,19 +696,33 @@ _TOOLS = [
         name='preview_update_ui_case', title='预览更新 UI 用例', category=CATEGORY_PREVIEW,
         domain='ui-automation',
         summary='预览更新 UI 自动化用例（危险操作第一步）',
-        description='危险操作第一步：生成更新 UI 自动化用例的影响预览并返回 confirm_token（5 分钟有效）。'
-                    'data：{name?, description?, folder_id? 或 folder_path?'
-                    '（「父目录/子目录」）, create_missing?, '
-                    'priority?（high/medium/low，或中文 高/中/低）, status?, steps?}；'
-                    'steps 传入时会整体覆盖原步骤（元素必须属于用例所在项目）。本步骤不修改数据。',
+        description='预览更新 UI 用例，返回步骤增删改差异及 confirm_token（5 分钟有效）。'
+                    'data 支持 name/description/folder_id 或 folder_path/create_missing/'
+                    'priority（high/medium/low 或 高/中/低）/status（draft/ready/running/passed/failed）。'
+                    'steps 为完整列表：带 id 更新、不带 id 新增、未提交的删除，[] 清空，按数组顺序重排并保留 ID。'
+                    'step_ops 为非空显式操作数组，与 steps 互斥，不涉及的步骤保留：'
+                    '{op:"update",step_id,changes:{字段}}、{op:"delete",step_id}、'
+                    '{op:"insert",step:{新步骤},before_step_id? 或 after_step_id?}；'
+                    '不指定位置则追加，同一位置多次插入按请求顺序排列。'
+                    'step/changes 支持 action_type/element_id/input_value/action_params/wait_time/'
+                    'assert_type/assert_value/description；新增必须提供 action_type。'
+                    '未传字段保留，文本清空用空字符串，element_id 清空用 null，action_params 整对象替换，'
+                    'wait_time 为非负整数毫秒。先用 get_ui_case 获取步骤 ID，目标和定位步骤必须属于本用例，'
+                    '不能重复修改/删除同一步骤或以待删除步骤为插入位置。'
+                    '全部操作同事务执行，不进行版本检查；预览不修改用例。',
         read_only=False, idempotent=False, paired_with='confirm_update_ui_case',
-        examples=({'case_id': 8, 'data': {'priority': 'high', 'status': 'ready'}},),
+        examples=({'case_id': 8, 'data': {'step_ops': [
+            {'op': 'update', 'step_id': 101, 'changes': {'input_value': '新内容'}},
+            {'op': 'insert', 'after_step_id': 101, 'step': {'action_type': 'wait', 'wait_time': 500}},
+        ]}},),
     ),
     ToolMeta(
         name='confirm_update_ui_case', title='确认更新 UI 用例', category=CATEGORY_CONFIRM,
         domain='ui-automation',
         summary='确认更新 UI 自动化用例（危险操作第二步）',
-        description='危险操作第二步：校验令牌后更新 UI 自动化用例，返回变更字段与覆盖的步骤数。'
+        description='校验令牌及步骤目标后原子更新 UI 用例，返回 updated_fields、'
+                    'steps_created/steps_updated/steps_deleted 及 created_step_ids/updated_step_ids/deleted_step_ids；'
+                    '修改统计包含重排。'
                     '令牌一次性消费且 5 分钟内有效；人工审批模式下需轮询 get_approval_status。',
         read_only=False, idempotent=False, destructive=True,
         paired_with='preview_update_ui_case',

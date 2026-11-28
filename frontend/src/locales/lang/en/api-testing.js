@@ -1339,7 +1339,7 @@ export default {
     breakIf: 'Break if',
     breakIfRow: 'Break If',
     onErrorRow: 'On Error',
-    breakIfHint: 'Break condition is evaluated after each iteration and can use `loop.item` to reference the current iteration item.',
+    breakIfHint: "Break condition is evaluated after each iteration and can use {'{{loop.item}}'} to reference the current iteration item.",
     waitTitle: 'Wait',
     durationMs: 'Duration (ms)',
     waitHint: 'Waiting can be cancelled and counts toward the scenario timeout.',

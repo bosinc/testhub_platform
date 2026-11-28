@@ -582,7 +582,8 @@ class UpdateUiCaseToolTest(BaseFixture):
         self.case.refresh_from_db()
         self.assertEqual(self.case.name, '新名称')
         self.assertEqual(self.case.priority, 'high')
-        self.assertEqual(result['steps_replaced'], 1)
+        self.assertEqual(result['steps_created'], 1)
+        self.assertEqual(result['steps_deleted'], 1)
         self.assertEqual(self.case.steps.count(), 1)
         self.assertEqual(self.case.steps.first().action_type, 'hover')
 
@@ -594,12 +595,11 @@ class UpdateUiCaseToolTest(BaseFixture):
 
     def test_invalid_steps_do_not_change_fields(self):
         """步骤校验失败时主记录字段与原步骤都必须保持不变。"""
-        preview = mcp_tools.preview_update_ui_case(
-            self.ctx, case_id=self.case.id,
-            data={'name': '不应生效', 'steps': [
-                {'action_type': 'click', 'element_id': 999999}]})
         with self.assertRaises(ToolError):
-            mcp_tools.confirm_update_ui_case(self.ctx, preview['confirm_token'])
+            mcp_tools.preview_update_ui_case(
+                self.ctx, case_id=self.case.id,
+                data={'name': '不应生效', 'steps': [
+                    {'action_type': 'click', 'element_id': 999999}]})
         self.case.refresh_from_db()
         self.assertEqual(self.case.name, '旧名称')
         self.assertEqual(self.case.steps.count(), 1)

@@ -102,6 +102,8 @@ def get_mcp():
                 '按目录取自动化用例：先用 list_ui_case_folders / list_scenario_case_folders '
                 '拿到目录 id，再传给 list_ui_cases / list_api_scenarios 的 folder_id'
                 '（include_children 默认 true，含子目录）。'
+                'UI 用例用 get_ui_case 读取完整步骤及 ID，局部修改用 preview_update_ui_case 的 data.step_ops，'
+                '支持 insert/update/delete；data.steps 是完整列表，未提交的步骤将删除。'
                 '创建时若只知目录名称不知 ID，直接传路径：data.module_path / folder_path / '
                 'group_path / collection_path（「父/子」多级，如「登录/短信登录」）；'
                 '末级目录不存在默认报错并给出同级候选，需要自动创建时传 create_missing=true。'

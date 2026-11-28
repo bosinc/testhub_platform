@@ -930,6 +930,8 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
             'element_locator_strategy', 'element_locator_options',
             'input_value', 'action_params', 'wait_time', 'assert_type', 'assert_value', 'description', 'created_at'
         ]
+        # 序号唯一性由共享步骤服务在重排后保证，插入/移动时允许占用目标序号。
+        validators = []
         extra_kwargs = {
             'assert_value': {
                 'help_text': 'hasAttribute 使用属性名或“属性名=期望值”，例如 href 或 href=https://example.com。',

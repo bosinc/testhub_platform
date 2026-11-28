@@ -612,7 +612,7 @@ import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialo
 import StructuredStepEditor from '@/components/ui-automation/StructuredStepEditor.vue'
 import VariableEditor from '@/components/ui-automation/VariableEditor.vue'
 import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
-import { loadUiVariables, formatUiVariables, getUiActionLabel, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, getElementLibraryNodes, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
+import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, getUiActionLabel, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, getElementLibraryNodes, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -1198,7 +1198,7 @@ const getStepElementId = step => {
 const loadElementsForStep = step => fetchElementsForStep(step)
 
 const searchElementsForStep = ({ step, keyword }) => {
-  const timerKey = String(step.id ?? step.element_id ?? 'new-step')
+  const timerKey = String(step.id ?? step._clientKey)
   const oldTimer = elementSearchTimers.get(timerKey)
   if (oldTimer) clearTimeout(oldTimer)
   const timer = setTimeout(() => {
@@ -1397,7 +1397,8 @@ const selectTestCase = async (testCase) => {
 
 const addStep = () => {
   const newStep = {
-    id: Date.now(),
+    // 新增步骤仅分配编辑器键，保存后使用服务端返回的步骤 ID。
+    _clientKey: `new-${Date.now()}-${Math.random()}`,
     action_type: 'click',
     element_id: '',
     element_page: '',
@@ -1464,17 +1465,16 @@ const saveTestCase = async () => {
       ...caseData,
       // 提交项目主键，避免把序列化后的项目对象传回步骤更新接口。
       project: projectId.value,
-      steps: currentSteps.value.map(({ expanded, element_page, ...step }) => step)
+      steps: serializeUiCaseSteps(currentSteps.value)
     }
 
-    await updateTestCase(selectedTestCase.value.id, updateData)
-    // 保存后重新读取服务端步骤，确保元素、定位策略和定位器来自真实关联数据。
-    const detailResponse = await getTestCaseDetail(selectedTestCase.value.id)
-    const savedTestCase = detailResponse.data
+    // 保存响应已包含最新步骤 ID 和元素定位信息，直接用于回显。
+    const { data: savedTestCase } = await updateTestCase(selectedTestCase.value.id, updateData)
     currentSteps.value = hydrateTestCaseSteps(savedTestCase.steps || [])
     ElMessage.success(t('uiAutomation.testCase.save.success'))
 
-    selectedTestCase.value = savedTestCase
+    // 保存响应不含关联功能用例和统一项目字段，合并以保留详情中的关联信息。
+    selectedTestCase.value = { ...selectedTestCase.value, ...savedTestCase }
     // 树摘要及步骤数由服务端重新生成，详情继续独立保留供编辑使用。
     await loadTestCaseTree()
   } catch (error) {

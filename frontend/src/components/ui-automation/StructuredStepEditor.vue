@@ -4,7 +4,7 @@
       <span>{{ title || t('uiAutomation.stepEditor.title') }} ({{ modelValue.length }})</span>
       <el-button size="default" @click="addStep">{{ t('uiAutomation.testCase.addStep') }}</el-button>
     </div>
-    <draggable v-model="localSteps" item-key="id" handle=".drag-handle" @change="emitSteps">
+    <draggable v-model="localSteps" :item-key="getStepKey" handle=".drag-handle" @change="emitSteps">
       <template #item="{ element, index }">
         <section class="step-row" :class="{ expanded: element.expanded }">
           <header class="step-header">
@@ -158,9 +158,11 @@ const localSteps = computed({
   get: () => props.modelValue,
   set: value => { emit('update:modelValue', value); emit('change', value) }
 })
+// 编辑器临时键与数据库 ID 分离，新增步骤提交时不携带伪造的 ID。
+const getStepKey = step => step.id ?? step._clientKey
 const emitSteps = () => { emit('update:modelValue', props.modelValue); emit('change', props.modelValue) }
 const addStep = () => localSteps.value = [...localSteps.value, {
-  id: `new-${Date.now()}-${Math.random()}`, action_type: 'click', element_id: '', element_page: '', locator_strategy: 'role', locator_value: '',
+  _clientKey: `new-${Date.now()}-${Math.random()}`, action_type: 'click', element_id: '', element_page: '', locator_strategy: 'role', locator_value: '',
   locator_name: '', locator_options: {}, locator_options_json: '{}', input_value: '', action_params: {}, wait_time: 1000, assert_type: 'textContains', assert_value: '', description: ''
 }]
 const removeStep = index => { localSteps.value = localSteps.value.filter((_, i) => i !== index) }
@@ -183,15 +185,15 @@ const elementsByPage = computed(() => {
 const selectedElement = step => elementsById.value.get(String(step.element_id))
 const getElementsForStep = step => {
   const selected = selectedElement(step)
-  if (activeElementStep.value !== step.id) return selected ? [selected] : []
+  if (activeElementStep.value !== getStepKey(step)) return selected ? [selected] : []
   const elements = step.element_page ? elementsByPage.value.get(step.element_page) || [] : props.elements
   return selected && !elements.includes(selected) ? [selected, ...elements] : elements
 }
 const onElementSelectorVisible = (step, visible) => {
   if (visible) {
-    activeElementStep.value = step.id
+    activeElementStep.value = getStepKey(step)
     emit('open-element-selector', step)
-  } else if (activeElementStep.value === step.id) {
+  } else if (activeElementStep.value === getStepKey(step)) {
     activeElementStep.value = null
   }
 }

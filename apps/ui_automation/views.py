@@ -49,6 +49,7 @@ from .serializers import (
     AICaseSerializer, AIExecutionRecordSerializer,
     validate_test_case_step_data,
 )
+from .steps import prepare_steps, prepare_step_ops, save_steps, step_data
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
 from apps.core.notification_templates import render_notification, render_text
@@ -2002,110 +2003,18 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             raise ValidationError({'detail': str(exc)}) from exc
         return Response({'id': link.id, 'test_case_id': formal_case.id, 'title': formal_case.title}, status=status.HTTP_201_CREATED)
 
-    def _validate_steps(self, steps_data, project_id):
-        """校验测试用例提交的步骤，并复用步骤序列化器的业务规则。"""
-        valid_actions = {value for value, _ in TestCaseStep.ACTION_TYPE_CHOICES}
-        valid_assert_types = {value for value, _ in TestCaseStep.ASSERT_TYPE_CHOICES}
-
-        for index, raw_step in enumerate(steps_data or [], 1):
-            step = dict(raw_step)
-            action_type = step.get('action_type', 'click')
-            assert_type = step.get('assert_type', '')
-            element_id = step.get('element_id', step.get('element'))
-
-            if action_type not in valid_actions:
-                raise ValidationError({'steps': [f'步骤{index}的操作类型无效: {action_type}']})
-            if assert_type and assert_type not in valid_assert_types:
-                raise ValidationError({'steps': [f'步骤{index}的断言类型无效: {assert_type}']})
-
-            element = None
-            if element_id:
-                element = Element.objects.filter(id=element_id, project_id=project_id).first()
-                if not element:
-                    raise ValidationError({'steps': [f'步骤{index}的目标元素不属于当前项目']})
-
-            try:
-                # 登录态步骤的目标资源必须与测试用例项目一致。
-                action_params = step.get('action_params') or {}
-                if action_type == 'storageState':
-                    operation = action_params.get('operation')
-                    referenced_state_id = action_params.get('storage_state_id')
-                    if (
-                        (operation in {'switch', 'save'} and action_params.get('mode') == 'overwrite')
-                        or operation == 'switch'
-                    ):
-                        if not StorageState.objects.filter(
-                            pk=referenced_state_id, project_id=project_id
-                        ).exists():
-                            raise ValidationError({'steps': [f'步骤{index}选择的登录态不存在或不属于当前项目']})
-                validate_test_case_step_data(
-                    action_type=action_type,
-                    assert_type=assert_type,
-                    input_value=step.get('input_value', ''),
-                    assert_value=step.get('assert_value', ''),
-                    element=element,
-                    project_id=project_id,
-                    action_params=action_params,
-                )
-            except ValidationError as exc:
-                detail = exc.detail
-                if isinstance(detail, list):
-                    detail = detail[0]
-                raise ValidationError({'steps': [f'步骤{index}{detail}']}) from exc
-
+    @transaction.atomic
     def perform_create(self, serializer):
-        # 创建测试用例
-        project_id = self.request.data.get('project')
-        self._validate_steps(self.request.data.get('steps', []), project_id)
+        # 用例与步骤同事务创建，校验失败不能留下半条用例。
+        project = serializer.validated_data['project']
+        if not UiProject.objects.filter(pk=project.pk).filter(
+            models.Q(owner=self.request.user) | models.Q(members=self.request.user)
+        ).exists():
+            raise ValidationError({'project': '无权访问该项目'})
+        prepared = prepare_steps(project.pk, self.request.data.get('steps', []))
         instance = serializer.save(created_by=self.request.user)
-
-        # 记录操作
+        save_steps(instance, prepared)
         log_operation('create', 'test_case', instance.id, instance.name, self.request.user)
-
-        # 处理步骤数据
-        steps_data = self.request.data.get('steps', [])
-        logger.info(f"创建测试用例 {instance.id} 的步骤数据: {len(steps_data)} 个步骤")
-
-        if 'steps' in self.request.data:
-            # 创建新步骤
-            created_count = 0
-            for i, step_data in enumerate(steps_data):
-                # 确保步骤数据结构正确
-                step_data = dict(step_data)  # 创建副本避免修改原数据
-                step_data['test_case'] = instance.id  # 使用测试用例ID
-                step_data['step_number'] = i + 1  # 确保步骤序号正确
-
-                # 处理元素ID
-                if 'element_id' in step_data:
-                    step_data['element'] = step_data.pop('element_id')
-
-                # 移除只读字段
-                step_data.pop('id', None)
-                step_data.pop('element_name', None)
-                step_data.pop('element_locator', None)
-                step_data.pop('created_at', None)
-                step_data.pop('expanded', None)  # 前端UI状态字段
-
-                # 使用模型直接创建，避免序列化器的复杂性
-                try:
-                    TestCaseStep.objects.create(
-                        test_case=instance,
-                        step_number=step_data.get('step_number', i + 1),
-                        action_type=step_data.get('action_type', 'click'),
-                        element_id=step_data.get('element') if step_data.get('element') else None,
-                        input_value=step_data.get('input_value', ''),
-                        action_params=step_data.get('action_params') or {},
-                        wait_time=step_data.get('wait_time', 1000),
-                        assert_type=step_data.get('assert_type', ''),
-                        assert_value=step_data.get('assert_value', ''),
-                        description=step_data.get('description', '')
-                    )
-                    created_count += 1
-                except Exception as e:
-                    logger.error(f"创建步骤 {i + 1} 失败: {str(e)}")
-                    logger.error(f"步骤数据: {step_data}")
-
-            logger.info(f"成功创建了 {created_count} 个新步骤")
 
     @action(detail=True, methods=['post'])
     def copy_case(self, request, pk=None):
@@ -2155,64 +2064,21 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             logger.error(f"复制测试用例失败: {str(e)}")
             return Response({'error': f"复制失败: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+    @transaction.atomic
     def perform_update(self, serializer):
-        # 更新测试用例步骤
-        project_id = self.request.data.get('project', serializer.instance.project_id)
-        self._validate_steps(self.request.data.get('steps', []), project_id)
-        instance = serializer.save()
-
-        # 记录操作
-        log_operation('edit', 'test_case', instance.id, instance.name, self.request.user)
-
-        # 处理步骤数据
-        steps_data = self.request.data.get('steps', [])
-        logger.info(f"更新测试用例 {instance.id} 的步骤数据: {len(steps_data)} 个步骤")
-
+        # 所有步骤写入口先锁用例，再读取步骤，防止增删和重排交错。
+        instance = TestCase.objects.select_for_update().get(pk=serializer.instance.pk)
+        project = serializer.validated_data.get('project', instance.project)
+        if project.pk != instance.project_id:
+            raise ValidationError({'project': '测试用例不能移动到其他项目'})
+        prepared = None
         if 'steps' in self.request.data:
-            # 删除现有步骤
-            existing_steps_count = instance.steps.count()
-            instance.steps.all().delete()
-            logger.info(f"删除了 {existing_steps_count} 个现有步骤")
-
-            # 创建新步骤
-            created_count = 0
-            for i, step_data in enumerate(steps_data):
-                # 确保步骤数据结构正确
-                step_data = dict(step_data)  # 创建副本避免修改原数据
-                step_data['test_case'] = instance.id  # 使用测试用例ID
-                step_data['step_number'] = i + 1  # 确保步骤序号正确
-
-                # 处理元素ID
-                if 'element_id' in step_data:
-                    step_data['element'] = step_data.pop('element_id')
-
-                # 移除只读字段
-                step_data.pop('id', None)
-                step_data.pop('element_name', None)
-                step_data.pop('element_locator', None)
-                step_data.pop('created_at', None)
-                step_data.pop('expanded', None)  # 前端UI状态字段
-
-                # 使用模型直接创建，避免序列化器的复杂性
-                try:
-                    TestCaseStep.objects.create(
-                        test_case=instance,
-                        step_number=step_data.get('step_number', i + 1),
-                        action_type=step_data.get('action_type', 'click'),
-                        element_id=step_data.get('element') if step_data.get('element') else None,
-                        input_value=step_data.get('input_value', ''),
-                        action_params=step_data.get('action_params') or {},
-                        wait_time=step_data.get('wait_time', 1000),
-                        assert_type=step_data.get('assert_type', ''),
-                        assert_value=step_data.get('assert_value', ''),
-                        description=step_data.get('description', '')
-                    )
-                    created_count += 1
-                except Exception as e:
-                    logger.error(f"创建步骤 {i + 1} 失败: {str(e)}")
-                    logger.error(f"步骤数据: {step_data}")
-
-            logger.info(f"成功创建了 {created_count} 个新步骤")
+            prepared = prepare_steps(instance.project_id, self.request.data['steps'], list(instance.steps.all()))
+        serializer.instance = instance
+        instance = serializer.save()
+        if prepared is not None:
+            save_steps(instance, prepared)
+        log_operation('edit', 'test_case', instance.id, instance.name, self.request.user)
 
     def _generate_step_log(self, step, step_result='success'):
         """根据测试步骤生成执行日志"""
@@ -2611,10 +2477,64 @@ class TestCaseStepViewSet(viewsets.ModelViewSet):
         accessible_test_cases = TestCase.objects.filter(project__in=accessible_projects)
         return TestCaseStep.objects.filter(test_case__in=accessible_test_cases)
 
-    def perform_create(self, serializer):
-        if not serializer.validated_data.get('test_case'):
+    def create(self, request, *args, **kwargs):
+        # 独立步骤 API 也走共享服务，避免绕过用例锁和连续序号规则。
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        case = serializer.validated_data.get('test_case')
+        if case is None:
             raise ValidationError({'test_case': '创建步骤时必须指定可访问的测试用例'})
-        serializer.save()
+        with transaction.atomic():
+            case = TestCase.objects.select_for_update().get(pk=case.pk)
+            existing = list(case.steps.all())
+            data = self._step_payload(serializer.validated_data)
+            position = request.data.get('step_number', len(existing) + 1)
+            if isinstance(position, bool) or not isinstance(position, int) or not 1 <= position <= len(existing) + 1:
+                raise ValidationError({'step_number': '步骤序号超出可插入范围'})
+            payload = [step_data(step) for step in existing]
+            payload.insert(position - 1, data)
+            result = save_steps(case, prepare_steps(case.project_id, payload, existing))
+            created = case.steps.get(pk=result['created'][0])
+        return Response(self.get_serializer(created).data, status=status.HTTP_201_CREATED)
+
+    @staticmethod
+    def _step_payload(data):
+        from .steps import STEP_FIELDS
+        result = {field: value for field, value in data.items() if field in STEP_FIELDS}
+        if 'element' in data:
+            result['element_id'] = data['element'].pk if data['element'] else None
+        return result
+
+    def update(self, request, *args, **kwargs):
+        target = self.get_object()
+        with transaction.atomic():
+            case = TestCase.objects.select_for_update().get(pk=target.test_case_id)
+            target = get_object_or_404(case.steps, pk=target.pk)
+            serializer = self.get_serializer(target, data=request.data, partial=kwargs.get('partial', False))
+            serializer.is_valid(raise_exception=True)
+            if serializer.validated_data.get('test_case', case).pk != case.pk:
+                raise ValidationError({'test_case': '步骤不能移动到其他用例'})
+            existing = list(case.steps.all())
+            payload = [step_data(step) for step in existing]
+            changed = next(item for item in payload if item['id'] == target.pk)
+            changed.update(self._step_payload(serializer.validated_data))
+            position = serializer.validated_data.get('step_number', target.step_number)
+            if not 1 <= position <= len(existing):
+                raise ValidationError({'step_number': '步骤序号超出范围'})
+            payload.remove(changed)
+            payload.insert(position - 1, changed)
+            save_steps(case, prepare_steps(case.project_id, payload, existing))
+            target.refresh_from_db()
+        return Response(self.get_serializer(target).data)
+
+    def destroy(self, request, *args, **kwargs):
+        target = self.get_object()
+        with transaction.atomic():
+            case = TestCase.objects.select_for_update().get(pk=target.test_case_id)
+            existing = list(case.steps.all())
+            prepared = prepare_step_ops(case.project_id, [{'op': 'delete', 'step_id': target.pk}], existing)
+            save_steps(case, prepared)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class TestCaseExecutionViewSet(viewsets.ModelViewSet):

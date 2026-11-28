@@ -7,7 +7,9 @@ import hashlib
 import json
 import logging
 
+from django.db import transaction
 from django.db.models import Q
+from rest_framework.exceptions import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -174,84 +176,34 @@ def _normalize_backup_locators(value):
 
 
 def _build_ui_steps(project_id, steps):
-    """校验并归一化 UI 自动化用例步骤（元素必须属于同一项目）。"""
-    from apps.ui_automation.models import Element, TestCaseStep
-    from apps.ui_automation.serializers import validate_test_case_step_data
-    from django.core.exceptions import ValidationError as DjangoValidationError
-    from rest_framework.exceptions import ValidationError as DRFValidationError
-
-    if not isinstance(steps, (list, tuple)):
-        raise McpActionError('data.steps 必须是数组')
-    valid_actions = {value for value, _ in TestCaseStep.ACTION_TYPE_CHOICES}
-    valid_assert_types = {value for value, _ in TestCaseStep.ASSERT_TYPE_CHOICES}
-
-    cleaned = []
-    for index, raw_step in enumerate(steps, 1):
-        if not isinstance(raw_step, dict):
-            raise McpActionError(f'步骤 {index} 必须是对象')
-        step = dict(raw_step)
-        action_type = step.get('action_type', 'click')
-        assert_type = step.get('assert_type', '') or ''
-        if action_type not in valid_actions:
-            raise McpActionError(f'步骤 {index} 的操作类型无效: {action_type}')
-        if assert_type and assert_type not in valid_assert_types:
-            raise McpActionError(f'步骤 {index} 的断言类型无效: {assert_type}')
-
-        element = None
-        element_id = step.get('element_id') or step.get('element')
-        if element_id:
-            element = Element.objects.filter(id=element_id, project_id=project_id).first()
-            if not element:
-                raise McpActionError(f'步骤 {index} 的目标元素 {element_id} 不属于当前项目')
-
-        action_params = step.get('action_params') or {}
-        if not isinstance(action_params, dict):
-            raise McpActionError(f'步骤 {index} 的 action_params 必须是对象')
-
-        try:
-            validate_test_case_step_data(
-                action_type=action_type,
-                assert_type=assert_type,
-                input_value=step.get('input_value', ''),
-                assert_value=step.get('assert_value', ''),
-                element=element,
-                project_id=project_id,
-                action_params=action_params,
-            )
-        except (DRFValidationError, DjangoValidationError) as exc:
-            detail = getattr(exc, 'detail', None)
-            if isinstance(detail, (list, tuple)) and detail:
-                detail = detail[0]
-            raise McpActionError(f'步骤 {index}: {detail or exc}') from exc
-
-        cleaned.append({
-            'step_number': index,
-            'action_type': action_type,
-            'element_id': element.id if element else None,
-            'input_value': step.get('input_value', '') or '',
-            'action_params': action_params,
-            'wait_time': int(step.get('wait_time', 1000) or 1000),
-            'assert_type': assert_type,
-            'assert_value': step.get('assert_value', '') or '',
-            'description': step.get('description', '') or '',
-        })
-    return cleaned
+    """创建工具复用页面步骤校验规则。"""
+    from apps.ui_automation.steps import prepare_steps
+    try:
+        return prepare_steps(project_id, steps)
+    except ValidationError as exc:
+        raise McpActionError(str(exc.detail)) from exc
 
 
-def _replace_ui_steps(case, steps):
-    """用给定步骤整体替换用例步骤（与页面保存语义一致）。
-
-    删除与重建放在同一事务内，避免中途失败导致原步骤丢失。
-    """
-    from django.db import transaction
-    from apps.ui_automation.models import TestCaseStep
-
-    with transaction.atomic():
-        case.steps.all().delete()
-        TestCaseStep.objects.bulk_create([
-            TestCaseStep(test_case=case, **step) for step in steps
-        ])
-    return len(steps)
+def _plan_ui_case_steps(case, data):
+    """完整列表和显式操作互斥；预览与确认均针对当前步骤重新校验。"""
+    from apps.ui_automation.steps import prepare_steps, prepare_step_ops
+    if not isinstance(data, dict) or not data:
+        raise McpActionError('data 不能为空，请提供需要更新的字段')
+    allowed = {'name', 'description', 'folder_id', 'folder_path', 'create_missing',
+               'priority', 'status', 'steps', 'step_ops'}
+    if set(data) - allowed:
+        raise McpActionError(f'data 含未知字段: {", ".join(sorted(set(data) - allowed))}')
+    if 'steps' in data and 'step_ops' in data:
+        raise McpActionError('steps 与 step_ops 不能同时传入')
+    existing = list(case.steps.all())
+    try:
+        if 'steps' in data:
+            return existing, prepare_steps(case.project_id, data['steps'], existing)
+        if 'step_ops' in data:
+            return existing, prepare_step_ops(case.project_id, data['step_ops'], existing)
+    except ValidationError as exc:
+        raise McpActionError(str(exc.detail)) from exc
+    return existing, None
 
 
 def _element_validation_warning(element):
@@ -939,7 +891,8 @@ def create_ui_case_action(arguments: dict, user) -> dict:
             status=status,
             created_by=user,
         )
-        steps_created = _replace_ui_steps(case, steps) if steps else 0
+        from apps.ui_automation.steps import save_steps
+        steps_created = len(save_steps(case, steps)['created'])
 
         result = {
             'case_id': case.id,
@@ -1060,25 +1013,20 @@ def update_testcase_action(arguments: dict, user) -> dict:
     }
 
 
+@transaction.atomic
 def update_ui_case_action(arguments: dict, user) -> dict:
-    from django.db import transaction
+    from apps.ui_automation.steps import save_steps
     from apps.ui_automation.models import TestCase as UiCase, TestCaseFolder
 
     case_id = arguments.get('case_id')
-    case = UiCase.objects.filter(
+    case = UiCase.objects.select_for_update().filter(
         id=case_id, project__in=accessible_ui_projects(user)
-    ).select_related('project').first()
+    ).first()
     if not case:
         raise McpActionError(f'UI 用例 {case_id} 不存在或无权限')
 
-    data = arguments.get('data') or {}
-    if not isinstance(data, dict) or not data:
-        raise McpActionError('data 不能为空，请提供需要更新的字段')
-
-    # 步骤先校验后落库：校验失败时不改动主记录，也不丢失原步骤。
-    steps = None
-    if 'steps' in data:
-        steps = _build_ui_steps(case.project_id, data.get('steps') or [])
+    data = arguments.get('data')
+    _, prepared = _plan_ui_case_steps(case, data)
 
     changed = []
     if 'name' in data:
@@ -1108,16 +1056,23 @@ def update_ui_case_action(arguments: dict, user) -> dict:
             create_missing=bool(data.get('create_missing')))
         changed.append('folder')
 
-    with transaction.atomic():
-        case.save()
-        steps_replaced = _replace_ui_steps(case, steps) if steps is not None else 0
+    case.save()
+    steps_result = (save_steps(case, prepared) if prepared is not None
+                    else {'created': [], 'updated': [], 'deleted': []})
+    if prepared is not None:
+        changed.append('steps')
 
     return {
         'case_id': case.id,
         'name': case.name,
         'project_id': case.project_id,
         'updated_fields': changed,
-        'steps_replaced': steps_replaced,
+        'steps_created': len(steps_result['created']),
+        'steps_updated': len(steps_result['updated']),
+        'steps_deleted': len(steps_result['deleted']),
+        'created_step_ids': steps_result['created'],
+        'updated_step_ids': steps_result['updated'],
+        'deleted_step_ids': steps_result['deleted'],
     }
 
 
@@ -2196,9 +2151,32 @@ def _preview_update_review_comment(arguments, user) -> str:
             + '；'.join(notes))
 
 
-#: confirm 分发注册表：tool_name → (执行体, preview 构造函数)
+@transaction.atomic
+def _preview_update_ui_case(arguments, user):
+    """读取一致的步骤列表并展示增删改差异；无效请求不签发确认令牌。"""
+    from apps.ui_automation.models import TestCase as UiCase
+    from apps.ui_automation.steps import describe_step_changes
+    case = UiCase.objects.select_for_update().filter(
+        pk=arguments.get('case_id'), project__in=accessible_ui_projects(user)
+    ).first()
+    if case is None:
+        raise McpActionError('UI 用例不存在或无权限')
+    data = arguments.get('data')
+    existing, prepared = _plan_ui_case_steps(case, data)
+    text = f'将更新 UI 自动化用例 {case.id}「{case.name}」：字段 {", ".join(sorted(data))}'
+    if prepared is not None:
+        changes = describe_step_changes(existing, prepared)
+        counts = {op: sum(item['op'] == op for item in changes) for op in ('insert', 'update', 'delete')}
+        text += (f"；步骤新增 {counts['insert']}、修改/重排 {counts['update']}、删除 {counts['delete']}"
+                 + '\n' + json.dumps(changes, ensure_ascii=False))
+    return text
+
+
 def build_preview(tool_name: str, arguments: dict, user) -> str:
     """构造 preview 文本；无法预览时给出通用描述。"""
+    # 步骤预览必须成功校验，不能降级成不包含影响详情的通用确认。
+    if tool_name == 'confirm_update_ui_case':
+        return _preview_update_ui_case(arguments, user)
     try:
         if tool_name == 'confirm_run_api_suite':
             from apps.api_testing.models import TestSuite, TestSuiteItem
@@ -2281,12 +2259,6 @@ def build_preview(tool_name: str, arguments: dict, user) -> str:
                     f'其中 {enabled} 个启用）'
                     + _link_preview_note(link, 'api_scenario_case',
                                          bool(arguments.get('replace_link'))))
-        if tool_name == 'confirm_update_ui_case':
-            data = arguments.get('data') or {}
-            steps = data.get('steps')
-            return (f'将更新 UI 自动化用例 {arguments.get("case_id")}：'
-                    f'字段 {", ".join(sorted(data)) or "（空）"}'
-                    + (f'，并用 {len(steps)} 个步骤整体覆盖原步骤' if isinstance(steps, list) else ''))
         if tool_name == 'confirm_update_api_scenario_case':
             data = arguments.get('data') or {}
             steps = data.get('steps')

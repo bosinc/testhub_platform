@@ -997,6 +997,35 @@ def list_ui_cases(ctx: Context, project_id: int, folder_id: int = 0,
                       'limit': limit, 'offset': offset}, run)
 
 
+def get_ui_case(ctx: Context, case_id: int) -> dict:
+    """获取 UI 用例详情及完整步骤，不使用缓存。
+
+    返回 case_id/name/description/project_id/folder_id/folder_path/priority/status，
+    steps 按执行顺序包含 id/step_number/action_type/element_id/input_value/
+    action_params/wait_time/assert_type/assert_value/description。
+    修改指定步骤前先读取本工具，使用 steps[].id 作为 step_ops 的 step_id；
+    step_number 仅表示展示顺序，不能作为稳定标识。
+    """
+    def run(user):
+        from apps.ui_automation.models import TestCase as UiCase, TestCaseFolder
+        from apps.ui_automation.steps import step_data
+        case = UiCase.objects.filter(
+            pk=case_id, project__in=act.accessible_ui_projects(user)
+        ).select_related('project', 'folder').first()
+        if case is None:
+            raise ToolError(f'UI 用例 {case_id} 不存在或无权限')
+        folder = _folder_index(TestCaseFolder, case.project_id).get(case.folder_id, {})
+        return {
+            'case_id': case.id, 'name': case.name, 'description': case.description,
+            'project_id': case.project_id, 'project_name': case.project.name,
+            'folder_id': case.folder_id, 'folder_path': folder.get('path', ''),
+            'priority': case.priority, 'status': case.status,
+            'created_at': case.created_at, 'updated_at': case.updated_at,
+            'steps': [step_data(step) for step in case.steps.order_by('step_number')],
+        }
+    return _run_tool(ctx, 'get_ui_case', {'case_id': case_id}, run)
+
+
 def list_ui_case_folders(ctx: Context, project_id: int) -> dict:
     """列出 UI 项目下的用例目录（扁平结构 + 完整路径与用例数）。
 
@@ -1796,20 +1825,36 @@ def confirm_update_testcase(ctx: Context, confirm_token: str) -> dict:
 
 
 def preview_update_ui_case(ctx: Context, case_id: int, data: dict) -> dict:
-    """预览更新 UI 自动化用例（危险操作第一步）。
+    """预览更新 UI 用例，返回差异和 confirm_token（5 分钟有效）。
 
-    生成影响预览并返回 confirm_token（5 分钟有效），本步骤不修改数据。
-    data：{name?, description?, folder_id? 或 folder_path?（「父目录/子目录」）,
-    create_missing?, priority?（high/medium/low，或中文 高/中/低）, status?,
-    steps?}；steps 传入时会整体覆盖原步骤（元素必须属于用例所在项目）。
+    data：{name?, description?, folder_id? 或 folder_path?, create_missing?,
+    priority?（high/medium/low 或 高/中/低）, status?（draft/ready/running/passed/failed）,
+    steps? 或 step_ops?}。steps 与 step_ops 互斥，不传则保留步骤。
+    steps 是完整列表：带 id 更新、不带 id 新增、未提交的旧步骤删除，[] 清空；
+    数组顺序即执行顺序，保留步骤 ID。
+    step_ops 是非空操作数组：
+    - {op:"update", step_id, changes:{需要修改的字段}}；未传字段保留。
+    - {op:"delete", step_id}；只删除指定步骤。
+    - {op:"insert", step:{新步骤}, before_step_id? 或 after_step_id?}；
+      不传位置则追加，同一位置多次插入按请求顺序排列。
+    step/changes 可用字段：action_type、element_id（null 清空）、input_value、
+    action_params（整对象替换）、wait_time（非负整数毫秒）、assert_type、assert_value、description。
+    文本清空传空字符串；新增步骤必须提供 action_type，其他字段按动作要求填写。
+    先用 get_ui_case 获取步骤 ID；目标/定位步骤必须属于本用例，不能重复修改/删除
+    同一 ID，不能在待删除步骤旁插入。全部操作同事务执行，不进行版本检查。
     """
-    arguments = {'case_id': case_id, 'data': data or {}}
+    arguments = {'case_id': case_id, 'data': data}
     return _run_tool(ctx, 'preview_update_ui_case', arguments,
                      lambda user: create_preview('confirm_update_ui_case', arguments, user))
 
 
 def confirm_update_ui_case(ctx: Context, confirm_token: str) -> dict:
-    """确认更新 UI 自动化用例（危险操作第二步），返回变更字段与覆盖的步骤数。"""
+    """确认更新 UI 用例，重新校验目标后原子提交。
+
+    返回 case_id/name/project_id/updated_fields、steps_created/steps_updated/steps_deleted
+    及 created_step_ids/updated_step_ids/deleted_step_ids（修改统计包含重排）。
+    人工审批模式下返回 awaiting_approval，需轮询 get_approval_status。
+    """
     return _run_tool(ctx, 'confirm_update_ui_case', {'confirm_token': '<token>'},
                      lambda user: consume_pending(verify_pending(confirm_token, user), user))
 
@@ -2170,7 +2215,7 @@ ALL_TOOLS = [
     list_testcases, list_testcase_modules, get_testcase,
     list_api_environments, list_api_requests, get_api_request, list_api_collections, list_api_scenarios,
     list_scenario_case_folders, list_api_suites,
-    list_ui_cases, list_ui_case_folders, list_ui_suites, list_ui_elements,
+    list_ui_cases, get_ui_case, list_ui_case_folders, list_ui_suites, list_ui_elements,
     list_perf_scenes, get_report, analyze_failure,
     get_ui_execution, get_ui_suite_execution,
     get_api_scenario_execution, get_api_suite_execution,
