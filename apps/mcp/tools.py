@@ -1121,6 +1121,36 @@ def list_api_scenarios(ctx: Context, project_id: int, folder_id: int = 0,
                       'limit': limit, 'offset': offset}, run)
 
 
+def get_api_scenario_case(ctx: Context, scenario_case_id: int) -> dict:
+    """获取接口场景详情和完整步骤树，不使用缓存。
+
+    返回 scenario_case_id/name/description/project_id/folder_id/folder_path/
+    environment_id/variables/execution_config/created_at/updated_at 和 steps。
+    steps 为按树顺序排列的扁平列表，含 id（UUID）、reference_id（输出引用编号）、
+    parent（父步骤 UUID）、position（从 0 开始的同级顺序）、type/name/enabled/config/
+    source_type/source_id。显式修改使用 id，不能使用 reference_id 或 position 作为 step_id。
+    """
+    def run(user):
+        from apps.api_testing.models import ScenarioCase, ScenarioCaseFolder
+        from apps.api_testing.scenario_service import load_definition
+        scenario = ScenarioCase.objects.filter(
+            pk=scenario_case_id, project__in=act.accessible_api_projects(user)
+        ).select_related('project', 'folder').first()
+        if scenario is None:
+            raise ToolError(f'接口场景用例 {scenario_case_id} 不存在或无权限')
+        folder = _folder_index(ScenarioCaseFolder, scenario.project_id).get(scenario.folder_id, {})
+        return {
+            'scenario_case_id': scenario.id, 'name': scenario.name, 'description': scenario.description,
+            'project_id': scenario.project_id, 'project_name': scenario.project.name,
+            'folder_id': scenario.folder_id, 'folder_path': folder.get('path', ''),
+            'environment_id': scenario.environment_id,
+            'variables': scenario.variables, 'execution_config': scenario.execution_config,
+            'created_at': scenario.created_at, 'updated_at': scenario.updated_at,
+            'steps': load_definition(scenario),
+        }
+    return _run_tool(ctx, 'get_api_scenario_case', {'scenario_case_id': scenario_case_id}, run)
+
+
 def list_scenario_case_folders(ctx: Context, project_id: int) -> dict:
     """列出 API 项目下的场景用例目录（扁平结构 + 完整路径与场景数）。
 
@@ -1860,21 +1890,48 @@ def confirm_update_ui_case(ctx: Context, confirm_token: str) -> dict:
 
 
 def preview_update_api_scenario_case(ctx: Context, scenario_case_id: int, data: dict) -> dict:
-    """预览更新接口场景用例（危险操作第一步）。
+    """预览更新接口场景，返回步骤差异和 confirm_token（5 分钟有效）。
 
-    生成影响预览并返回 confirm_token（5 分钟有效），本步骤不修改数据。
-    data：{name?, description?, folder_id? 或 folder_path?（「父目录/子目录」）,
-    create_missing?, environment_id?, steps?}；
-    steps 传入时会整体覆盖步骤树。
+    data：{name?, description?, folder_id? 或 folder_path?, create_missing?,
+    environment_id?, steps? 或 step_ops?}。steps 与 step_ops 互斥，不传则保留步骤。
+    steps 是完整扁平步骤树（id/parent/position/type/name/enabled/config/source_type/source_id），
+    按 UUID 同步，保留已有 ID，未提交的步骤删除，[] 清空，null 非法。
+    先用 get_api_scenario_case 获取 UUID，再提交非空 step_ops：
+    - {op:"update", step_id, changes:{name?, enabled?, config?, source_type?, source_id?}}
+    - {op:"delete", step_id}：包含子树；删除 If 也删除配对 Else 及其子树，删除 Else 保留 If。
+    - {op:"insert", step:{type, id?, name?, enabled?, config?, source_type?, source_id?},
+       parent_id?, before_step_id? 或 after_step_id?}：id 不传则预览时生成 UUID；
+      定位步骤决定父节点，显式 parent_id 必须与之相同；不指定位置则追加至 parent_id 容器，
+      parent_id 不传或 null 表示根。同一位置多次插入按请求顺序排列。
+    changes 未传字段保留；config 整对象替换；name 遵循类型约束，系统名称不可改。
+    不能修改 ID、类型、引用编号、父节点或序号。
+    If/Else 启用状态同步，冲突报错；不能插入到 If/Else 之间。父节点和定位目标须是本场景
+    已有且未待删除的步骤；不能重复修改/删除或修改删除子树内的步骤。新增容器的子步骤
+    请在取得确认结果后另一次添加，或者使用完整 steps。确认时重新校验并原子保存，不检查版本。
     """
-    arguments = {'scenario_case_id': scenario_case_id, 'data': data or {}}
-    return _run_tool(ctx, 'preview_update_api_scenario_case', arguments,
-                     lambda user: create_preview('confirm_update_api_scenario_case',
-                                                 arguments, user))
+    arguments = {'scenario_case_id': scenario_case_id, 'data': data}
+
+    def run(user):
+        from copy import deepcopy
+        from rest_framework.exceptions import ValidationError
+        from apps.api_testing.scenario_step_ops import normalize_step_ops
+        prepared = deepcopy(arguments)
+        if isinstance(data, dict) and 'step_ops' in data:
+            try:
+                # 生成的 UUID 存入待确认记录，确认或人工批准时沿用。
+                prepared['data']['step_ops'] = normalize_step_ops(data['step_ops'])
+            except ValidationError as exc:
+                raise act.McpActionError(str(exc.detail)) from exc
+        return create_preview('confirm_update_api_scenario_case', prepared, user)
+
+    return _run_tool(ctx, 'preview_update_api_scenario_case', arguments, run)
 
 
 def confirm_update_api_scenario_case(ctx: Context, confirm_token: str) -> dict:
-    """确认更新接口场景用例（危险操作第二步），返回变更字段与覆盖的请求数。"""
+    """确认更新接口场景，返回 updated_fields、steps_created/steps_updated/steps_deleted，
+    以及 created_step_ids/updated_step_ids/deleted_step_ids（UUID，含重排及级联变化）。
+    人工审批模式下返回 awaiting_approval，需轮询 get_approval_status。
+    """
     return _run_tool(ctx, 'confirm_update_api_scenario_case', {'confirm_token': '<token>'},
                      lambda user: consume_pending(verify_pending(confirm_token, user), user))
 
@@ -2213,7 +2270,7 @@ ALL_TOOLS = [
     list_projects, list_test_plans, get_test_plan,
     list_reviews, get_review, get_review_comments,
     list_testcases, list_testcase_modules, get_testcase,
-    list_api_environments, list_api_requests, get_api_request, list_api_collections, list_api_scenarios,
+    list_api_environments, list_api_requests, get_api_request, list_api_collections, list_api_scenarios, get_api_scenario_case,
     list_scenario_case_folders, list_api_suites,
     list_ui_cases, get_ui_case, list_ui_case_folders, list_ui_suites, list_ui_elements,
     list_perf_scenes, get_report, analyze_failure,

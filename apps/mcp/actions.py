@@ -1076,21 +1076,52 @@ def update_ui_case_action(arguments: dict, user) -> dict:
     }
 
 
+def _plan_api_scenario_steps(scenario, data, user):
+    """预览与确认共用参数校验和整棵步骤树校验。"""
+    from apps.api_testing.models import ScenarioStep
+    from apps.api_testing.scenario_service import load_definition, validate_only
+    from apps.api_testing.scenario_step_ops import prepare_step_ops
+
+    allowed = {'name', 'description', 'folder_id', 'folder_path', 'create_missing',
+               'environment_id', 'steps', 'step_ops'}
+    if not isinstance(data, dict) or not data:
+        raise McpActionError('data 不能为空，请提供需要更新的字段')
+    if set(data) - allowed:
+        raise McpActionError(f'data 含未知字段: {", ".join(sorted(set(data) - allowed))}')
+    if 'steps' in data and 'step_ops' in data:
+        raise McpActionError('steps 与 step_ops 不能同时传入')
+    existing = load_definition(scenario)
+    try:
+        if 'steps' in data:
+            prepared = validate_only(scenario, data['steps'], user=user)
+            if ScenarioStep.objects.filter(pk__in=[node['id'] for node in prepared]).exclude(
+                scenario_case=scenario
+            ).exists():
+                raise McpActionError('步骤 ID 已属于其他场景')
+            return existing, prepared
+        if 'step_ops' in data:
+            return existing, prepare_step_ops(scenario, data['step_ops'], existing, user=user)
+    except ValidationError as exc:
+        raise McpActionError(str(exc.detail)) from exc
+    return existing, None
+
+
+@transaction.atomic
 def update_api_scenario_case_action(arguments: dict, user) -> dict:
-    from django.db import transaction
     from apps.api_testing.models import ScenarioCase, ScenarioCaseFolder
+    from apps.api_testing.scenario_service import load_definition, save_definition
+    from apps.api_testing.scenario_step_ops import describe_step_changes
 
     scenario_case_id = arguments.get('scenario_case_id')
-    scenario_case = ScenarioCase.objects.filter(
+    # 先锁场景再读步骤，局部编辑合并当前值；确认令牌只负责防止重复消费。
+    scenario_case = ScenarioCase.objects.select_for_update().filter(
         id=scenario_case_id, project__in=accessible_api_projects(user)
-    ).select_related('project').first()
+    ).first()
     if not scenario_case:
         raise McpActionError(f'场景用例 {scenario_case_id} 不存在或无权限')
 
-    data = arguments.get('data') or {}
-    if not isinstance(data, dict) or not data:
-        raise McpActionError('data 不能为空，请提供需要更新的字段')
-
+    data = arguments.get('data')
+    existing, prepared = _plan_api_scenario_steps(scenario_case, data, user)
     changed = []
     if 'name' in data:
         name = (data.get('name') or '').strip()
@@ -1113,27 +1144,26 @@ def update_api_scenario_case_action(arguments: dict, user) -> dict:
             data.get('environment_id'), scenario_case.project_id)
         changed.append('environment')
 
-    steps = data.get('steps')
-    if steps is not None and not isinstance(steps, list):
-        raise McpActionError('data.steps 必须是步骤节点数组')
-
-    # 主记录与步骤树同事务提交：步骤校验失败时回滚字段更新。
-    with transaction.atomic():
-        scenario_case.save()
-        steps_replaced = 0
-        if steps is not None:
-            from apps.api_testing.scenario_service import save_definition
-            save_definition(scenario_case, steps, user=user)
-            steps_replaced = len(steps)
-
-    result = {
+    scenario_case.save()
+    changes = []
+    if prepared is not None:
+        try:
+            save_definition(scenario_case, prepared, user=user)
+        except ValidationError as exc:
+            raise McpActionError(str(exc.detail)) from exc
+        changes = describe_step_changes(existing, load_definition(scenario_case))
+        changed.append('steps')
+    created = [item['step_id'] for item in changes if item['op'] == 'insert']
+    updated = [item['step_id'] for item in changes if item['op'] == 'update']
+    deleted = [item['step_id'] for item in changes if item['op'] == 'delete']
+    return {
         'scenario_case_id': scenario_case.id,
         'name': scenario_case.name,
         'project_id': scenario_case.project_id,
         'updated_fields': changed,
-        'steps_replaced': steps_replaced,
+        'steps_created': len(created), 'steps_updated': len(updated), 'steps_deleted': len(deleted),
+        'created_step_ids': created, 'updated_step_ids': updated, 'deleted_step_ids': deleted,
     }
-    return result
 
 
 def update_ui_element_action(arguments: dict, user) -> dict:
@@ -2172,11 +2202,34 @@ def _preview_update_ui_case(arguments, user):
     return text
 
 
+@transaction.atomic
+def _preview_update_api_scenario_case(arguments, user):
+    """预览真实变化，包含配对 Else 和后代步骤的级联删除。"""
+    from apps.api_testing.models import ScenarioCase
+    from apps.api_testing.scenario_step_ops import describe_step_changes
+    scenario = ScenarioCase.objects.select_for_update().filter(
+        pk=arguments.get('scenario_case_id'), project__in=accessible_api_projects(user)
+    ).first()
+    if scenario is None:
+        raise McpActionError('接口场景用例不存在或无权限')
+    data = arguments.get('data')
+    existing, prepared = _plan_api_scenario_steps(scenario, data, user)
+    text = f'将更新接口场景用例 {scenario.id}「{scenario.name}」：字段 {", ".join(sorted(data))}'
+    if prepared is not None:
+        changes = describe_step_changes(existing, prepared)
+        counts = {op: sum(item['op'] == op for item in changes) for op in ('insert', 'update', 'delete')}
+        text += (f"；步骤新增 {counts['insert']}、修改/重排 {counts['update']}、删除 {counts['delete']}"
+                 + '\n' + json.dumps(changes, ensure_ascii=False))
+    return text
+
+
 def build_preview(tool_name: str, arguments: dict, user) -> str:
     """构造 preview 文本；无法预览时给出通用描述。"""
     # 步骤预览必须成功校验，不能降级成不包含影响详情的通用确认。
     if tool_name == 'confirm_update_ui_case':
         return _preview_update_ui_case(arguments, user)
+    if tool_name == 'confirm_update_api_scenario_case':
+        return _preview_update_api_scenario_case(arguments, user)
     try:
         if tool_name == 'confirm_run_api_suite':
             from apps.api_testing.models import TestSuite, TestSuiteItem
@@ -2259,12 +2312,6 @@ def build_preview(tool_name: str, arguments: dict, user) -> str:
                     f'其中 {enabled} 个启用）'
                     + _link_preview_note(link, 'api_scenario_case',
                                          bool(arguments.get('replace_link'))))
-        if tool_name == 'confirm_update_api_scenario_case':
-            data = arguments.get('data') or {}
-            steps = data.get('steps')
-            return (f'将更新接口场景用例 {arguments.get("scenario_case_id")}：'
-                    f'字段 {", ".join(sorted(data)) or "（空）"}'
-                    + (f'，并用 {len(steps)} 个步骤整体覆盖原步骤树' if isinstance(steps, list) else ''))
         if tool_name == 'confirm_update_ui_element':
             from apps.ui_automation.models import Element
             data = arguments.get('data') or {}

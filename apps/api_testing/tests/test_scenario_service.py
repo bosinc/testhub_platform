@@ -66,6 +66,18 @@ class ScenarioServiceFixture(TestCase):
 
 
 class SaveDefinitionTests(ScenarioServiceFixture):
+    def test_reparented_child_survives_removal_of_old_container(self):
+        parent = group_node()
+        child = wait_node(parent=parent['id'])
+        save_definition(self.scenario, [parent, child], user=self.user)
+        previous = load_definition(self.scenario)[1]
+        # A complete-tree save can move a child and remove its former parent together.
+        saved = save_definition(self.scenario, [{**previous, 'parent': None}], user=self.user)
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]['id'], child['id'])
+        self.assertEqual(saved[0]['reference_id'], previous['reference_id'])
+        self.assertIsNone(saved[0]['parent'])
+
     def test_saves_tree_and_normalizes_sibling_positions(self):
         first = http_node('第一个', position=5)
         second = http_node('第二个', position=9)

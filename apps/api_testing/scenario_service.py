@@ -244,11 +244,13 @@ def save_definition(scenario, steps, *, user, variables=None, execution_config=N
             for field, value in fields.items():
                 setattr(step, field, value)
             step.save(update_fields=list(fields))
-    scenario.steps.exclude(id__in=keep).delete()
+    # Reparent retained nodes before deleting old containers, otherwise the
+    # parent's CASCADE would also delete children moved elsewhere in this save.
     for node in nodes:
         parent = node['parent']
         ScenarioStep.objects.filter(pk=node['id']).update(
             parent_id=parent if parent else None)
+    scenario.steps.exclude(id__in=keep).delete()
     return load_definition(scenario)
 
 

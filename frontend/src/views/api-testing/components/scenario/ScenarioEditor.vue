@@ -614,27 +614,31 @@ async function reload() {
   viewedExecutionId.value = null
   try {
     const { data } = await getScenarioDefinition(props.scenarioCase.id)
-    // 循环的中断条件现在是独立的 break_if 子步骤，不再写入循环 config。
-    steps.value = (data.steps || []).map(step => ({
-      ...step,
-      config: step.config ? cloneStepConfig(step.config) : step.config
-    }))
-    persistedStepIds.value = new Set(steps.value.map(step => step.id))
+    applyDefinition(data)
     stepEditMode.value = false
-    variables.value = data.variables || {}
-    executionConfig.value = { total_timeout_ms: 600000, on_error: 'stop', ...(data.execution_config || {}) }
     localName.value = props.scenarioCase.name || ''
     localDescription.value = props.scenarioCase.description || ''
-    dirty.value = false
-    dirtyStepIds.value = new Set()
     collapsed.value = new Set()
-    if (!steps.value.some(step => step.id === selectedId.value)) {
-      selectedId.value = steps.value[0]?.id || null
-    }
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
+  }
+}
+
+// 加载和保存均使用服务端定义回填，保留标准化后的引用编号及步骤配置。
+function applyDefinition(data) {
+  steps.value = (data.steps || []).map(step => ({
+    ...step,
+    config: step.config ? cloneStepConfig(step.config) : step.config
+  }))
+  persistedStepIds.value = new Set(steps.value.map(step => step.id))
+  variables.value = data.variables || {}
+  executionConfig.value = { total_timeout_ms: 600000, on_error: 'stop', ...(data.execution_config || {}) }
+  dirty.value = false
+  dirtyStepIds.value = new Set()
+  if (!steps.value.some(step => step.id === selectedId.value)) {
+    selectedId.value = steps.value[0]?.id || null
   }
 }
 
@@ -1141,16 +1145,15 @@ async function buildPayload() {
 
 async function save(showSuccess = true) {
   if (saving.value) return false
-  const keepStepEditMode = stepEditMode.value
+  const scenarioId = props.scenarioCase.id
   saving.value = true
   try {
     const payload = await buildPayload()
-    await saveScenarioDefinition(props.scenarioCase.id, payload)
-    dirty.value = false
-    dirtyStepIds.value = new Set()
-    await reload()
-    // 保存全部步骤后仍停留在当前步骤编辑页，只有返回按钮才退出编辑模式。
-    if (keepStepEditMode) stepEditMode.value = true
+    // 保存响应已经是完整定义，直接回填，保留当前编辑位置和执行结果。
+    const { data } = await saveScenarioDefinition(scenarioId, payload)
+    // 保存期间可能切换场景，旧响应不能覆盖新场景的编辑内容。
+    if (props.scenarioCase?.id !== scenarioId) return false
+    applyDefinition(data)
     if (showSuccess) ElMessage.success(t('apiTesting.scenarioEditor.saved'))
     emit('updated')
     return true
@@ -1171,7 +1174,7 @@ async function saveStep() {
   if (!persistedStepIds.value.has(node.id)) {
     const saved = await save(false)
     if (saved) {
-      // 整体保存后的 reload 会退出步骤编辑模式，这里保持用户当前所在的步骤。
+      // 新步骤整体落库后，继续停留在当前步骤编辑页。
       stepEditMode.value = true
       ElMessage.success(t('apiTesting.scenarioEditor.stepSaved'))
     }

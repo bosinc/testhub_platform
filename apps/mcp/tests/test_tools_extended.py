@@ -632,13 +632,13 @@ class UpdateApiScenarioCaseToolTest(BaseFixture):
         result = mcp_tools.confirm_update_api_scenario_case(self.ctx, preview['confirm_token'])
         self.scenario.refresh_from_db()
         self.assertEqual(self.scenario.name, '新场景')
-        self.assertEqual(result['steps_replaced'], 1)
+        self.assertEqual(result['steps_created'], 0)
+        self.assertEqual(result['steps_deleted'], 0)
 
     def test_invalid_steps_rejected(self):
-        preview = mcp_tools.preview_update_api_scenario_case(
-            self.ctx, scenario_case_id=self.scenario.id, data={'steps': [{'type': 'http'}]})
         with self.assertRaises(ToolError):
-            mcp_tools.confirm_update_api_scenario_case(self.ctx, preview['confirm_token'])
+            mcp_tools.preview_update_api_scenario_case(
+                self.ctx, scenario_case_id=self.scenario.id, data={'steps': [{'type': 'http'}]})
         self.assertEqual(self.scenario.steps.count(), 1)
 
 

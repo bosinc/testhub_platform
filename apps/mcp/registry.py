@@ -223,6 +223,18 @@ _TOOLS = [
         examples=({'project_id': 1, 'folder_id': 5, 'keyword': '下单', 'limit': 20},),
     ),
     ToolMeta(
+        name='get_api_scenario_case', title='接口场景详情', category=CATEGORY_READ,
+        domain='api-testing',
+        summary='获取接口场景配置、完整步骤树和稳定 UUID',
+        description='不使用缓存读取可访问的接口场景。返回 scenario_case_id/name/description/'
+                    'project_id/project_name/folder_id/folder_path/environment_id/variables/execution_config/'
+                    'created_at/updated_at 和 steps。steps 为按树顺序排列的扁平列表，含 id（UUID）/'
+                    'reference_id（输出引用编号）/parent（父 UUID）/position（从 0 开始的同级顺序）/'
+                    'type/name/enabled/config/source_type/source_id。'
+                    '显式编辑前先读取本工具，用 id 作为 step_id，不能使用 reference_id 或 position。',
+        examples=({'scenario_case_id': 8},),
+    ),
+    ToolMeta(
         name='list_scenario_case_folders', title='场景用例目录', category=CATEGORY_READ,
         domain='api-testing',
         summary='列出 API 项目的场景用例目录（含完整路径与场景数）',
@@ -733,20 +745,33 @@ _TOOLS = [
         category=CATEGORY_PREVIEW,
         domain='api-testing',
         summary='预览更新接口场景用例（危险操作第一步）',
-        description='危险操作第一步：生成更新接口场景用例的影响预览并返回 confirm_token（5 分钟有效）。'
-                    'data：{name?, description?, folder_id? 或 folder_path?'
-                    '（「父目录/子目录」）, create_missing?, environment_id?, steps?}；'
-                    'steps 传入时会整体覆盖步骤树。本步骤不修改数据。',
+        description='预览更新接口场景，返回具体步骤差异和 confirm_token（5 分钟有效）。'
+                    'data 支持 name/description/folder_id 或 folder_path/create_missing/environment_id。'
+                    'steps 为完整扁平步骤树：按 UUID 同步，保留 ID，未提交的删除，[] 清空。'
+                    'step_ops 与 steps 互斥：{op:"update",step_id,changes:{字段}}、{op:"delete",step_id}、'
+                    '{op:"insert",step:{type,id?,name?,enabled?,config?,source_type?,source_id?},'
+                    'parent_id?,before_step_id? 或 after_step_id?}。不传 id 时预览生成 UUID；'
+                    '定位步骤决定父节点，显式 parent_id 必须匹配，不传位置则追加至指定父容器，'
+                    'parent_id 不传或 null 表示根，同一位置多次插入保持请求顺序。'
+                    'changes 只允许 name/enabled/config/source_type/source_id，config 整对象替换，其他字段保留；'
+                    'name 能否修改由步骤类型决定，系统名称不可改。'
+                    '删除容器含子树，删除 If 含配对 Else 子树，删除 Else 保留 If；'
+                    'If/Else enabled 同步，冲突报错，不能插入到配对节点之间。'
+                    '用 get_api_scenario_case 获取 UUID；父节点和定位步骤须已存在且不在删除范围，'
+                    '不能重复修改/删除或修改待删除子树内步骤，新增容器的子步骤须下一次提交或使用完整 steps。'
+                    '确认时重新校验并同事务提交，不检查版本。',
         read_only=False, idempotent=False, paired_with='confirm_update_api_scenario_case',
-        examples=({'scenario_case_id': 8,
-                   'data': {'name': '下单主流程-v2', 'steps': []}},),
+        examples=({'scenario_case_id': 8, 'data': {'step_ops': [
+            {'op': 'insert', 'step': {'type': 'wait', 'config': {'duration_ms': 500}}},
+        ]}},),
     ),
     ToolMeta(
         name='confirm_update_api_scenario_case', title='确认更新接口场景',
         category=CATEGORY_CONFIRM,
         domain='api-testing',
         summary='确认更新接口场景用例（危险操作第二步）',
-        description='危险操作第二步：校验令牌后更新接口场景用例，返回变更字段与覆盖的步骤数。'
+        description='确认并原子更新接口场景，返回 updated_fields、steps_created/steps_updated/steps_deleted、'
+                    'created_step_ids/updated_step_ids/deleted_step_ids（UUID，含重排及级联变化）。'
                     '令牌一次性消费且 5 分钟内有效；人工审批模式下需轮询 get_approval_status。',
         read_only=False, idempotent=False, destructive=True,
         paired_with='preview_update_api_scenario_case',

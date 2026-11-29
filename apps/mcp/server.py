@@ -104,6 +104,8 @@ def get_mcp():
                 '（include_children 默认 true，含子目录）。'
                 'UI 用例用 get_ui_case 读取完整步骤及 ID，局部修改用 preview_update_ui_case 的 data.step_ops，'
                 '支持 insert/update/delete；data.steps 是完整列表，未提交的步骤将删除。'
+                '接口场景用 get_api_scenario_case 读取步骤 UUID，preview_update_api_scenario_case 的 data.step_ops '
+                '支持显式增删改；删除容器含子树，删除 If 含配对 Else，data.steps 为完整树同步。'
                 '创建时若只知目录名称不知 ID，直接传路径：data.module_path / folder_path / '
                 'group_path / collection_path（「父/子」多级，如「登录/短信登录」）；'
                 '末级目录不存在默认报错并给出同级候选，需要自动创建时传 create_missing=true。'
