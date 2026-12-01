@@ -61,6 +61,7 @@ class TestCaseTreeApiTests(TestCase):
             'key': f'case:{self.case.pk}', 'id': self.case.pk, 'type': 'testCase',
             'name': 'Login', 'folder': self.child.pk, 'priority': 'high',
             'status': 'ready', 'steps_count': 3,
+            'created_by': self.user.pk, 'created_by_name': self.user.username,
         })
         self.assertEqual(set(root), {'key', 'id', 'type', 'name', 'parent', 'children'})
         self.assertEqual(nodes[f'folder:{self.empty.pk}']['children'], [])
@@ -88,7 +89,7 @@ class TestCaseTreeApiTests(TestCase):
             # 允许步骤计数子查询，禁止读取步骤正文、描述和详情关联。
             sql = query['sql'].lower()
             for excluded in ('description', 'input_value', 'action_params', 'ui_elements',
-                             'users_user', 'testcase_automation_links'):
+                             'testcase_automation_links'):
                 self.assertNotIn(excluded, sql)
 
     def test_tree_preserves_owner_member_soft_delete_and_authentication(self):
@@ -110,7 +111,7 @@ class TestCaseTreeApiTests(TestCase):
         self.assertEqual(self.client.get(self.url, {'project': empty_project.pk}).data, [])
         self.assertEqual(self.client.get(self.url, {'project': 999999}).data, [])
 
-    def test_tree_orders_folders_before_cases_and_equal_names_by_id(self):
+    def test_tree_preserves_insertion_order_for_new_nodes_and_equal_names(self):
         first = UiTestCase.objects.create(
             project=self.project, created_by=self.user, folder=self.root, name='Same',
         )
@@ -119,7 +120,7 @@ class TestCaseTreeApiTests(TestCase):
         )
         tree = self.client.get(self.url, self.params).data
         self.assertEqual([node['key'] for node in tree], [
-            f'folder:{self.empty.pk}', f'folder:{self.root.pk}', f'case:{self.unfiled.pk}',
+            f'folder:{self.root.pk}', f'folder:{self.empty.pk}', f'case:{self.unfiled.pk}',
         ])
         root = self.nodes(tree)[f'folder:{self.root.pk}']
         self.assertEqual([node['key'] for node in root['children']], [

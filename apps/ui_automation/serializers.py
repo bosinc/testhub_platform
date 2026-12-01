@@ -128,6 +128,14 @@ def validate_test_case_step_data(
     if element and project_id is not None and str(element.project_id) != str(project_id):
         raise serializers.ValidationError('目标元素必须属于当前项目')
 
+    if action_type == 'click':
+        from .playwright_engine import click_position
+        try:
+            # 保存与执行采用同一坐标校验，历史数据仍由执行器兜底。
+            click_position(action_params or {})
+        except ValueError as exc:
+            raise serializers.ValidationError({'action_params': str(exc)}) from exc
+
     # 登录态步骤使用独立参数校验，保存和切换必须引用合法的登录态资源。
     if action_type == 'storageState':
         params = action_params or {}

@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from django.core.files.base import ContentFile
@@ -691,6 +691,8 @@ class TestCase(models.Model):
     ]
 
     name = models.CharField(max_length=200, verbose_name='用例名称')
+    # 与同目录下的文件夹共用顺序，仅用于树展示，不影响套件执行顺序。
+    sort_order = models.PositiveIntegerField(default=0, verbose_name='树排序')
     description = models.TextField(blank=True, verbose_name='用例描述')
     folder = models.ForeignKey(
         'TestCaseFolder', on_delete=models.SET_NULL, null=True, blank=True,
@@ -712,11 +714,21 @@ class TestCase(models.Model):
     def __str__(self):
         return self.name
 
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            from .case_tree import prepare_new_node
+            with transaction.atomic():
+                prepare_new_node(self)
+                return super().save(*args, **kwargs)
+        return super().save(*args, **kwargs)
+
 
 class TestCaseFolder(models.Model):
     """UI 测试用例文件夹，使用父子关系构建嵌套目录。"""
     project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='test_case_folders', verbose_name='所属项目')
     name = models.CharField(max_length=200, verbose_name='文件夹名称')
+    # 文件夹和用例混合排序，同级节点使用相同的序号空间。
+    sort_order = models.PositiveIntegerField(default=0, verbose_name='树排序')
     parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='children', verbose_name='父文件夹')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
@@ -732,6 +744,14 @@ class TestCaseFolder(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            from .case_tree import prepare_new_node
+            with transaction.atomic():
+                prepare_new_node(self)
+                return super().save(*args, **kwargs)
+        return super().save(*args, **kwargs)
 
 class TestCaseStep(models.Model):
     """测试用例步骤模型"""

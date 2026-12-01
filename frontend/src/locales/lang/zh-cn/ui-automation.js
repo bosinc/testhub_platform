@@ -365,6 +365,8 @@ export default {
     clearSelected: '清空',
     removeChecked: '移除选中',
     selectedCases: '已选用例',
+    dragToSort: '拖拽调整执行顺序',
+    selectAllCases: '全选已选用例',
     searchCases: '搜索用例',
     caseName: '用例名称',
     priority: '优先级',
@@ -1445,6 +1447,11 @@ export default {
       renameFailed: '文件夹重命名失败',
       deleteFailed: '文件夹删除失败',
       moveFailed: '测试用例移动失败'
+    },
+    treeDrag: {
+      filtered: '清除搜索和筛选条件后，可拖拽目录及用例排序或移动。',
+      saved: '移动成功',
+      failed: '移动失败'
     },
     screenshotPreview: '失败截图预览',
     screenshotTime: '截图时间',

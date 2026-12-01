@@ -2,22 +2,25 @@
 
 import os
 import re
-import signal
+import codecs
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
-from django.db import close_old_connections
+from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 from .models import TestExecution
-from .script_security import ScriptSecurityError, analyze_script
+from .script_security import analyze_script
+from .browser_processes import owned_processes, process_tree, terminate_processes
 
-_running: dict[int, subprocess.Popen] = {}
+_running: dict[int, tuple[subprocess.Popen, str]] = {}
 _aborted: set[int] = set()
 _lock = threading.Lock()
 MAX_LOG_BYTES = 1024 * 1024
@@ -40,6 +43,9 @@ _testhub_original_goto = _TestHubPage.goto
 _testhub_original_reload = _TestHubPage.reload
 
 def _testhub_launch(self, *args, **kwargs):
+    # 浏览器可能创建独立进程组；保留本次执行标记供父进程收尾。
+    kwargs['env'] = {**os.environ, **(kwargs.get('env') or {}),
+                     'TESTHUB_UI_RUN': os.environ['TESTHUB_UI_RUN']}
     # 仅远程桌面会话强制使用有头，普通回放保留原脚本适配行为。
     if os.environ.get('REMOTE_DESKTOP') == '1':
         kwargs['headless'] = False
@@ -207,13 +213,14 @@ def execute_script(execution_id: int, script_content: str | None = None, desktop
     execution = TestExecution.objects.select_related('test_script').get(pk=execution_id)
     started = time.monotonic()
     analysis = None
-    watchdog_done = threading.Event()
+    process = None
+    marker = uuid.uuid4().hex
     try:
         source = script_content if script_content is not None else execution.test_script.content
         analysis = analyze_script(source)
         script = analysis['normalized_content']
         with _lock:
-            if execution_id in _aborted:
+            if execution.status == 'ABORTED' or execution_id in _aborted:
                 execution.status = 'ABORTED'
                 execution.error_message = '用户手动终止执行'
                 execution.finished_at = timezone.now()
@@ -260,6 +267,7 @@ def execute_script(execution_id: int, script_content: str | None = None, desktop
                 'PLAYWRIGHT_BROWSERS_PATH': get_playwright_browsers_path(),
                 'BROWSER_MARKER': str(browser_marker),
                 'WORKDIR': workdir,
+                'TESTHUB_UI_RUN': marker,
             }
             if desktop:
                 desktop.check()
@@ -277,41 +285,18 @@ def execute_script(execution_id: int, script_content: str | None = None, desktop
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
                 start_new_session=(os.name != 'nt'),
             )
             with _lock:
-                _running[execution.id] = process
-            _append_log(execution.id, '回放子进程已启动\n')
-            def watch_remote_stop():
-                close_old_connections()
-                try:
-                    while not watchdog_done.wait(0.5):
-                        if desktop and desktop.cancelled.is_set():
-                            _terminate_process(process)
-                            return
-                finally:
-                    close_old_connections()
-            if desktop:
-                threading.Thread(target=watch_remote_stop, daemon=True).start()
-            output_bytes = 0
-            log_truncated = False
-            assert process.stdout is not None
-            for line in process.stdout:
-                line_bytes = len(line.encode('utf-8'))
-                if output_bytes < MAX_LOG_BYTES:
-                    _append_log(execution.id, line)
-                    output_bytes += line_bytes
-                elif not log_truncated:
-                    _append_log(execution.id, '\n日志超过1MB，后续输出已截断。\n')
-                    log_truncated = True
+                _running[execution.id] = (process, marker)
             try:
-                process.wait(timeout=max(1, TIMEOUT_SECONDS - int(time.monotonic() - started)))
-            except subprocess.TimeoutExpired:
-                _terminate_process(process)
-                raise TimeoutError('脚本执行超过5分钟，已自动终止')
-            watchdog_done.set()
+                _append_log(execution.id, '回放子进程已启动\n')
+                if _read_output(process, execution.id, started, desktop):
+                    process.wait(timeout=max(0.1, TIMEOUT_SECONDS - (time.monotonic() - started)))
+            finally:
+                # 先结束浏览器再删除工作目录，数据库写入失败也必须进入清理。
+                _terminate_process(process, marker)
+                process.stdout.close()
             return_code = process.returncode
             browser_started = browser_marker.exists()
 
@@ -335,8 +320,8 @@ def execute_script(execution_id: int, script_content: str | None = None, desktop
             guidance = _failure_guidance(execution.execution_logs)
             if guidance:
                 _append_log(execution.id, f'排查建议：{guidance}\n')
-    except (ScriptSecurityError, TimeoutError, Exception) as exc:
-        execution.status = 'FAILED' if not isinstance(exc, TimeoutError) else 'ABORTED'
+    except Exception as exc:
+        execution.status = 'ABORTED' if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else 'FAILED'
         execution.total_cases = 1
         execution.failed_cases = 1
         execution.error_message = str(exc)
@@ -347,20 +332,25 @@ def execute_script(execution_id: int, script_content: str | None = None, desktop
         if guidance:
             _append_log(execution.id, f'排查建议：{guidance}\n')
     finally:
-        watchdog_done.set()
         with _lock:
             _running.pop(execution.id, None)
             _aborted.discard(execution.id)
-        execution.duration = round(time.monotonic() - started, 2)
-        execution.finished_at = timezone.now()
-        execution.refresh_from_db(fields=['execution_logs'])
-        result = {'SUCCESS': 'passed', 'FAILED': 'failed', 'ABORTED': 'aborted'}.get(execution.status, 'failed')
-        execution.execution_logs = (execution.execution_logs or '') + (
-            f'执行结果：{result}\n执行耗时：{execution.duration:.2f}秒\n'
-            f'========== TestHub 脚本回放结束 ==========\n'
-        )
-        execution.save()
-        close_old_connections()
+        try:
+            with transaction.atomic():
+                current = TestExecution.objects.select_for_update().get(pk=execution.pk)
+                if current.status == 'ABORTED':
+                    execution.status = current.status
+                    execution.error_message = current.error_message
+                execution.duration = round(time.monotonic() - started, 2)
+                execution.finished_at = timezone.now()
+                result = {'SUCCESS': 'passed', 'FAILED': 'failed', 'ABORTED': 'aborted'}.get(execution.status, 'failed')
+                execution.execution_logs = (current.execution_logs or '') + (
+                    f'执行结果：{result}\n执行耗时：{execution.duration:.2f}秒\n'
+                    f'========== TestHub 脚本回放结束 ==========\n'
+                )
+                execution.save()
+        finally:
+            close_old_connections()
 
 
 def _append_log(execution_id: int, line: str):
@@ -373,25 +363,77 @@ def _append_log(execution_id: int, line: str):
 
 def stop_script_execution(execution_id: int) -> bool:
     with _lock:
-        _aborted.add(execution_id)
-        process = _running.get(execution_id)
-    if not process:
+        running = _running.get(execution_id)
+        if running:
+            _aborted.add(execution_id)
+    if not running:
         return False
-    _terminate_process(process)
+    _terminate_process(*running)
     return True
 
 
-def _terminate_process(process: subprocess.Popen):
-    if process.poll() is not None:
-        return
-    if os.name != 'nt':
-        os.killpg(process.pid, signal.SIGTERM)
-    else:
-        process.terminate()
+def _terminate_process(process: subprocess.Popen, marker: str):
+    # 精确标记覆盖独立进程组和父进程已退出的浏览器。
+    processes = owned_processes(environment=('TESTHUB_UI_RUN', marker))
+    if process.poll() is None:
+        processes.extend(process_tree(process.pid))
+    terminate_processes(list({item.pid: item for item in processes}.values()))
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=5)
+
+
+def _read_output(process, execution_id, started, desktop):
+    """日志读取与截止时间分开，静默脚本和不换行输出也能按时取消。"""
+    chunks = queue.Queue(maxsize=32)
+    reader_done = threading.Event()
+
+    def read():
+        try:
+            while not reader_done.is_set():
+                chunk = process.stdout.read1(8192)
+                while not reader_done.is_set():
+                    try:
+                        chunks.put(chunk, timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+                if not chunk:
+                    break
+        finally:
+            reader_done.set()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    output_bytes = 0
+    next_status_check = 0
     try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        if os.name != 'nt':
-            os.killpg(process.pid, signal.SIGKILL)
-        else:
-            process.kill()
+        while True:
+            if time.monotonic() - started >= TIMEOUT_SECONDS:
+                raise TimeoutError('脚本执行超过5分钟，已自动终止')
+            with _lock:
+                aborted = execution_id in _aborted
+            if time.monotonic() >= next_status_check:
+                # 跨应用进程的取消请求通过执行记录传递。
+                aborted |= TestExecution.objects.filter(pk=execution_id, status='ABORTED').exists()
+                next_status_check = time.monotonic() + 1
+            if aborted or (desktop and desktop.cancelled.is_set()):
+                with _lock:
+                    _aborted.add(execution_id)
+                return False
+            try:
+                chunk = chunks.get(timeout=0.1)
+            except queue.Empty:
+                if reader_done.is_set():
+                    return True
+                continue
+            text = decoder.decode(chunk, final=not chunk)
+            if text and output_bytes < MAX_LOG_BYTES:
+                _append_log(execution_id, text)
+            output_bytes += len(chunk)
+            if not chunk:
+                return True
+    finally:
+        # 清理进程后管道会关闭；读线程不会因队列已满阻止收尾。
+        reader_done.set()

@@ -6,8 +6,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.ui_automation.models import (
-    TestCase as UiTestCase, TestCaseExecution, TestSuite, UiProject,
+    TestCase as UiTestCase, TestCaseExecution, TestSuite, UiProject, UiScheduledTask,
 )
+from apps.ui_automation.serializers import TestCaseExecutionSerializer
 
 
 class TestCaseExecutionListApiTests(TestCase):
@@ -89,10 +90,51 @@ class TestCaseExecutionListApiTests(TestCase):
         self.assertIsNone(row['test_suite_name'])
 
     def test_detail_keeps_logs_errors_and_screenshots(self):
-        response = self.client.get(f'{self.url}{self.execution.pk}/')
+        # 关联对象包含大字段时，详情仍只读取展示名称，避免任务结果和变量被整行加载。
+        task = UiScheduledTask.objects.create(
+            name='Nightly checkout', project=self.project, created_by=self.owner,
+            task_type='TEST_SUITE', trigger_type='INTERVAL', interval_seconds=60,
+            test_suite=self.suite, description='task description\n' * 1000,
+            last_result={'logs': 'task result\n' * 1000},
+            error_message='task failure\n' * 1000,
+        )
+        UiProject.objects.filter(pk=self.project.pk).update(
+            variables=[{'name': 'payload', 'value': 'project variable\n' * 1000}],
+        )
+        TestCaseExecution.objects.filter(pk=self.execution.pk).update(scheduled_task=task)
+        # 与未裁剪查询的完整序列化结果对照，同时用查询次数防止延迟字段触发补查。
+        expected = TestCaseExecutionSerializer(
+            TestCaseExecution.objects.get(pk=self.execution.pk),
+        ).data
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(f'{self.url}{self.execution.pk}/')
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, expected)
+        self.assertEqual(response.data['scheduled_task_name'], task.name)
+        self.assertEqual(len(queries), 1)
+        selected = queries[0]['sql'].split(' FROM ')[0]
+        quote = connection.ops.quote_name
+        for field in ('description', 'variables', 'password', 'last_result',
+                      'test_cases', 'notify_emails', 'suite_execution_id'):
+            self.assertNotIn(quote(field), selected)
+        self.assertNotIn(f'{quote("ui_scheduled_tasks")}.{quote("error_message")}', selected)
         for field in ('execution_logs', 'error_message', 'screenshots'):
+            self.assertIn(f'{quote("ui_test_case_executions")}.{quote(field)}', selected)
             self.assertEqual(response.data[field], getattr(self.execution, field))
+
+    def test_detail_supports_null_suite_and_scheduled_task_without_extra_queries(self):
+        execution = TestCaseExecution.objects.create(
+            project=self.project, test_case=self.case, created_by=self.owner,
+        )
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(f'{self.url}{execution.pk}/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(queries), 1)
+        for field in ('test_suite', 'test_suite_name', 'scheduled_task', 'scheduled_task_name'):
+            self.assertIsNone(response.data[field])
+        self.assertEqual(response.data['test_case_name'], self.case.name)
+        self.assertEqual(response.data['project_name'], self.project.name)
+        self.assertEqual(response.data['created_by_name'], self.owner.username)
 
     def test_filters_search_and_stable_pagination(self):
         newer = TestCaseExecution.objects.create(
@@ -126,8 +168,11 @@ class TestCaseExecutionListApiTests(TestCase):
         )
         deleted = UiProject.objects.create(name='Deleted', owner=self.owner, is_deleted=True)
         deleted_case = UiTestCase.objects.create(project=deleted, name='Deleted', created_by=self.owner)
-        TestCaseExecution.objects.create(project=deleted, test_case=deleted_case, created_by=self.owner)
+        deleted_execution = TestCaseExecution.objects.create(
+            project=deleted, test_case=deleted_case, created_by=self.owner,
+        )
         self.assertEqual(self.client.get(self.url).data['count'], 1)
+        self.assertEqual(self.client.get(f'{self.url}{deleted_execution.pk}/').status_code, 404)
         self.assertEqual(self.client.get(f'{self.url}{private.pk}/').status_code, 404)
         self.client.force_authenticate(self.member)
         self.assertEqual(self.client.get(self.url, self.params).data['count'], 1)

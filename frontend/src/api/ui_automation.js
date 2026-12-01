@@ -770,6 +770,15 @@ export function getTestCaseTree(params) {
   })
 }
 
+// 一次请求同时保存树节点的归属目录和插入位置。
+export function moveTestCaseTreeNode(data) {
+  return request({
+    url: '/ui-automation/test-cases/tree/move/',
+    method: 'post',
+    data
+  })
+}
+
 // 获取 UI 测试用例文件夹列表
 export function getTestCaseFolders(params) {
   return request({

@@ -50,6 +50,7 @@ from .serializers import (
     validate_test_case_step_data,
 )
 from .steps import prepare_steps, prepare_step_ops, save_steps, step_data
+from . import case_tree
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
 from apps.core.notification_templates import render_notification, render_text
@@ -313,13 +314,21 @@ class _ExecutionLogStepCount(models.Func):
     def as_sql(self, compiler, connection, **extra_context):
         (logs,) = self.source_expressions
         column, params = compiler.compile(logs)
-        length_function = 'JSON_LENGTH' if connection.vendor == 'mysql' else 'JSON_ARRAY_LENGTH'
-        sql = (
-            f'CASE WHEN JSON_VALID({column}) THEN '
-            f"CASE WHEN LOWER(JSON_TYPE({column})) = 'array' THEN {length_function}({column}) ELSE 0 END "
-            'ELSE 0 END'
+        if connection.vendor == 'mysql':
+            # json.dumps 写出的数组直接以 [ 开头；兼容历史日志前的空白字符。
+            # 通过前缀判断数组，省去 JSON_TYPE 对完整日志的额外解析。
+            sql = (
+                f"CASE WHEN (LEFT({column}, 1) = '[' OR REGEXP_LIKE({column}, %s)) THEN "
+                f'CASE WHEN JSON_VALID({column}) THEN JSON_LENGTH({column}) ELSE 0 END '
+                'ELSE 0 END'
+            )
+            return sql, [*params, *params, r'^[[:space:]]*\[', *params, *params]
+
+        # SQLite 的 JSON_ARRAY_LENGTH 对非数组返回 0，只需先拦截无效 JSON。
+        return (
+            f'CASE WHEN JSON_VALID({column}) THEN JSON_ARRAY_LENGTH({column}) ELSE 0 END',
+            params * 2,
         )
-        return sql, params * 3
 
 
 class UiProjectViewSet(viewsets.ModelViewSet):
@@ -1750,12 +1759,13 @@ class TestExecutionViewSet(viewsets.ModelViewSet):
             if remote_session.owner_id != request.user.id:
                 return Response({'error': '只能停止自己的调试会话'}, status=status.HTTP_403_FORBIDDEN)
             UiRemoteSession.objects.filter(pk=remote_session.pk).update(stop_requested=True)
-        else:
-            stop_script_execution(execution.id)
         execution.status = 'ABORTED'
         execution.finished_at = timezone.now()
         execution.error_message = '用户手动终止执行'
         execution.save(update_fields=['status', 'finished_at', 'error_message'])
+        if not remote_session and execution.execution_type == 'recorded_script':
+            # 先落库，其他应用进程中的回放轮询也能接收取消。
+            stop_script_execution(execution.id)
         return Response(TestExecutionSerializer(execution, context={'request': request}).data)
 
 
@@ -1803,36 +1813,22 @@ class TestCaseFolderViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_update(self, serializer):
-        folder = self.get_object()
+        case_tree.lock_tree_project(serializer.instance.project_id)
+        folder = get_object_or_404(TestCaseFolder.objects.select_for_update(), pk=serializer.instance.pk)
         if serializer.validated_data.get('project', folder.project) != folder.project:
             raise ValidationError({'project': '文件夹不能移动到其他项目'})
         parent = serializer.validated_data.get('parent', folder.parent)
-        if parent and parent.project_id != folder.project_id:
-            raise ValidationError({'parent': '父文件夹必须属于当前项目'})
-        if parent and parent.pk == folder.pk:
-            raise ValidationError({'parent': '文件夹不能设置自身为父目录'})
-        if parent:
-            descendant_ids = {folder.pk}
-            pending_ids = [folder.pk]
-            while pending_ids:
-                child_ids = list(TestCaseFolder.objects.filter(parent_id__in=pending_ids).values_list('pk', flat=True))
-                descendant_ids.update(child_ids)
-                pending_ids = child_ids
-            if parent.pk in descendant_ids:
-                raise ValidationError({'parent': '不能将文件夹移动到自身子目录中'})
+        folder.name = serializer.validated_data.get('name', folder.name)
+        destination_id = parent.pk if parent else None
+        case_tree.validate_destination(folder, destination_id)
+        if folder.parent_id != destination_id:
+            case_tree.relocate_node(folder, destination_id)
+        serializer.instance = folder
         serializer.save()
 
     @transaction.atomic
     def perform_destroy(self, instance):
-        # 删除目录及其子目录前解除用例关联，避免用例被级联删除。
-        descendant_ids = {instance.pk}
-        pending_ids = [instance.pk]
-        while pending_ids:
-            child_ids = list(TestCaseFolder.objects.filter(parent_id__in=pending_ids).values_list('pk', flat=True))
-            descendant_ids.update(child_ids)
-            pending_ids = child_ids
-        TestCase.objects.filter(folder_id__in=descendant_ids).update(folder=None, updated_at=timezone.now())
-        instance.delete()
+        case_tree.delete_node(instance)
 
 
 class TestCaseViewSet(viewsets.ModelViewSet):
@@ -1895,11 +1891,12 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         )
         folders = TestCaseFolder.objects.filter(
             project_id=project_id, project__in=accessible_projects,
-        ).order_by('name', 'id').values('id', 'name', 'parent_id')
+        ).order_by('sort_order', 'name', 'id').values('id', 'name', 'parent_id', 'sort_order')
         folder_nodes = {
             folder['id']: {
                 'key': f"folder:{folder['id']}", 'id': folder['id'], 'type': 'folder',
                 'name': folder['name'], 'parent': folder['parent_id'], 'children': [],
+                '_sort_order': folder['sort_order'],
             }
             for folder in folders
         }
@@ -1936,7 +1933,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             cases = cases.filter(created_by_id=int(created_by))
         cases = cases.order_by('name', 'id').values(
             'id', 'name', 'folder_id', 'priority', 'status', 'steps_count',
-            'created_by_id', 'created_by__username',
+            'created_by_id', 'created_by__username', 'sort_order',
         )
         for case in cases:
             parent = folder_nodes.get(case['folder_id'])
@@ -1945,9 +1942,37 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 'name': case['name'], 'folder': parent['id'] if parent else None,
                 'priority': case['priority'], 'status': case['status'], 'steps_count': case['steps_count'],
                 'created_by': case['created_by_id'], 'created_by_name': case['created_by__username'],
+                '_sort_order': case['sort_order'],
             }
             (parent['children'] if parent else roots).append(node)
+        # 目录与用例在同一个父节点下混排，保持两次轻量查询和原有响应字段。
+        pending = [roots]
+        while pending:
+            children = pending.pop()
+            children.sort(key=lambda node: (
+                node['_sort_order'], 0 if node['type'] == 'folder' else 1, node['name'], node['id'],
+            ))
+            for node in children:
+                node.pop('_sort_order')
+                if node.get('children'):
+                    pending.append(node['children'])
         return Response(roots)
+
+    @action(detail=False, methods=['post'], url_path='tree/move')
+    def move_tree_node(self, request):
+        """以节点和锚点表达移动意图，服务端在项目锁内计算最终顺序。"""
+        project_id = str(request.data.get('project', ''))
+        if not re.fullmatch(r'[0-9]{1,19}', project_id) or not 0 < int(project_id) <= 9223372036854775807:
+            raise ValidationError({'project': '需要指定有效的项目ID'})
+        project = get_object_or_404(UiProject.objects.filter(
+            models.Q(owner=request.user) | models.Q(members=request.user),
+        ).distinct(), pk=project_id)
+        node = case_tree.move_node(
+            project.pk, request.data.get('source'), request.data.get('target'), request.data.get('position'),
+        )
+        return Response({
+            'key': case_tree.node_key(node), 'parent': case_tree.parent_id(node), 'sort_order': node.sort_order,
+        })
 
     @action(detail=True, methods=['get'], url_path='functional-test-cases')
     def functional_test_cases(self, request, pk=None):
@@ -2066,11 +2091,16 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_update(self, serializer):
-        # 所有步骤写入口先锁用例，再读取步骤，防止增删和重排交错。
+        # 树写入口统一先锁项目再锁用例，避免与拖拽、删除目录产生锁顺序倒置。
+        case_tree.lock_tree_project(serializer.instance.project_id)
         instance = TestCase.objects.select_for_update().get(pk=serializer.instance.pk)
         project = serializer.validated_data.get('project', instance.project)
         if project.pk != instance.project_id:
             raise ValidationError({'project': '测试用例不能移动到其他项目'})
+        folder = serializer.validated_data.get('folder', instance.folder)
+        folder_id = folder.pk if folder else None
+        if instance.folder_id != folder_id:
+            case_tree.relocate_node(instance, folder_id)
         prepared = None
         if 'steps' in self.request.data:
             prepared = prepare_steps(instance.project_id, self.request.data['steps'], list(instance.steps.all()))
@@ -2357,6 +2387,8 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 headless=headless,
                 executed_by=request.user,
                 execution=execution,
+                **({'storage_state_id': request.data['storage_state_id']}
+                   if engine_type == 'playwright' and request.data.get('storage_state_id') else {}),
             )
         except Exception as exc:  # noqa: BLE001 - 兜底：执行体异常也要返回结构化结果
             logger.exception('执行测试用例失败: %s', exc)
@@ -2455,7 +2487,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         # 记录操作（在删除前记录）
         log_operation('delete', 'test_case', instance.id, instance.name, self.request.user)
-        instance.delete()
+        case_tree.delete_node(instance)
 
 
 class TestCaseStepViewSet(viewsets.ModelViewSet):
@@ -2565,14 +2597,19 @@ class TestCaseExecutionViewSet(viewsets.ModelViewSet):
         ).select_related(
             'test_case', 'project', 'test_suite', 'created_by', 'scheduled_task'
         )
-        if self.action == 'list':
-            return queryset.only(
+        if self.action in ('list', 'retrieve'):
+            # 展示名称只需关联对象的主键和名称，避免详情加载项目变量、任务结果等无用正文。
+            fields = [
                 'id', 'test_case_id', 'test_case__name', 'project_id', 'project__name',
                 'test_suite_id', 'test_suite__name', 'created_by_id', 'created_by__username',
                 'scheduled_task_id', 'scheduled_task__name',
                 'execution_source', 'status', 'engine', 'browser', 'headless',
                 'execution_time', 'started_at', 'finished_at', 'created_at',
-            )
+            ]
+            if self.action == 'retrieve':
+                # 详情仍完整返回日志、错误和截图，并一次读取以免序列化时触发延迟查询。
+                fields.extend(('execution_logs', 'error_message', 'screenshots'))
+            return queryset.only(*fields)
         return queryset
 
     def perform_destroy(self, instance):
@@ -3190,7 +3227,7 @@ class AICaseViewSet(viewsets.ModelViewSet):
 
         def run_task():
             # 注册停止信号
-            STOP_SIGNALS[execution_record.id] = False
+            STOP_SIGNALS.setdefault(execution_record.id, False)
 
             # 关键修复：关闭旧连接，避免子线程共享主线程的连接
             try:
@@ -3205,7 +3242,13 @@ class AICaseViewSet(viewsets.ModelViewSet):
                 """安全的保存方法，带有重试机制"""
                 for attempt in range(max_retries):
                     try:
-                        record.save(update_fields=update_fields)
+                        with transaction.atomic():
+                            # 其他应用进程发出的停止不能被后续步骤日志覆盖。
+                            current = AIExecutionRecord.objects.select_for_update().get(pk=record.pk)
+                            if current.status == 'stopped':
+                                record.status = current.status
+                                record.end_time = current.end_time
+                            record.save(update_fields=update_fields)
                         return True
                     except (DatabaseError, Exception) as e:
                         error_str = str(e)
@@ -3232,7 +3275,8 @@ class AICaseViewSet(viewsets.ModelViewSet):
 
             try:
                 def should_stop():
-                    return STOP_SIGNALS.get(execution_record.id, False)
+                    return STOP_SIGNALS.get(execution_record.id, False) or AIExecutionRecord.objects.filter(
+                        pk=execution_record.pk, status='stopped').exists()
 
                 async def on_analysis_complete(planned_tasks):
                     execution_record.planned_tasks = planned_tasks
@@ -3702,7 +3746,7 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
 
         def run_task():
             # 注册停止信号
-            STOP_SIGNALS[execution_record.id] = False
+            STOP_SIGNALS.setdefault(execution_record.id, False)
 
             # 关键修复：关闭旧连接，避免子线程共享主线程的连接
             try:
@@ -3717,7 +3761,13 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
                 """安全的保存方法，带有重试机制"""
                 for attempt in range(max_retries):
                     try:
-                        record.save(update_fields=update_fields)
+                        with transaction.atomic():
+                            # 其他应用进程发出的停止不能被后续步骤日志覆盖。
+                            current = AIExecutionRecord.objects.select_for_update().get(pk=record.pk)
+                            if current.status == 'stopped':
+                                record.status = current.status
+                                record.end_time = current.end_time
+                            record.save(update_fields=update_fields)
                         return True
                     except (DatabaseError, Exception) as e:
                         error_str = str(e)

@@ -1017,8 +1017,16 @@ def update_testcase_action(arguments: dict, user) -> dict:
 def update_ui_case_action(arguments: dict, user) -> dict:
     from apps.ui_automation.steps import save_steps
     from apps.ui_automation.models import TestCase as UiCase, TestCaseFolder
+    from apps.ui_automation.case_tree import lock_tree_project, relocate_node
 
     case_id = arguments.get('case_id')
+    project_id = UiCase.objects.filter(
+        id=case_id, project__in=accessible_ui_projects(user)
+    ).values_list('project_id', flat=True).first()
+    if project_id is None:
+        raise McpActionError(f'UI 用例 {case_id} 不存在或无权限')
+    # 与树拖拽保持相同的项目→用例锁顺序。
+    lock_tree_project(project_id)
     case = UiCase.objects.select_for_update().filter(
         id=case_id, project__in=accessible_ui_projects(user)
     ).first()
@@ -1050,10 +1058,12 @@ def update_ui_case_action(arguments: dict, user) -> dict:
         case.status = status
         changed.append('status')
     if 'folder_id' in data or 'folder_path' in data:
-        case.folder = _resolve_folder_target(
+        folder = _resolve_folder_target(
             data.get('folder_id'), data.get('folder_path'), case.project_id,
             TestCaseFolder, field='data.folder_path', label='用例目录',
             create_missing=bool(data.get('create_missing')))
+        if case.folder_id != (folder.pk if folder else None):
+            relocate_node(case, folder.pk if folder else None)
         changed.append('folder')
 
     case.save()

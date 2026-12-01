@@ -365,6 +365,8 @@ export default {
     clearSelected: 'Clear All',
     removeChecked: 'Remove Selected',
     selectedCases: 'Selected Cases',
+    dragToSort: 'Drag to change execution order',
+    selectAllCases: 'Select all selected cases',
     searchCases: 'Search cases',
     caseName: 'Case Name',
     priority: 'Priority',
@@ -1444,6 +1446,11 @@ export default {
       renameFailed: 'Failed to rename folder',
       deleteFailed: 'Failed to delete folder',
       moveFailed: 'Failed to move test case'
+    },
+    treeDrag: {
+      filtered: 'Clear search and filters to drag folders and test cases.',
+      saved: 'Moved successfully',
+      failed: 'Move failed'
     },
     screenshotPreview: 'Failed Screenshot Preview',
     screenshotTime: 'Screenshot Time',

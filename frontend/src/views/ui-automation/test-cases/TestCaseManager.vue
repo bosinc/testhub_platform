@@ -77,13 +77,30 @@
           <el-button @click="resetCaseFilters">{{ t('uiAutomation.common.reset') }}</el-button>
         </div>
 
-        <div class="test-case-list" v-loading="testCaseTreeLoading">
+        <div v-if="hasCaseTreeFilters" class="tree-drag-hint">{{ t('uiAutomation.testCase.treeDrag.filtered') }}</div>
+        <div
+          ref="testCaseListRef"
+          class="test-case-list"
+          :class="{ 'is-root-drop-target': rootDropActive }"
+          v-loading="testCaseTreeLoading || treeMoveLoading"
+          @dragover.capture="onCaseTreeAreaDragOver"
+          @dragleave.capture="onCaseTreeAreaDragLeave"
+          @drop.capture="onCaseTreeAreaDrop"
+          @dragend.capture="onCaseTreeNativeDragEnd"
+        >
           <el-tree
+            :key="treeMountVersion"
             ref="testCaseTreeRef"
-            :data="testCaseTree"
+            :data="displayedCaseTree"
             :props="{ label: 'name', children: 'children' }"
             :default-expand-all="false"
             node-key="key"
+            :draggable="canDragCaseTree"
+            :allow-drag="allowCaseTreeDrag"
+            :allow-drop="allowCaseTreeDrop"
+            @node-drag-start="onCaseTreeDragStart"
+            @node-drag-end="onCaseTreeDragEnd"
+            @node-drop="onCaseTreeDrop"
             @node-expand="onFolderNodeExpand"
             @node-collapse="onFolderNodeCollapse"
             @node-contextmenu="onFolderNodeContextMenu"
@@ -241,7 +258,7 @@
                 {{ isRunning ? t('uiAutomation.testCase.running') : t('uiAutomation.testCase.runLabel') }}
               </el-button>
               <el-button v-if="remoteSessionId" @click="openRemoteDesktop(remoteSessionId)">{{ t('uiAutomation.remote.liveView') }}</el-button>
-              <el-button size="default" type="primary" @click="saveTestCase">
+              <el-button size="default" type="primary" :disabled="treeMoveLoading" :loading="savingTestCase" @click="saveTestCase">
                 <el-icon><Check /></el-icon>
                 {{ t('uiAutomation.testCase.saveTestCase') }}
               </el-button>
@@ -639,6 +656,7 @@ import {
   updateTestCase,
   deleteTestCase as deleteTestCaseApi,
   getTestCaseTree,
+  moveTestCaseTreeNode,
   createTestCaseFolder,
   updateTestCaseFolder,
   deleteTestCaseFolder,
@@ -652,6 +670,7 @@ import {
 import { getVariableFunctions } from '@/api/data-factory'
 
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
+import { cloneCaseTree, canDropCaseTreeNode, applyCaseTreeMove } from '@/utils/uiCaseTree.mjs'
 
 // 响应式数据
 const projects = ref([])
@@ -665,6 +684,16 @@ const testCaseFolders = computed(() => getTestCaseTreeNodes(testCaseTreeData.val
 const testCaseTreeLoading = ref(true)
 let testCaseTreeRequestId = 0
 const testCaseTreeRef = ref(null)
+const testCaseListRef = ref(null)
+const treeMoveLoading = ref(false)
+const savingTestCase = ref(false)
+const treeRenderVersion = ref(0)
+const treeMountVersion = ref(0)
+const activeTreeDrag = ref(null)
+const rootDropActive = ref(false)
+let nativeTreeDrop = null
+let treeProjectGeneration = 0
+let treeDragScrollTop = 0
 const expandedFolderKeys = ref(new Set())
 const selectedTestCase = ref(null)
 const testCaseDetailLoading = ref(false)
@@ -801,15 +830,122 @@ const moveFolderOptions = computed(() => folderOptions.value.filter(
 ))
 
 // 目录层级由接口直接提供；本地检索同步应用名称、维护人和优先级条件，保留目录层级。
+const hasCaseTreeFilters = computed(() => Boolean(searchKeyword.value.trim() || caseFilters.created_by || caseFilters.priority))
+const canDragCaseTree = computed(() => Boolean(projectId.value) && !hasCaseTreeFilters.value && !testCaseTreeLoading.value && !treeMoveLoading.value && !savingTestCase.value && !testCaseDetailLoading.value)
 const testCaseTree = computed(() => filterTestCaseTree(
   testCaseTreeData.value,
   searchKeyword.value,
-  node => {
+  hasCaseTreeFilters.value ? node => {
     const creatorMatches = !caseFilters.created_by || String(node.created_by) === String(caseFilters.created_by)
     const priorityMatches = !caseFilters.priority || node.priority === caseFilters.priority
     return creatorMatches && priorityMatches
-  }
+  } : null
 ))
+
+// 显示树独立克隆；根目录通过列表留白接收，不插入虚拟节点。
+const displayedCaseTree = computed(() => {
+  treeRenderVersion.value
+  return cloneCaseTree(testCaseTree.value)
+})
+
+const allowCaseTreeDrag = () => canDragCaseTree.value
+const allowCaseTreeDrop = (source, target, position) => canDragCaseTree.value && canDropCaseTreeNode(source.data, target.data, position)
+const onCaseTreeDragStart = node => {
+  activeTreeDrag.value = { key: node.data.key, generation: treeProjectGeneration }
+  nativeTreeDrop = null
+  treeDragScrollTop = testCaseListRef.value?.scrollTop || 0
+  showFolderContextMenu.value = false
+}
+
+const onCaseTreeDragEnd = () => {
+  activeTreeDrag.value = null
+  nativeTreeDrop = null
+  rootDropActive.value = false
+}
+
+const isCaseTreeWhitespace = event => !event.target.closest?.('.el-tree-node__content')
+
+const onCaseTreeAreaDragOver = event => {
+  if (!activeTreeDrag.value) return
+  const blank = isCaseTreeWhitespace(event)
+  rootDropActive.value = blank && canDragCaseTree.value
+  if (blank) {
+    // 捕获阶段拦截缩进、列表边距和底部留白，避免冒泡到祖先目录误判为目录目标。
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = canDragCaseTree.value ? 'move' : 'none'
+  }
+}
+
+const onCaseTreeAreaDragLeave = event => {
+  if (!event.currentTarget.contains(event.relatedTarget)) rootDropActive.value = false
+}
+
+const onCaseTreeAreaDrop = event => {
+  if (!activeTreeDrag.value) return
+  if (!canDragCaseTree.value || activeTreeDrag.value.generation !== treeProjectGeneration) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  if (!isCaseTreeWhitespace(event)) {
+    nativeTreeDrop = 'node'
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  nativeTreeDrop = 'root'
+  rootDropActive.value = false
+  void persistCaseTreeMove(activeTreeDrag.value.key, null, 'inner')
+}
+
+const onCaseTreeNativeDragEnd = event => {
+  if (!activeTreeDrag.value || nativeTreeDrop === 'node') return
+  // Element Plus 在 dragend 中按最后悬停节点落位；空白放置、Esc 和面板外释放都不能执行它。
+  event.stopPropagation()
+  onCaseTreeDragEnd()
+  treeRenderVersion.value += 1
+  treeMountVersion.value += 1
+  nextTick(syncFolderExpansion)
+}
+
+const onCaseTreeDrop = (source, target, position) => persistCaseTreeMove(source.data.key, target.data.key, position)
+
+const persistCaseTreeMove = async (source, target, position) => {
+  treeDragScrollTop = testCaseListRef.value?.scrollTop || 0
+  const project = projectId.value
+  const generation = treeProjectGeneration
+  const isCurrentProject = () => generation === treeProjectGeneration && project === projectId.value
+  treeMoveLoading.value = true
+  try {
+    const { data } = await moveTestCaseTreeNode({
+      project,
+      source,
+      target,
+      position
+    })
+    if (!isCurrentProject()) return
+    // 先应用确认结果，后续刷新失败也保留已保存的位置；绝不合并完整详情覆盖编辑内容。
+    testCaseTreeData.value = applyCaseTreeMove(testCaseTreeData.value, data)
+    if (data.key === `case:${selectedTestCase.value?.id}`) selectedTestCase.value.folder = data.parent
+    if (data.parent !== null) expandedFolderKeys.value = new Set([...expandedFolderKeys.value, `folder:${data.parent}`])
+    await loadTestCaseTree(project)
+    if (isCurrentProject()) ElMessage.success(t('uiAutomation.testCase.treeDrag.saved'))
+  } catch (error) {
+    if (!isCurrentProject()) return
+    ElMessage.error(error.response?.data?.detail || t('uiAutomation.testCase.treeDrag.failed'))
+    // 网络中断时请求可能已保存，重新读取服务端；刷新失败仍能从未被拖拽修改的原树恢复。
+    await loadTestCaseTree(project)
+  } finally {
+    if (isCurrentProject()) {
+      treeMoveLoading.value = false
+      treeRenderVersion.value += 1
+      await nextTick()
+      syncFolderExpansion()
+      if (testCaseListRef.value) testCaseListRef.value.scrollTop = treeDragScrollTop
+    }
+  }
+}
 
 // 目录树的展开状态统一由 expandedFolderKeys 维护，默认全部折叠。
 const folderNodeKeys = computed(() => testCaseFolders.value.map(folder => `folder:${folder.id}`))
@@ -927,9 +1063,12 @@ const loadTestCaseTree = async (project = projectId.value) => {
     return
   }
   try {
-    const { data } = await getTestCaseTree({ project, search: searchKeyword.value || undefined, ...caseFilters })
+    // 始终缓存完整树，筛选仅在本地进行，清除筛选后不会拿残缺数据参与排序。
+    const { data } = await getTestCaseTree({ project })
     if (requestId !== testCaseTreeRequestId || String(projectId.value) !== String(project)) return
     testCaseTreeData.value = data
+    const current = getTestCaseTreeNodes(data, 'testCase').find(node => node.id === selectedTestCase.value?.id)
+    if (current) selectedTestCase.value.folder = current.folder
   } catch (error) {
     if (requestId !== testCaseTreeRequestId || String(projectId.value) !== String(project)) return
     console.error('获取测试用例树失败:', error)
@@ -998,6 +1137,7 @@ const onFunctionalCasesSelected = async selectedIds => {
 
 const onFolderNodeContextMenu = async (event, data) => {
   event.preventDefault()
+  if (treeMoveLoading.value) return
   contextTreeNode.value = data
   showFolderContextMenu.value = true
   folderContextMenuX.value = event.clientX
@@ -1096,15 +1236,17 @@ const moveTestCaseToFolder = async () => {
   const testCase = contextTreeNode.value
   if (!testCase) return
   movingTestCase.value = true
+  const generation = treeProjectGeneration
   try {
     const response = await updateTestCase(testCase.id, { folder: moveTargetFolder.value || null, project: projectId.value })
+    if (generation !== treeProjectGeneration) return
     const updatedTestCase = response.data
     await loadTestCaseTree()
     ElMessage.success(t('uiAutomation.testCase.folder.moved'))
     showMoveTestCaseDialog.value = false
     if (selectedTestCase.value?.id === testCase.id) {
-      // 移动接口不返回关联详情，保留已加载的详情字段供抽屉使用。
-      selectedTestCase.value = { ...selectedTestCase.value, ...updatedTestCase }
+      // 移动只同步目录，保留右侧尚未保存的名称、步骤及其他字段。
+      selectedTestCase.value.folder = updatedTestCase.folder
     }
   } catch (error) {
     ElMessage.error(error.response?.data?.folder?.[0] || t('uiAutomation.testCase.folder.moveFailed'))
@@ -1209,6 +1351,10 @@ const searchElementsForStep = ({ step, keyword }) => {
 }
 
 const onProjectChange = async () => {
+  treeProjectGeneration += 1
+  onCaseTreeDragEnd()
+  treeMountVersion.value += 1
+  treeMoveLoading.value = false
   testCaseDetailRequestId += 1
   testCaseDetailLoading.value = false
   selectedTestCase.value = null
@@ -1360,6 +1506,7 @@ const hydrateTestCaseSteps = (steps = []) => steps.map(step => {
 })
 
 const selectTestCase = async (testCase) => {
+  if (treeMoveLoading.value) return
   // 如果点击的是同一个用例，不做任何处理
   if (selectedTestCase.value && selectedTestCase.value.id === testCase.id) {
     return
@@ -1456,11 +1603,13 @@ const saveVariables = async () => {
 }
 
 const saveTestCase = async () => {
-  if (!selectedTestCase.value) return
+  if (!selectedTestCase.value || treeMoveLoading.value || savingTestCase.value) return
 
+  savingTestCase.value = true
   try {
     // 状态由运行结果流转，保存时不回传打开用例时加载的旧值，否则会把就绪改回草稿。
-    const { status, ...caseData } = selectedTestCase.value
+    // 目录由树移动入口保存，普通内容保存不回传旧目录，避免撤销其他页面的移动。
+    const { status, folder, ...caseData } = selectedTestCase.value
     const updateData = {
       ...caseData,
       // 提交项目主键，避免把序列化后的项目对象传回步骤更新接口。
@@ -1480,7 +1629,9 @@ const saveTestCase = async () => {
   } catch (error) {
       console.error('保存测试用例失败:', error)
       ElMessage.error(error.response?.data?.variables?.join?.(' / ') || error.message || t('uiAutomation.testCase.save.failed'))
-    }
+  } finally {
+    savingTestCase.value = false
+  }
 }
 
 // 异步远程执行完成后，复用现有结果面板。
@@ -2091,6 +2242,32 @@ onMounted(async () => {
   flex: 1;
   overflow-y: auto;
   padding: 8px 6px;
+}
+
+.tree-drag-hint {
+  padding: 6px 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.test-case-list.is-root-drop-target {
+  background: var(--el-color-primary-light-9);
+  outline: 1px dashed var(--el-color-primary);
+  outline-offset: -2px;
+}
+
+.test-case-list.is-root-drop-target :deep(.el-tree__drop-indicator) {
+  display: none;
+}
+
+.test-case-list :deep(.el-tree__drop-indicator) {
+  /* 插入线只负责提示，不能拦截节点上沿的拖放事件或被当成空白区域。 */
+  pointer-events: none;
+}
+
+.test-case-list:not(.is-root-drop-target) :deep(.is-drop-inner > .el-tree-node__content) {
+  background: var(--el-color-primary-light-9);
+  outline: 1px solid var(--el-color-primary);
 }
 
 .test-case-tree-node {

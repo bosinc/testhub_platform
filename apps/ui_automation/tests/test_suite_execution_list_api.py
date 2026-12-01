@@ -35,10 +35,11 @@ class SuiteExecutionListApiTests(TestCase):
             TestSuiteScript(test_suite=cls.suite, test_script=cls.script, order=0),
             TestSuiteScript(test_suite=cls.suite, test_script=other_script, order=1),
         ])
-        cases = UiTestCase.objects.bulk_create([
-            UiTestCase(project=cls.project, created_by=cls.owner, name=f'Case {index}')
+        # MySQL 的 bulk_create 不回填主键，关联夹具逐条创建。
+        cases = [
+            UiTestCase.objects.create(project=cls.project, created_by=cls.owner, name=f'Case {index}')
             for index in range(3)
-        ])
+        ]
         TestSuiteTestCase.objects.bulk_create([
             TestSuiteTestCase(test_suite=cls.suite, test_case=case, order=index)
             for index, case in enumerate(cases)
@@ -191,11 +192,12 @@ class SuiteExecutionListApiTests(TestCase):
         for field in ('project', 'test_suite', 'test_script', 'result_data', 'execution_logs',
                       'run_config', 'artifact_manifest'):
             self.assertNotIn(field, response.data)
-        parents_sql, cases_sql = [query['sql'] for query in queries]
+        parents_sql, cases_sql = [query['sql'].replace('`', '"') for query in queries]
         for field in ('result_data', 'execution_logs', 'run_config', 'artifact_manifest', 'content'):
             self.assertNotIn(f'"{field}"', parents_sql)
         self.assertNotIn('"screenshots"', cases_sql)
         self.assertNotIn('"error_message"', cases_sql)
+        self.assertNotIn('JSON_TYPE(', cases_sql.upper())
 
         detail_url = f'/api/ui-automation/test-case-executions/{child.pk}/'
         self.client.force_authenticate(self.member)
@@ -212,18 +214,34 @@ class SuiteExecutionListApiTests(TestCase):
 
     def test_report_orders_case_results_and_handles_missing_or_non_array_logs(self):
         case = UiTestCase.objects.filter(project=self.project).first()
-        children = TestCaseExecution.objects.bulk_create([
+        # 保留历史脏日志的容错，并覆盖前导空白、嵌套数组和字符串内的括号。
+        log_cases = [
+            ('', 0), ('plain text', 0), ('{"step": 1}', 0), ('[]', 0),
+            ('null', 0), ('42', 0), ('"[not an array]"', 0),
+            ('[1,', 0), ('[1,]', 0), ('[{}] trailing', 0),
+            ('\u00a0[1]', 0),
+            (' \t\r\n[{}, {}]', 2),
+            ('["[brackets]", {"nested": [1, 2]}, [3, 4]]', 3),
+        ]
+        TestCaseExecution.objects.bulk_create([
             TestCaseExecution(project=self.project, test_case=case, suite_execution=self.execution,
                               created_by=self.owner, execution_logs=logs)
-            for logs in ('', 'plain text', '{"step": 1}', '[]')
+            for logs, _ in log_cases
         ])
+        child_ids = list(self.execution.case_executions.order_by('id').values_list('id', flat=True))
 
         with CaptureQueriesContext(connection) as queries:
             response = self.client.get(f'{self.execution_url}{self.execution.pk}/')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(queries), 2)
-        self.assertEqual([row['id'] for row in response.data['case_results']], [child.pk for child in children])
-        self.assertEqual([row['step_count'] for row in response.data['case_results']], [0, 0, 0, 0])
+        self.assertEqual([row['id'] for row in response.data['case_results']], child_ids)
+        self.assertEqual([row['step_count'] for row in response.data['case_results']],
+                         [count for _, count in log_cases])
+
+        # 报告按当前日志计算，更新日志后步骤数应立即变化。
+        TestCaseExecution.objects.filter(pk=child_ids[-1]).update(execution_logs='[{}]')
+        response = self.client.get(f'{self.execution_url}{self.execution.pk}/')
+        self.assertEqual(response.data['case_results'][-1]['step_count'], 1)
 
     def test_execution_filters_search_and_pagination_keep_working(self):
         newer = TestExecution.objects.create(project=self.project, status='SUCCESS')

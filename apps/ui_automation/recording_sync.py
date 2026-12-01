@@ -5,7 +5,7 @@ import io
 import os
 import tokenize
 
-from .playwright_engine import playwright_locator_expression
+from .playwright_engine import click_position, playwright_locator_expression
 
 
 # Playwright 方法到结构化步骤动作的映射，前端只处理统一的 action_type。
@@ -236,6 +236,18 @@ def parse_recording(content):
                     value = _literal(call.args[0]) if call.args else ''
                     params = {'locator': locator} if locator else {}
                     wait_time = 1000
+                    if action == 'click':
+                        keywords = {kw.arg: _literal(kw.value) for kw in call.keywords if kw.arg}
+                        if 'position' in keywords:
+                            # 坐标录制导入、编辑后再生成代码，不能丢失目标位置及点击配置。
+                            try:
+                                params['position'] = click_position(keywords)
+                            except ValueError as exc:
+                                raise UnsupportedRecordingCode(statement.lineno, str(exc)) from exc
+                            if 'force' in keywords:
+                                params['force'] = keywords['force']
+                            if 'timeout' in keywords:
+                                wait_time = keywords['timeout']
                     if method == 'wait_for_timeout':
                         params['wait_time'] = value
                         wait_time = int(value) if str(value).isdigit() else 1000
@@ -297,7 +309,18 @@ def generate_code(steps, start_url=''):
         lines.append(f'    # {description}' if description else '    #')
         if action == 'navigate':
             lines.append(f'    page.goto({_py_literal(step.get("input_value", ""))})')
-        elif action in {'click', 'hover', 'check', 'uncheck'}:
+        elif action == 'click':
+            params = step.get('action_params') or {}
+            position = click_position(params)
+            if position is None:
+                lines.append(f'    {target}.click()')
+            else:
+                # 位置使用 Python 字面量输出，回放时由 locator 执行相对元素坐标点击。
+                timeout = step.get('wait_time') or 5000
+                lines.append(
+                    f'    {target}.click(position={_py_literal(position)}, '
+                    f'force={bool(params.get("force"))!r}, timeout={timeout!r})')
+        elif action in {'hover', 'check', 'uncheck'}:
             lines.append(f'    {target}.{action}()')
         elif action == 'fill':
             lines.append(f'    {target}.fill({_py_literal(step.get("input_value", ""))})')

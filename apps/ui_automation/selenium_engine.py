@@ -347,13 +347,15 @@ class SeleniumTestEngine:
 
         except Exception as e:
             logger.error(f"启动浏览器失败: {str(e)}")
+            self.stop()
             raise
 
     def stop(self):
         """关闭浏览器"""
         try:
             if self.driver:
-                self.driver.quit()
+                from .test_executor import _close_selenium_driver
+                _close_selenium_driver(self.driver)
             logger.info("浏览器已关闭")
         except Exception as e:
             logger.error(f"关闭浏览器失败: {str(e)}")

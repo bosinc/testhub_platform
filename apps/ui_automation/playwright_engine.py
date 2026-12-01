@@ -5,6 +5,7 @@ Playwright自动化测试执行引擎
 import asyncio
 import base64
 import json
+import math
 import time
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
@@ -13,6 +14,26 @@ import logging
 from .variable_context import UiVariableContext, as_text
 
 logger = logging.getLogger(__name__)
+
+
+def click_position(action_params):
+    """读取相对于元素 padding box 左上角的坐标，拒绝无效值以免退回默认点击。"""
+    if 'position' not in action_params:
+        return None
+    position = action_params['position']
+    if not isinstance(position, dict):
+        raise ValueError('点击 position 必须包含数值坐标 x 和 y')
+    coordinates = {}
+    for axis in ('x', 'y'):
+        value = position.get(axis)
+        try:
+            valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError('点击 position 的 x 和 y 必须是有限数值')
+        coordinates[axis] = value
+    return coordinates
 
 
 def _locator_spec(strategy, value, options):
@@ -156,59 +177,23 @@ class PlaywrightTestEngine:
 
     @staticmethod
     def check_execution_environment_sync(browser_type='chromium'):
-        """同步检查 Playwright 执行环境"""
-        normalized_browser = PlaywrightTestEngine.normalize_browser_type(browser_type)
+        """检查 Playwright 安装文件；浏览器依赖及可运行性由正式启动验证。"""
+        from pathlib import Path
 
         try:
-            from playwright.sync_api import sync_playwright
-        except ImportError as e:
-            return False, (
-                "Playwright 模块未安装。\n"
-                "请先执行命令安装：pip install playwright\n"
-                f"然后执行：{PlaywrightTestEngine.get_browser_install_command(normalized_browser)}\n"
-                f"详细错误：{str(e)}"
-            )
-
-        playwright = None
-        browser = None
-        try:
-            playwright = sync_playwright().start()
-            browser_launcher = getattr(playwright, normalized_browser)
-            browser = browser_launcher.launch(headless=True)
+            from playwright._impl._driver import compute_driver_executable
+            node, cli = compute_driver_executable()
+            if not Path(node).is_file() or not Path(cli).is_file():
+                return False, 'Playwright 驱动文件缺失，请重新安装 Playwright。'
+            # 不启动探测浏览器，也不以完整 Chromium 路径排除仅安装 headless shell 的环境。
             return True, None
-        except Exception as e:
-            logger.error(f"同步检查 Playwright 执行环境失败: {str(e)}")
-            return False, PlaywrightTestEngine._format_environment_error(normalized_browser, str(e))
-        finally:
-            try:
-                if browser:
-                    browser.close()
-            finally:
-                if playwright:
-                    playwright.stop()
+        except ImportError as exc:
+            return False, f'Playwright 模块未安装，请执行 pip install playwright。详细错误：{exc}'
 
     @staticmethod
     async def check_execution_environment(browser_type='chromium'):
-        """异步检查 Playwright 执行环境"""
-        normalized_browser = PlaywrightTestEngine.normalize_browser_type(browser_type)
-
-        playwright = None
-        browser = None
-        try:
-            playwright = await async_playwright().start()
-            browser_launcher = getattr(playwright, normalized_browser)
-            browser = await browser_launcher.launch(headless=True)
-            return True, None
-        except Exception as e:
-            logger.error(f"异步检查 Playwright 执行环境失败: {str(e)}")
-            return False, PlaywrightTestEngine._format_environment_error(normalized_browser, str(e))
-        finally:
-            try:
-                if browser:
-                    await browser.close()
-            finally:
-                if playwright:
-                    await playwright.stop()
+        """异步调用沿用相同的安装文件检查，不额外启动浏览器或驱动。"""
+        return PlaywrightTestEngine.check_execution_environment_sync(browser_type)
 
     async def start(self, storage_state_path=None):
         """启动浏览器"""
@@ -251,6 +236,7 @@ class PlaywrightTestEngine:
 
         except Exception as e:
             logger.error(f"启动浏览器失败: {str(e)}")
+            await self.stop()
             raise
 
     async def apply_storage_state_action(self, params, *, project_id, user):
@@ -312,17 +298,15 @@ class PlaywrightTestEngine:
     async def stop(self):
         """关闭浏览器"""
         try:
-            if self.page:
-                await self.page.close()
-            if self.context:
-                await self.context.close()
-            if self.browser:
-                await self.browser.close()
-            if self.playwright:
-                await self.playwright.stop()
+            # 逐项释放，页面已经崩溃不能阻止浏览器及驱动退出。
+            for resource, method in ((self.page, 'close'), (self.context, 'close'),
+                                     (self.browser, 'close'), (self.playwright, 'stop')):
+                if resource is not None:
+                    try:
+                        await getattr(resource, method)()
+                    except Exception:
+                        logger.warning('关闭 Playwright 资源失败', exc_info=True)
             logger.info("浏览器已关闭")
-        except Exception as e:
-            logger.error(f"关闭浏览器失败: {str(e)}")
         finally:
             self.variables.clear()
 
@@ -510,11 +494,13 @@ class PlaywrightTestEngine:
                 timeout_ms = 5000  # 默认5秒
 
             # 保留原有 CSS/XPath 可见性处理；显式 first/nth 优先于默认首项。
+            action_params = getattr(step, 'action_params', None) or {}
+            position = click_position(action_params) if action_type == 'click' else None
             locator_options = dict(element_data.get('locator_options') or {})
             value = locator_value
             strategy = locator_strategy.lower()
             # 不可见及属性断言必须保留隐藏节点，不能套用下拉选项的可见性过滤。
-            if strategy in {'css', 'css selector', 'xpath'} and not (
+            if position is None and strategy in {'css', 'css selector', 'xpath'} and not (
                 action_type == 'assert' and step.assert_type in {'isNotVisible', 'hasAttribute'}
             ):
                 dropdown = any(keyword in value.lower() for keyword in ['dropdown', 'el-select', ':has(', 'li'])
@@ -532,7 +518,6 @@ class PlaywrightTestEngine:
             execution_time = 0
 
             if action_type == 'click':
-                action_params = getattr(step, 'action_params', None) or {}
                 if action_params.get('optional'):
                     match_count = await locator.count()
                     if not match_count or not await locator.is_visible():
@@ -544,6 +529,14 @@ class PlaywrightTestEngine:
                     match_count = await locator.count()
                     if match_count == 1 and not await locator.is_enabled():
                         return True, f"✓ 点击目标 '{element_name}' 已禁用，无待保存变更，已跳过", None
+
+                if position is not None:
+                    # 坐标绑定原始定位元素，优先使用原生鼠标事件，避免下拉框或 JS 点击改换目标。
+                    await locator.click(position=position, timeout=timeout_ms,
+                                        force=bool(action_params.get('force', force_action)))
+                    log = f"✓ 坐标点击元素 '{element_name}' 成功\n"
+                    log += f"  - 元素内坐标: x={position['x']}, y={position['y']}"
+                    return True, log, None
 
                 if action_params.get('dispatch_click'):
                     # RTE decorators can swallow locator.click while still reporting success.

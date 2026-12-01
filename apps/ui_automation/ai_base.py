@@ -645,52 +645,7 @@ try:
 except Exception as e:
     logger.error(f"❌ Failed to patch TokenCost: {e}")
 
-# Patch BrowserSession.connect (Windows CDP fix)
-try:
-    from browser_use.browser.session import BrowserSession
-    import httpx
-
-    _original_connect = BrowserSession.connect
-
-
-    async def _patched_connect(self, cdp_url=None):
-        if cdp_url: return await _original_connect(self, cdp_url=cdp_url)
-
-        browser_profile = getattr(self, 'browser_profile', None)
-        if hasattr(browser_profile, 'cdp_url') and browser_profile.cdp_url:
-            return await _original_connect(self, cdp_url=browser_profile.cdp_url)
-
-        port = 9222
-        if hasattr(browser_profile, 'extra_chromium_args'):
-            for arg in browser_profile.extra_chromium_args:
-                if '--remote-debugging-port=' in str(arg):
-                    try:
-                        port = int(arg.split('=')[1]); break
-                    except:
-                        pass
-        if hasattr(browser_profile, 'remote_debugging_port'):
-            port = browser_profile.remote_debugging_port
-
-        cdp_endpoint = f"http://localhost:{port}/json/version"
-
-        for attempt in range(10): # 增加重试次数
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    response = await client.get(cdp_endpoint)
-                    if response.status_code == 200 and response.text:
-                        version_info = response.json()
-                        browser_profile.cdp_url = version_info['webSocketDebuggerUrl']
-                        return await _original_connect(self, cdp_url=browser_profile.cdp_url)
-            except Exception:
-                if attempt < 4: await asyncio.sleep(1.0)
-
-        return await _original_connect(self, cdp_url=cdp_url)
-
-
-    BrowserSession.connect = _patched_connect
-    logger.info("✅ Successfully patched BrowserSession.connect")
-except Exception as e:
-    logger.error(f"❌ Failed to patch BrowserSession.connect: {e}")
+# CDP 地址使用 browser-use 本次启动返回的地址，避免连接其他执行的浏览器。
 
 # Patch ClickElementAction parameters
 try:
@@ -881,29 +836,11 @@ try:
 except Exception:
     pass
 
-# Patch LocalBrowserWatchdog._find_free_port to force port 9222 on Linux
-try:
-    from browser_use.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
-    import platform
+# 浏览器启动失败时，依赖库可能尚未保存进程句柄。
+from browser_use.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
+from .ai_browser_lifecycle import install_launch_cleanup, run_agent
 
-    _original_find_free_port = LocalBrowserWatchdog._find_free_port
-
-    # 创建补丁函数 - 始终作为实例方法（接受 self）
-    def _patched_find_free_port(self):
-        if platform.system() == 'Linux':
-            logger.info("🔧 Force using port 9222 for Linux environment")
-            return 9222
-        # 尝试调用原始方法，兼容不同签名
-        try:
-            return _original_find_free_port(self)
-        except TypeError:
-            # 如果原始方法不接受 self，尝试不带参数调用
-            return _original_find_free_port()
-
-    LocalBrowserWatchdog._find_free_port = _patched_find_free_port
-    logger.info("✅ Successfully patched LocalBrowserWatchdog._find_free_port")
-except Exception as e:
-    logger.error(f"❌ Failed to patch LocalBrowserWatchdog._find_free_port: {e}")
+install_launch_cleanup(LocalBrowserWatchdog)
 
 # ============================================================================
 # PART 2: Helper Classes
@@ -1340,35 +1277,6 @@ class BaseBrowserAgent:
             cleaned_steps = self._finalize_steps([], task_description)
             return [{'id': i + 1, 'description': s, 'status': 'pending'} for i, s in enumerate(cleaned_steps)]
 
-    def _cleanup_zombie_chrome(self):
-        """Clean up any existing Chrome processes on port 9222 (Linux only)"""
-        import platform
-        import psutil
-
-        if platform.system() != 'Linux':
-            return
-
-        logger.info("🧹 Cleaning up zombie Chrome processes...")
-        cleaned_count = 0
-        try:
-            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
-                try:
-                    # Check for chrome/chromium
-                    if proc.info['name'] and ('chrome' in proc.info['name'] or 'chromium' in proc.info['name']):
-                        # Check command line for port 9222
-                        cmdline = proc.info.get('cmdline', [])
-                        if cmdline and any('9222' in str(arg) for arg in cmdline):
-                            logger.info(f"Killing zombie chrome pid={proc.pid}")
-                            proc.kill()
-                            cleaned_count += 1
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                    pass
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to cleanup zombie chrome: {e}")
-
-        if cleaned_count > 0:
-            logger.info(f"✅ Cleaned up {cleaned_count} zombie Chrome processes")
-
     def _create_browser_profile(self):
         # Default implementation, can be overridden
         chrome_path = None
@@ -1458,7 +1366,6 @@ class BaseBrowserAgent:
                 '--disable-gpu',  # 禁用 GPU 加速（服务器通常无 GPU）
                 '--headless=new',  # Linux 服务器使用无头模式
                 '--disable-software-rasterizer',  # 禁用软件光栅化器
-                '--remote-debugging-port=9222',  # 使用固定端口，避免随机端口导致连接失败
                 '--remote-debugging-address=0.0.0.0', # 允许远程连接，而不仅仅是 127.0.0.1
                 '--no-zygote',  # 减少进程数
                 '--single-process',  # 单进程模式，虽然不稳定但能解决某些 Docker 环境下的 PID 问题
@@ -1468,10 +1375,11 @@ class BaseBrowserAgent:
             extra_args.extend([
                 '--no-sandbox',  # 兼容性
                 '--disable-gpu',
-                '--remote-debugging-port=9222',
             ])
 
+        # 使用每次启动分配的 CDP 端口，并在执行结束时关闭浏览器。
         return BrowserProfile(
+            keep_alive=False,
             headless=(system == 'Linux'),  # Linux 使用无头模式，其他系统使用显示模式
             disable_security=True,
             executable_path=chrome_path,
@@ -1484,9 +1392,6 @@ class BaseBrowserAgent:
 
     async def run_task(self, task_description: str, planned_tasks=None, callback=None, should_stop=None):
         await self._verify_execution_llm()
-
-        # Cleanup potential zombie processes before starting
-        self._cleanup_zombie_chrome()
 
         try:
             loop = asyncio.get_running_loop()
@@ -1723,10 +1628,10 @@ class BaseBrowserAgent:
 
             if should_stop:
                 do_stop = await should_stop() if asyncio.iscoroutinefunction(should_stop) else should_stop()
-                if do_stop: raise KeyboardInterrupt("User requested stop")
+                if do_stop: return
 
             if _task_was_done:
-                raise KeyboardInterrupt("Done")
+                return
 
             history = getattr(agent_instance, 'history', [])
             if hasattr(history, 'history'): history = history.history
@@ -1899,14 +1804,21 @@ class BaseBrowserAgent:
                         logger.warning(f"⚠️ Error in on_step_end processing: {e}")
                 last_processed_step = len(history)
 
+        async def execution_finished():
+            if _task_was_done:
+                return True
+            if should_stop:
+                return await should_stop() if asyncio.iscoroutinefunction(should_stop) else should_stop()
+            return False
+
         try:
             # Try to pass callback
             import inspect
             sig = inspect.signature(agent.run)
             if 'on_step_end' in sig.parameters:
-                await agent.run(max_steps=100, on_step_end=on_step_end)
+                await run_agent(agent, should_stop=execution_finished, max_steps=100, on_step_end=on_step_end)
             else:
-                await agent.run(max_steps=100)
+                await run_agent(agent, should_stop=execution_finished, max_steps=100)
         except KeyboardInterrupt:
             pass
         except Exception as e:

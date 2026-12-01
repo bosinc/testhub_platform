@@ -1,6 +1,7 @@
 """UI 定时任务共用入口：先保存执行记录，再交给后台线程运行。"""
 import logging
 import threading
+from contextlib import nullcontext
 
 from django.db import close_old_connections, transaction
 from django.db.models import F
@@ -10,7 +11,7 @@ from .models import (
     StorageState, TestCase, TestCaseExecution, TestCaseStep, TestExecution,
     TestSuite, UiScheduledTask,
 )
-from .test_executor import TestExecutor, run_single_case
+from .test_executor import PlaywrightSession, TestExecutor, run_single_case
 
 logger = logging.getLogger(__name__)
 
@@ -169,28 +170,32 @@ def _run_task(task_id, suite_execution_id, case_execution_ids, config):
             )
         else:
             passed = 0
-            for execution_id in case_execution_ids:
-                execution = TestCaseExecution.objects.select_related('test_case__project', 'created_by').get(
-                    pk=execution_id)
-                if not execution.test_case.steps.exists():
-                    # 零步骤会被执行器判为通过：不启动浏览器，直接记为失败，其余用例照常执行。
-                    _fail_unfinished(None, [execution_id], '用例没有定义任何步骤，未执行')
-                    continue
-                execution.status = 'running'
-                execution.started_at = timezone.now()
-                execution.save(update_fields=['status', 'started_at'])
-                try:
-                    run_single_case(
-                        execution.test_case, executed_by=execution.created_by,
-                        execution=execution, **config)
-                    execution.refresh_from_db()
-                    # 保存失败不能只凭返回值计成功，防止记录一直停留在 running。
-                    if execution.status in ('pending', 'running'):
-                        raise RuntimeError('用例执行结果未保存')
-                    passed += execution.status == 'passed'
-                except Exception as exc:
-                    logger.exception('UI 定时用例执行异常 execution_id=%s', execution_id)
-                    _fail_unfinished(None, [execution_id], str(exc))
+            session_context = (PlaywrightSession(config['browser'], config['headless'])
+                               if config['engine'] == 'playwright' else nullcontext(None))
+            # 同一定时任务的顺序用例复用浏览器，Context 和变量仍按用例重建。
+            with session_context as session:
+                for execution_id in case_execution_ids:
+                    execution = TestCaseExecution.objects.select_related('test_case__project', 'created_by').get(
+                        pk=execution_id)
+                    if not execution.test_case.steps.exists():
+                        # 零步骤会被执行器判为通过：不启动浏览器，直接记为失败，其余用例照常执行。
+                        _fail_unfinished(None, [execution_id], '用例没有定义任何步骤，未执行')
+                        continue
+                    execution.status = 'running'
+                    execution.started_at = timezone.now()
+                    execution.save(update_fields=['status', 'started_at'])
+                    try:
+                        run_single_case(
+                            execution.test_case, executed_by=execution.created_by,
+                            execution=execution, playwright_session=session, **config)
+                        execution.refresh_from_db()
+                        # 保存失败不能只凭返回值计成功，防止记录一直停留在 running。
+                        if execution.status in ('pending', 'running'):
+                            raise RuntimeError('用例执行结果未保存')
+                        passed += execution.status == 'passed'
+                    except Exception as exc:
+                        logger.exception('UI 定时用例执行异常 execution_id=%s', execution_id)
+                        _fail_unfinished(None, [execution_id], str(exc))
             failed = len(case_execution_ids) - passed
             result.update(
                 status='success' if not failed else ('partial' if passed else 'failed'),

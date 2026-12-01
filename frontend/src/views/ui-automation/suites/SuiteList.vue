@@ -178,55 +178,90 @@
               <div class="panel-header selected-panel-header">
                 <h4>{{ $t('uiAutomation.suite.selectedCases') }} ({{ selectedTestCases.length }})</h4>
                 <div class="panel-actions">
-                  <el-button text type="danger" :icon="Delete" :disabled="!selectedTestCases.length" @click="clearSelectedTestCases">
+                  <el-button text type="danger" :icon="Delete" :disabled="saving || draggingSelectedCases || !selectedTestCases.length" @click="clearSelectedTestCases">
                     {{ $t('uiAutomation.suite.clearSelected') }}
                   </el-button>
-                  <el-button text type="warning" :icon="Minus" :disabled="!checkedSelectedTestCases.length" @click="removeCheckedTestCases">
+                  <el-button text type="warning" :icon="Minus" :disabled="saving || draggingSelectedCases || !checkedSelectedTestCases.length" @click="removeCheckedTestCases">
                     {{ $t('uiAutomation.suite.removeChecked') }}
                   </el-button>
                 </div>
               </div>
-              <div class="panel-content">
-                <el-table
-                  ref="selectedTableRef"
-                  v-loading="suiteCasesLoading"
-                  :data="selectedTestCases"
-                  row-key="id"
-                  height="100%"
-                  size="small"
-                  @selection-change="checkedSelectedTestCases = $event"
-                  @row-click="handleSelectedTestCaseRowClick"
-                >
-                  <el-table-column type="selection" width="30" />
-                  <el-table-column prop="name" :label="$t('uiAutomation.suite.caseName')" min-width="150" show-overflow-tooltip />
-                  <el-table-column prop="priority" :label="$t('uiAutomation.suite.priority')" width="80">
-                    <template #default="{ row }">
-                      <el-tag size="small" :type="getPriorityTag(row.priority)">
-                        {{ getPriorityText(row.priority) }}
-                      </el-tag>
-                    </template>
-                  </el-table-column>
-                  <el-table-column :label="$t('uiAutomation.common.operation')" width="80">
-                    <template #default="{ row, $index }">
-                      <div class="selected-case-actions">
-                        <el-button
-                          text
-                          @click.stop="moveUp($index)"
-                          :disabled="$index === 0"
-                        >
-                          <el-icon><Top /></el-icon>
-                        </el-button>
-                        <el-button
-                          text
-                          @click.stop="moveDown($index)"
-                          :disabled="$index === selectedTestCases.length - 1"
-                        >
-                          <el-icon><Bottom /></el-icon>
-                        </el-button>
-                      </div>
-                    </template>
-                  </el-table-column>
-                </el-table>
+              <div class="panel-content selected-cases-content" v-loading="suiteCasesLoading">
+                <el-scrollbar height="100%">
+                  <!-- tbody 交给 draggable 管理，Vue 数组顺序就是套件保存与执行顺序。 -->
+                  <table class="selected-cases-table" :aria-label="$t('uiAutomation.suite.selectedCases')">
+                    <colgroup>
+                      <col style="width: 30px" />
+                      <col />
+                      <col style="width: 48px" />
+                      <col style="width: 28px" />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th>
+                          <el-checkbox
+                            size="small"
+                            :model-value="allSelectedCasesChecked"
+                            :indeterminate="someSelectedCasesChecked"
+                            :disabled="saving || !selectedTestCases.length"
+                            :aria-label="$t('uiAutomation.suite.selectAllCases')"
+                            @change="toggleAllSelectedCases"
+                          />
+                        </th>
+                        <th>{{ $t('uiAutomation.suite.caseName') }}</th>
+                        <th class="selected-case-priority">{{ $t('uiAutomation.suite.priority') }}</th>
+                        <th class="selected-case-drag-cell" :aria-label="$t('uiAutomation.suite.dragToSort')" />
+                      </tr>
+                    </thead>
+                    <draggable
+                      v-model="selectedTestCases"
+                      tag="tbody"
+                      item-key="id"
+                      handle=".selected-case-drag-handle"
+                      :animation="160"
+                      :disabled="saving || suiteCasesLoading || testCasesLoading"
+                      ghost-class="selected-case-drag-ghost"
+                      :scroll-sensitivity="55"
+                      :scroll-speed="12"
+                      @start="draggingSelectedCases = true"
+                      @end="draggingSelectedCases = false"
+                    >
+                      <template #item="{ element: row }">
+                        <tr :data-case-id="row.id" @click="toggleSelectedCaseCheck(row)">
+                          <td @click.stop>
+                            <el-checkbox
+                              size="small"
+                              :model-value="checkedSelectedCaseIds.has(row.id)"
+                              :disabled="saving"
+                              :aria-label="row.name"
+                              @change="toggleSelectedCaseCheck(row)"
+                            />
+                          </td>
+                          <td>
+                            <el-tooltip :content="row.name" placement="top" :show-after="300" :disabled="draggingSelectedCases">
+                              <span class="selected-case-name">{{ row.name }}</span>
+                            </el-tooltip>
+                          </td>
+                          <td class="selected-case-priority">
+                            <el-tag size="small" :type="getPriorityTag(row.priority)">{{ getPriorityText(row.priority) }}</el-tag>
+                          </td>
+                          <!-- 拖拽手柄置于末列，与名称和优先级信息分开。 -->
+                          <td class="selected-case-drag-cell">
+                            <button
+                              type="button"
+                              class="selected-case-drag-handle"
+                              :disabled="saving || suiteCasesLoading || testCasesLoading"
+                              :title="$t('uiAutomation.suite.dragToSort')"
+                              :aria-label="$t('uiAutomation.suite.dragToSort')"
+                              @click.stop
+                            ><el-icon><Rank /></el-icon></button>
+                          </td>
+                        </tr>
+                      </template>
+                    </draggable>
+                  </table>
+                  <el-empty v-if="!selectedTestCases.length" :description="$t('uiAutomation.common.noData')" :image-size="60" />
+                </el-scrollbar>
               </div>
             </div>
           </div>
@@ -235,7 +270,7 @@
       <template #footer>
         <span class="dialog-footer">
           <el-button @click="cancelCreate">{{ $t('uiAutomation.common.cancel') }}</el-button>
-          <el-button type="primary" @click="handleCreate" :disabled="testCasesLoading || suiteCasesLoading" :loading="saving">{{ $t('uiAutomation.common.confirm') }}</el-button>
+          <el-button type="primary" @click="handleCreate" :disabled="testCasesLoading || suiteCasesLoading || draggingSelectedCases" :loading="saving">{{ $t('uiAutomation.common.confirm') }}</el-button>
         </span>
       </template>
     </el-dialog>
@@ -295,9 +330,10 @@
 <script setup>
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import draggable from 'vuedraggable'
 import {
   Plus, Search, Edit, Delete, VideoPlay, Folder, Document,
-  Top, Bottom, Minus
+  Rank, Minus
 } from '@element-plus/icons-vue'
 import {
   getUiProjects,
@@ -374,8 +410,14 @@ let suiteEditorRequestId = 0
 const selectedTestCases = ref([])
 const testCaseSearchText = ref('')
 const testCaseTreeRef = ref(null)
-const selectedTableRef = ref(null)
 const checkedSelectedTestCases = ref([])
+const draggingSelectedCases = ref(false)
+// 用业务 ID 维护勾选状态，拖动换位不会改变所选行。
+const checkedSelectedCaseIds = computed(() => new Set(checkedSelectedTestCases.value.map(row => row.id)))
+const allSelectedCasesChecked = computed(() => selectedTestCases.value.length > 0 &&
+  selectedTestCases.value.every(row => checkedSelectedCaseIds.value.has(row.id)))
+const someSelectedCasesChecked = computed(() => !allSelectedCasesChecked.value &&
+  selectedTestCases.value.some(row => checkedSelectedCaseIds.value.has(row.id)))
 
 // 运行配置
 const runConfig = reactive({
@@ -485,6 +527,7 @@ const handleCurrentChange = async () => {
 
 // 新增套件
 const handleCreate = async () => {
+  if (saving.value || draggingSelectedCases.value) return
   if (!createForm.name) {
     ElMessage.warning(t('uiAutomation.suite.messages.inputName'))
     return
@@ -495,6 +538,8 @@ const handleCreate = async () => {
     return
   }
 
+  // 固定本次提交的顺序，保存过程中的异步请求不能读到另一份正在变化的列表。
+  const selectedCaseIds = selectedTestCases.value.map(testCase => testCase.id)
   saving.value = true
   try {
     const suiteData = {
@@ -524,9 +569,9 @@ const handleCreate = async () => {
     }
 
     // 添加新的关联
-    for (let i = 0; i < selectedTestCases.value.length; i++) {
+    for (let i = 0; i < selectedCaseIds.length; i++) {
       await addTestCaseToTestSuite(suiteId, {
-        test_case_id: selectedTestCases.value[i].id,
+        test_case_id: selectedCaseIds[i],
         order: i
       })
     }
@@ -704,6 +749,7 @@ const pollSuiteStatus = (suiteId) => {
 
 // 树形勾选直接更新已选用例，同时保留原有执行顺序。
 const syncSelectedTestCases = () => {
+  if (saving.value || draggingSelectedCases.value) return
   const checkedCases = (testCaseTreeRef.value?.getCheckedNodes(true, false) || [])
     .filter(node => node.type === 'testCase')
   const checkedIds = new Set(checkedCases.map(testCase => String(testCase.id)))
@@ -717,10 +763,10 @@ const syncSelectedTestCases = () => {
     }
   })
   selectedTestCases.value = updatedCases
+  checkedSelectedTestCases.value = checkedSelectedTestCases.value.filter(row => checkedIds.has(String(row.id)))
 }
 
 const clearSelectedChecks = () => {
-  selectedTableRef.value?.clearSelection()
   checkedSelectedTestCases.value = []
 }
 
@@ -737,30 +783,22 @@ const removeCheckedTestCases = () => {
   testCaseTreeRef.value?.setCheckedKeys(selectedTestCases.value.map(testCase => `case:${testCase.id}`))
 }
 
-const handleSelectedTestCaseRowClick = (row, column) => {
-  if (column.type === 'selection') return
-  selectedTableRef.value?.toggleRowSelection(row)
+const toggleSelectedCaseCheck = row => {
+  if (saving.value || draggingSelectedCases.value) return
+  checkedSelectedTestCases.value = checkedSelectedCaseIds.value.has(row.id)
+    ? checkedSelectedTestCases.value.filter(item => item.id !== row.id)
+    : [...checkedSelectedTestCases.value, row]
 }
 
-const moveUp = (index) => {
-  if (index > 0) {
-    const temp = selectedTestCases.value[index]
-    selectedTestCases.value[index] = selectedTestCases.value[index - 1]
-    selectedTestCases.value[index - 1] = temp
-  }
-}
-
-const moveDown = (index) => {
-  if (index < selectedTestCases.value.length - 1) {
-    const temp = selectedTestCases.value[index]
-    selectedTestCases.value[index] = selectedTestCases.value[index + 1]
-    selectedTestCases.value[index + 1] = temp
-  }
+const toggleAllSelectedCases = checked => {
+  if (saving.value || draggingSelectedCases.value) return
+  checkedSelectedTestCases.value = checked ? [...selectedTestCases.value] : []
 }
 
 // 重置表单
 const resetForm = () => {
   suiteEditorRequestId += 1
+  draggingSelectedCases.value = false
   suiteCasesLoading.value = false
   clearSelectedChecks()
   createForm.name = ''
@@ -1040,6 +1078,12 @@ const handleNewSuite = async () => {
   height: 100%;
 }
 
+.selected-cases-content :deep(.el-scrollbar__view) {
+  // 自定义滚动条覆盖在内容上方，预留内侧空隙以避开末列拖拽手柄。
+  box-sizing: border-box;
+  padding-right: 14px;
+}
+
 .selector-panel :deep(.el-table th.el-table__cell) {
   padding: 6px 0;
 }
@@ -1064,18 +1108,84 @@ const handleNewSuite = async () => {
   flex: 0 0 auto;
 }
 
-.selected-case-actions {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 4px;
+.selected-cases-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  // 避免继承表单的 32px 行高，复选框与手柄不会额外撑高列表。
+  line-height: 23px;
+  color: var(--el-text-color-regular);
 
-  .el-button {
-    flex: 0 0 28px;
-    width: 28px;
-    margin: 0;
-    padding: 0;
+  th, td {
+    padding: 4px 5px;
+    border-bottom: 1px solid var(--el-border-color-lighter);
+    text-align: left;
+    vertical-align: middle;
   }
+
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    color: var(--el-text-color-secondary);
+    background: var(--el-bg-color);
+  }
+
+  tbody tr {
+    height: 40px;
+    cursor: pointer;
+  }
+
+  tbody tr:hover {
+    background: var(--el-fill-color-light);
+  }
+
+  .selected-case-priority,
+  .selected-case-drag-cell {
+    padding-right: 4px;
+    padding-left: 4px;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  :deep(.el-checkbox) {
+    height: 24px;
+    vertical-align: middle;
+  }
+}
+
+.selected-case-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selected-case-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+  line-height: 1;
+  vertical-align: middle;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: grab;
+  touch-action: none;
+
+  &:active { cursor: grabbing; }
+  &:disabled { cursor: not-allowed; opacity: 0.4; }
+}
+
+.selected-case-drag-ghost {
+  background: var(--el-color-primary-light-9);
+  opacity: 0.5;
 }
 
 :deep(.el-table__row) {
