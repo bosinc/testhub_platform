@@ -109,15 +109,33 @@
         <el-card shadow="never" class="detail-card">
           <template #header>
             <div class="card-header">
-              <span class="card-title">{{ $t('uiAutomation.report.executionResultDetail') }}</span>
-              <span class="card-subtitle">
-                {{ $t('uiAutomation.report.totalCases') }}: {{ caseList.length }}
-              </span>
+              <div class="result-card-heading">
+                <span class="card-title">{{ $t('uiAutomation.report.executionResultDetail') }}</span>
+                <div class="result-filters" role="group" :aria-label="$t('uiAutomation.report.executionResultDetail')">
+                  <button
+                    v-for="filter in resultFilters"
+                    :key="filter.key"
+                    type="button"
+                    class="result-filter"
+                    :class="{ active: caseResultFilter === filter.key }"
+                    :aria-pressed="caseResultFilter === filter.key"
+                    @click="caseResultFilter = filter.key"
+                  >
+                    {{ filter.label }} ({{ filter.count }})
+                  </button>
+                </div>
+              </div>
             </div>
           </template>
-          <el-table :data="caseList" row-key="id" border empty-text="-">
+          <el-table :data="filteredCaseList" row-key="id" border :empty-text="$t('uiAutomation.common.noData')">
             <el-table-column type="index" :label="$t('uiAutomation.report.sequence')" width="60" />
-            <el-table-column prop="test_case_name" :label="$t('uiAutomation.report.testCase')" min-width="220" show-overflow-tooltip />
+            <el-table-column :label="$t('uiAutomation.report.testCase')" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">
+                <el-link type="primary" :disabled="!row.test_case" @click="viewTestCase(row)">
+                  {{ row.test_case_name }}
+                </el-link>
+              </template>
+            </el-table-column>
             <el-table-column :label="$t('uiAutomation.report.executionStatus')" width="110" align="center">
               <template #default="{ row }">
                 <el-tag :type="caseStatusTypes[row.status] || 'info'">{{ $t(`uiAutomation.status.${row.status}`) }}</el-tag>
@@ -280,6 +298,7 @@ const router = useRouter()
 const reportId = computed(() => route.params.id)
 const report = ref(null)
 const loading = ref(false)
+const caseResultFilter = ref('all')
 
 // 用例详情对话框
 const showCaseDetailDialog = ref(false)
@@ -300,6 +319,18 @@ const openScreenshotPreview = (screenshot) => {
 }
 
 const caseList = computed(() => report.value?.case_results || [])
+
+// 失败包含执行错误；筛选数量取完整结果列表，避免随当前筛选变化。
+const isCaseFailed = (item) => item.status === 'failed' || item.status === 'error'
+const resultFilters = computed(() => [
+  { key: 'all', label: t('uiAutomation.common.all'), count: caseList.value.length },
+  { key: 'passed', label: t('uiAutomation.status.passed'), count: caseList.value.filter(item => item.status === 'passed').length },
+  { key: 'failed', label: t('uiAutomation.status.failed'), count: caseList.value.filter(isCaseFailed).length }
+])
+const filteredCaseList = computed(() => {
+  if (caseResultFilter.value === 'all') return caseList.value
+  return caseList.value.filter(item => caseResultFilter.value === 'passed' ? item.status === 'passed' : isCaseFailed(item))
+})
 
 // 统计沿用报告自身的字段：总用例数 / 通过数 / 失败数 / 跳过数 / 通过率
 const stats = computed(() => {
@@ -337,6 +368,7 @@ const loadReport = async () => {
   if (!id) return
   const requestId = ++detailRequestId
   loading.value = true
+  caseResultFilter.value = 'all'
   try {
     const response = await getTestExecutionDetail(id)
     if (requestId !== detailRequestId) return
@@ -367,6 +399,12 @@ const parseCaseSteps = (logs) => {
   } catch {
     return []
   }
+}
+
+// 点击用例标题跳转到 UI 自动化用例页面，由目标页按 test_case_id 定位并选中该用例。
+const viewTestCase = (caseData) => {
+  if (!caseData.test_case) return
+  router.push({ name: 'UiTestCases', query: { test_case_id: caseData.test_case } })
 }
 
 // 按逐用例执行记录 ID 请求详情，关闭弹窗或切换报表后忽略旧响应。
@@ -490,9 +528,50 @@ watch(reportId, () => {
   font-weight: 600;
 }
 
-.card-subtitle {
-  color: #909399;
+.result-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+}
+
+.result-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+// 筛选按钮与接口测试报告保持一致。
+.result-filter {
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #606266;
+  cursor: pointer;
   font-size: 13px;
+  white-space: nowrap;
+
+  &:hover {
+    color: var(--el-color-primary);
+  }
+
+  &.active {
+    background: #f5f7fa;
+    color: #303133;
+    box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+  }
+}
+
+@media screen and (max-width: 720px) {
+  .result-card-heading {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .result-filter {
+    padding: 6px 9px;
+  }
 }
 
 // 测试统计指标条：与执行详情页（ExecutionDetailView）同一套视觉

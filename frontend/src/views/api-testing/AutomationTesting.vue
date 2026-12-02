@@ -42,7 +42,6 @@
             <el-input
               v-model="scenarioKeyword"
               :placeholder="$t('apiTesting.automation.searchScenario')"
-              size="small"
               clearable
               style="flex: 1; min-width: 0;"
             >

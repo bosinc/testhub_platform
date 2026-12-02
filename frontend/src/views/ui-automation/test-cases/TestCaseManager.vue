@@ -600,6 +600,7 @@
       :test-cases="linkedTestCases"
       @link="openFunctionalCaseSelector"
       @unlink="unlinkActiveFunctionalCase"
+      @saved="onLinkedTestCaseEdited"
     />
 
     <DataFactorySelector
@@ -695,6 +696,14 @@ const linkedTestCases = computed(() => selectedTestCase.value?.linked_test_cases
 const openLinkedTestCases = () => {
   if (!linkedTestCases.value.length) return
   showLinkedTestCases.value = true
+}
+
+// 仅合并功能用例详情，保留关联 ID 和当前 UI 用例尚未保存的编辑内容。
+const onLinkedTestCaseEdited = detail => {
+  if (!detail?.id || !selectedTestCase.value) return
+  selectedTestCase.value.linked_test_cases = linkedTestCases.value.map(testCase =>
+    String(testCase.id) === String(detail.id) ? { ...testCase, ...detail } : testCase
+  )
 }
 
 const unlinkActiveFunctionalCase = async testCase => {
@@ -822,6 +831,21 @@ const testCaseTree = computed(() => filterTestCaseTree(
   } : null
 ))
 
+// 搜索/筛选命中深层用例时自动展开其所在目录，确保结果可见；清空条件后保留用户原有展开状态。
+watch(testCaseTree, tree => {
+  if (!hasCaseTreeFilters.value) return
+  const folderKeys = []
+  const collect = nodes => nodes.forEach(node => {
+    if (node.type !== 'folder') return
+    folderKeys.push(node.key)
+    collect(node.children || [])
+  })
+  collect(tree)
+  if (folderKeys.length) {
+    expandedFolderKeys.value = new Set([...expandedFolderKeys.value, ...folderKeys])
+  }
+})
+
 const persistCaseTreeMove = async (source, target, position) => {
   const project = projectId.value
   const generation = treeProjectGeneration
@@ -869,6 +893,25 @@ const revealFolderParent = folder => {
   const parentKey = `folder:${folder.parent}`
   if (!testCaseFolders.value.some(item => `folder:${item.id}` === parentKey)) return
   expandedFolderKeys.value = new Set([...expandedFolderKeys.value, parentKey])
+}
+
+// 路由定位时展开用例所属目录及所有祖先目录，确保嵌套目录中的用例在树中可见。
+const revealTestCaseFolders = testCase => {
+  if (!testCase?.folder) return
+  const foldersById = new Map(testCaseFolders.value.map(folder => [String(folder.id), folder]))
+  const keysToExpand = []
+  const visited = new Set()
+  let folderId = testCase.folder
+  while (folderId != null && !visited.has(String(folderId))) {
+    const folder = foldersById.get(String(folderId))
+    if (!folder) break
+    visited.add(String(folderId))
+    keysToExpand.push(`folder:${folder.id}`)
+    folderId = folder.parent
+  }
+  if (keysToExpand.length) {
+    expandedFolderKeys.value = new Set([...expandedFolderKeys.value, ...keysToExpand])
+  }
 }
 
 const allFoldersExpanded = computed(() => (
@@ -2021,7 +2064,9 @@ onMounted(async () => {
       projectId.value = accessibleProject.id
       await onProjectChange()
       const listedCase = testCases.value.find(testCase => String(testCase.id) === String(linkedCaseId))
-      await selectTestCase(listedCase || linkedCase)
+      const targetCase = listedCase || linkedCase
+      revealTestCaseFolders(targetCase)
+      await selectTestCase(targetCase)
       return
     } catch (error) {
       testCaseTreeLoading.value = false

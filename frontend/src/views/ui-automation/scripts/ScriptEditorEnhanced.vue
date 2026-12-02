@@ -713,7 +713,7 @@ onBeforeUnmount(() => {
 }
 
 .panel-header {
-  padding: 15px;
+  padding: 10px;
   border-bottom: 1px solid #e6e6e6;
   display: flex;
   align-items: center;
@@ -728,10 +728,8 @@ onBeforeUnmount(() => {
 }
 
 .panel-header .element-search-input {
-  flex: 0 1 auto;
-  width: 150px;
+  flex: 1 1 0;
   min-width: 0;
-  max-width: 160px;
 }
 
 .center-panel {

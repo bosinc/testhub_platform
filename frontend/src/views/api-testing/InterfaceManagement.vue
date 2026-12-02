@@ -18,7 +18,6 @@
             <el-input
               v-model="searchKeyword"
               :placeholder="$t('apiTesting.interface.searchInterface')"
-              size="small"
               clearable
               style="flex: 1; min-width: 0;"
             >

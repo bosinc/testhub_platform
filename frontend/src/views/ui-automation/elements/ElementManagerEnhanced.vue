@@ -15,6 +15,16 @@
             />
           </el-select>
           <div class="header-actions">
+            <el-input
+              class="element-search"
+              v-model="searchKeyword"
+              :placeholder="$t('uiAutomation.element.treeSearchPlaceholder')"
+              clearable
+            >
+              <template #prefix>
+                <el-icon><Search /></el-icon>
+              </template>
+            </el-input>
             <el-button type="primary" size="small" @click="showCreatePageDialog = true" :title="$t('uiAutomation.element.createPage')">
               <el-icon><Folder /></el-icon>
             </el-button>
@@ -28,11 +38,12 @@
           <el-tree
             ref="treeRef"
             :key="treeKey"
-            :data="treeData"
+            :data="visibleTreeData"
             :props="treeProps"
             node-key="key"
             :expand-on-click-node="false"
             :default-expanded-keys="expandedKeys"
+            :empty-text="hasElementSearch ? $t('uiAutomation.element.treeNoResults') : $t('uiAutomation.common.noData')"
             draggable
             :allow-drag="allowTreeDrag"
             :allow-drop="allowTreeDrop"
@@ -300,7 +311,7 @@ import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
 import { useI18n } from 'vue-i18n'
-import { getElementLibraryNodes } from '@/utils/ui-automation'
+import { filterElementTree, getElementLibraryNodes } from '@/utils/ui-automation'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Plus, FolderAdd, Document, Search, Edit, Delete,
@@ -334,6 +345,7 @@ useRememberedProject(selectedProject, projects)
 const pages = ref([])
 const locatorStrategies = ref([])
 const treeData = ref([])
+const searchKeyword = ref('')
 const treeLoading = ref(true)
 let elementTreeRequestId = 0
 const selectedElement = ref(null)
@@ -377,6 +389,24 @@ const treeProps = {
   children: 'children',
   label: 'name'
 }
+
+// 搜索只过滤展示树，原始树仍用于拖拽排序、复制及详情编辑。
+const hasElementSearch = computed(() => Boolean(searchKeyword.value.trim()))
+const visibleTreeData = computed(() => filterElementTree(treeData.value, searchKeyword.value))
+
+// 搜索命中深层元素时展开其所在页面/分组，保证结果可见。
+watch(visibleTreeData, async (tree) => {
+  if (!hasElementSearch.value) return
+  const pageKeys = []
+  const collect = nodes => nodes.forEach(node => {
+    if (node.type !== 'page') return
+    pageKeys.push(node.key)
+    collect(node.children || [])
+  })
+  collect(tree)
+  await nextTick()
+  pageKeys.forEach(key => treeRef.value?.getNode(key)?.expand())
+})
 
 // 表单验证规则
 const pageRules = computed(() => ({
@@ -624,6 +654,7 @@ const loadElementTree = async () => {
 const onProjectChange = async () => {
   selectedElement.value = null
   suggestions.value = []
+  searchKeyword.value = ''
 
   console.log('=== 项目切换调试 ===')
   console.log('当前项目ID:', selectedProject.value)
@@ -769,7 +800,8 @@ const validateLocatorOptions = () => {
   }
 }
 
-const allowTreeDrag = (node) => node.data?.type === 'element'
+// 搜索结果中的节点是展示副本，不能在搜索状态下拖拽排序。
+const allowTreeDrag = (node) => !hasElementSearch.value && node.data?.type === 'element'
 
 const allowTreeDrop = (draggingNode, dropNode, dropType) => {
   if (dropNode.data?.type === 'page') return dropType === 'inner'
@@ -1386,26 +1418,40 @@ const updatePage = async () => {
   padding: 10px;
   border-bottom: 1px solid #e4e7ed;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 10px;
   flex-wrap: nowrap;
 }
 
-/* 侧栏宽度变化时，项目选择框收缩，操作按钮保持在同一行。 */
+/* 与接口管理页面保持一致：项目选择和搜索/操作分两行，侧栏变窄时搜索框自动收缩。 */
 .sidebar-header > .el-select {
+  width: 100%;
   flex: 1 1 auto;
   min-width: 0;
 }
 
 .page-container .header-actions {
-  flex: 0 0 auto;
-  gap: 0;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
   margin-left: 0;
   white-space: nowrap;
+
+  :deep(.el-button) {
+    flex: 0 0 auto;
+  }
 
   :deep(.el-button + .el-button) {
     margin-left: 0;
   }
+}
+
+.element-search {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .page-tree {

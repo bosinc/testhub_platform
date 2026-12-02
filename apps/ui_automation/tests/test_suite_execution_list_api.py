@@ -183,8 +183,9 @@ class SuiteExecutionListApiTests(TestCase):
         self.assertEqual(response.data['error_message'], self.execution.error_message)
         self.assertEqual(len(response.data['case_results']), 1)
         row = response.data['case_results'][0]
-        self.assertEqual(set(row), {'id', 'test_case_name', 'status', 'started_at', 'step_count'})
+        self.assertEqual(set(row), {'id', 'test_case', 'test_case_name', 'status', 'started_at', 'step_count'})
         self.assertEqual(row['id'], child.pk)
+        self.assertEqual(row['test_case'], child.test_case_id)
         self.assertEqual(row['test_case_name'], child.test_case.name)
         self.assertEqual(row['status'], 'failed')
         self.assertIsNotNone(row['started_at'])

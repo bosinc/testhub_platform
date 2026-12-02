@@ -102,6 +102,21 @@ export const getElementLibraryNodes = (tree, type) => {
   return nodes
 }
 
+/** 按元素 ID（精确）或名称（模糊）过滤，保留所属页面/分组层级；不修改原树。 */
+export function filterElementTree(tree, keyword) {
+  const query = keyword.trim().toLocaleLowerCase()
+  if (!query) return tree
+  return tree.flatMap(node => {
+    if (node.type === 'page') {
+      const children = filterElementTree(node.children || [], query)
+      // 隐藏没有命中元素的页面/分组，避免搜索后仍显示整棵树。
+      return children.length ? [{ ...node, children }] : []
+    }
+    const matchesKeyword = String(node.id) === query || (node.name || '').toLocaleLowerCase().includes(query)
+    return matchesKeyword ? [node] : []
+  })
+}
+
 // 先补齐步骤已关联的元素选项，再更新步骤的 ID，避免列表分页遗漏导致选择器匹配失败。
 export const mergeStepElementOptions = (elements, steps) => {
   const byId = new Map(elements.map(element => [String(element.id), element]))
@@ -146,7 +161,7 @@ export function getTestCaseTreeNodes(tree, type) {
   return nodes
 }
 
-/** 只按用例名称过滤，保留目录层级和空目录，不修改原树或已加载的编辑详情。 */
+/** 按用例 ID（精确）或名称（模糊）过滤，保留目录层级；不修改原树或已加载的编辑详情。 */
 export function filterTestCaseTree(tree, keyword, predicate = null) {
   const query = keyword.trim().toLocaleLowerCase()
   if (!query && !predicate) return tree
@@ -156,7 +171,8 @@ export function filterTestCaseTree(tree, keyword, predicate = null) {
       // 有筛选条件时隐藏没有命中用例的目录，避免目录仍全部显示造成筛选未生效的错觉。
       return children.length ? [{ ...node, children }] : []
     }
-    const matchesKeyword = node.name.toLocaleLowerCase().includes(query)
+    // ID 精确匹配（纯数字不受大小写影响），名称沿用模糊匹配。
+    const matchesKeyword = String(node.id) === query || node.name.toLocaleLowerCase().includes(query)
     return matchesKeyword && (!predicate || predicate(node)) ? [node] : []
   })
 }

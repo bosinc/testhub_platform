@@ -568,7 +568,8 @@ class TestExecutionReportCaseSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TestCaseExecution
-        fields = ('id', 'test_case_name', 'status', 'started_at', 'step_count')
+        # 返回用例 ID，供报告页标题跳转到对应 UI 自动化用例。
+        fields = ('id', 'test_case', 'test_case_name', 'status', 'started_at', 'step_count')
 
 
 class TestExecutionReportSerializer(serializers.ModelSerializer):
