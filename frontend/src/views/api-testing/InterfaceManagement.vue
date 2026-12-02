@@ -139,6 +139,7 @@
             v-model="requestDraft"
             :environment="currentEnvironment"
             :response="response"
+            result-placement="right"
             :extraction-results="response?.extraction_results || []"
             :busy="sending || saving"
             :ws-status="websocketConnectionStatus"
@@ -1770,7 +1771,10 @@ const useLocalVariableCategories = () => {
 
 <style scoped>
 .interface-management {
-  height: 100vh;
+  /* 与自动化测试页面保持一致：占满 el-main 内容区而不是 100vh，
+     否则叠加顶部导航与 el-main 内边距后整页会出现滚动条。 */
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: #f5f7fa;
@@ -1780,15 +1784,17 @@ const useLocalVariableCategories = () => {
 .interface-layout {
   display: flex;
   flex: 1;
+  min-height: 0;
   overflow: hidden;
 }
 
 /* 左侧边栏 */
 .sidebar {
   width: 100%;
+  height: 100%;
   border-right: 1px solid #e4e7ed;
   background: #ffffff;
-  overflow: visible;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   box-shadow: 2px 0 6px rgba(0, 0, 0, 0.05);
@@ -1948,6 +1954,7 @@ const useLocalVariableCategories = () => {
 
 .collection-tree {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 10px;
   min-width: 0;
@@ -2088,14 +2095,14 @@ const useLocalVariableCategories = () => {
   background-color: #e67e22;
 }
 
-/* 搜索结果 */
-/* 右侧主内容 */
+/* 右侧主内容：与自动化测试页面一致，外层不滚动，滚动交给内部详情区 */
 .main-content {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: auto;
+  overflow: hidden;
   background: #ffffff;
 }
 
@@ -2109,11 +2116,18 @@ const useLocalVariableCategories = () => {
 
 .request-detail {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 0;
+  overflow: hidden;
   /* 与左侧栏保持同样的内边距，环境选择器在顶部区域内垂直居中 */
   padding: 10px;
+}
+
+/* 页面外层不滚动：环境与接口名固定，请求/响应内容在面板内部滚动。 */
+.request-detail :deep(.request-response-panel) {
+  overflow-y: auto;
 }
 
 .environment-row {

@@ -119,7 +119,22 @@
                   v-else-if="scenarioDetails[scenario.id]?.data"
                   :execution="toPanelExecution(scenario, scenarioDetails[scenario.id].data)"
                   :steps="scenarioDetails[scenario.id].data.steps || []"
-                />
+                  :show-execution-error="false"
+                >
+                  <!-- 场景定位入口紧跟统计文字，间距沿用统计条的 gap。 -->
+                  <template #header-actions>
+                    <el-button
+                      link
+                      type="primary"
+                      class="scenario-link"
+                      :disabled="!scenario.scenario_case_id"
+                      :aria-label="$t('apiTesting.report.viewScenarioCase')"
+                      @click="viewScenarioCase(scenario)"
+                    >
+                      {{ $t('apiTesting.report.viewScenarioCase') }}
+                    </el-button>
+                  </template>
+                </StepResultPanel>
               </template>
             </el-collapse-item>
           </el-collapse>
@@ -234,6 +249,14 @@ watch(expandedScenarioIds, (ids) => {
 
 const goBack = () => router.push('/api-testing/reports')
 
+const viewScenarioCase = (scenario) => {
+  if (!scenario.scenario_case_id) return
+  router.push({
+    name: 'ApiAutomation',
+    query: { scenario_case_id: scenario.scenario_case_id }
+  })
+}
+
 const getStatusType = (status) => ({
   PENDING: 'info', RUNNING: 'warning', COMPLETED: 'success', FAILED: 'danger', CANCELLED: 'info'
 }[status] || 'info')
@@ -317,6 +340,7 @@ onBeforeUnmount(() => { reportRequestId++ })
 .result-card :deep(.el-card__body) { padding: 0 20px 20px; }
 .result-card :deep(.el-collapse-item__header) { height: 54px; }
 .scenario-title { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding-right: 12px; }
+.scenario-link { flex: none; padding: 3px; font-size: 13px; }
 .status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
 .status-dot.is-passed { background: var(--el-color-success); }
 .status-dot.is-failed { background: var(--el-color-danger); }

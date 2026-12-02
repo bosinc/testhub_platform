@@ -1,67 +1,83 @@
 <template>
-  <div v-if="response" class="response-section" :class="{ 'is-fill-height': fillHeight }">
-    <div class="response-meta">
-      <el-tag size="small" :type="httpStatusType">{{ statusCode ?? $t('apiTesting.history.noResponse') }}</el-tag>
-      <span v-if="responseTime != null" :title="$t('apiTesting.history.responseTime')">{{ Number(responseTime).toFixed(1) }} ms</span>
+  <div
+    v-if="response"
+    class="response-section"
+    :class="{ 'is-fill-height': fillHeight, 'is-result-right': resultPlacement === 'right' }"
+  >
+    <ResponseResultSummary
+      v-if="assertionResults.length || responseDiagnostics"
+      class="response-result-summary"
+      :assertions="assertionResults"
+      :diagnostics="responseDiagnostics"
+    />
+    <div class="response-main">
+      <div class="response-meta">
+        <el-tag size="small" :type="httpStatusType">{{ statusCode ?? $t('apiTesting.history.noResponse') }}</el-tag>
+        <span v-if="responseTime != null" :title="$t('apiTesting.history.responseTime')">{{ Number(responseTime).toFixed(1) }} ms</span>
+      </div>
+      <el-tabs v-model="resultActiveTab" class="result-tabs">
+        <el-tab-pane :label="$t('apiTesting.interface.response')" name="response">
+          <el-tabs v-model="responseActiveTab" class="nested-tabs">
+            <el-tab-pane label="Body" name="body">
+              <div class="response-body">
+                <div class="response-actions"><el-button-group>
+                  <el-button @click="formatResponse">{{ $t('apiTesting.interface.format') }}</el-button>
+                  <el-button @click="copyResponse">{{ $t('apiTesting.interface.copy') }}</el-button>
+                  <el-button @click="showJsonPathExtractor = !showJsonPathExtractor">{{ $t('apiTesting.interface.jsonPathExtract') }}</el-button>
+                </el-button-group></div>
+                <div v-if="showJsonPathExtractor" class="jsonpath-extractor">
+                  <el-input v-model="jsonPathExpression" :placeholder="$t('apiTesting.interface.jsonPathExample')" @input="evaluateJsonPath"><template #append><el-button @click="copyJsonPathResult">{{ $t('apiTesting.interface.copyResult') }}</el-button></template></el-input>
+                  <div v-if="jsonPathResult !== null" class="jsonpath-result"><strong>{{ $t('apiTesting.interface.extractResult') }}</strong><pre>{{ jsonPathResult }}</pre></div>
+                </div>
+                <div ref="responseEditorHost" class="response-content"></div>
+              </div>
+            </el-tab-pane>
+            <el-tab-pane label="Headers" name="headers">
+              <template #label><CountedTabLabel label="Headers" :count="responseHeaders.length" /></template>
+              <div class="response-headers"><div v-for="(header, index) in responseHeaders" :key="index" class="header-row"><strong>{{ header.key }}:</strong> {{ header.value }}</div></div>
+            </el-tab-pane>
+            <el-tab-pane v-if="response.extraction_results?.length" :label="$t('apiTesting.interface.extractionResults')" name="extractors">
+              <template #label><CountedTabLabel :label="$t('apiTesting.interface.extractionResults')" :count="response.extraction_results.length" /></template>
+              <div v-for="(result, index) in response.extraction_results" :key="index" class="header-row">{{ result.name }} <el-tag :type="result.success ? 'success' : 'danger'">{{ result.success ? formatValue(result.value) : result.error }}</el-tag></div>
+            </el-tab-pane>
+            <el-tab-pane :label="$t('apiTesting.script.stages.post_request')" name="post_request" class="script-result-pane">
+              <template #label><CountedTabLabel :label="$t('apiTesting.script.stages.post_request')" :count="scriptResultCounts.post_request" /></template>
+              <ScriptExecutionDetails :details="executionDetails" stage="post_request" />
+            </el-tab-pane>
+          </el-tabs>
+        </el-tab-pane>
+        <el-tab-pane :label="$t('apiTesting.interface.requestInfo')" name="request">
+          <div class="header-row request-line">
+            <span class="method-tag" :class="(response.request_data?.method || 'GET').toLowerCase()">
+              {{ response.request_data?.method || 'GET' }}
+            </span>
+            <span class="request-url">{{ response.request_data?.url }}</span>
+          </div>
+          <el-tabs v-model="requestActiveTab" class="nested-tabs">
+            <el-tab-pane label="Body" name="body"><pre v-if="hasRequestBodyData" class="request-content">{{ formattedRequestBody }}</pre><div v-else class="empty-tip">{{ $t('apiTesting.interface.noRequestBody') }}</div></el-tab-pane>
+            <el-tab-pane v-if="requestParams.length" label="Params" name="params">
+              <template #label><CountedTabLabel label="Params" :count="requestParams.length" /></template>
+              <div v-for="(param, index) in requestParams" :key="index" class="header-row"><strong>{{ param.key }}:</strong> {{ param.value }}</div>
+            </el-tab-pane>
+            <el-tab-pane label="Headers" name="headers">
+              <template #label><CountedTabLabel label="Headers" :count="requestHeaders.length" /></template>
+              <div v-if="requestHeaders.length" class="response-headers"><div v-for="(header, index) in requestHeaders" :key="index" class="header-row"><strong>{{ header.key }}:</strong> {{ header.value }}</div></div><div v-else class="empty-tip">{{ $t('apiTesting.interface.noRequestHeaders') }}</div>
+            </el-tab-pane>
+            <el-tab-pane :label="$t('apiTesting.script.stages.pre_request')" name="pre_request" class="script-result-pane">
+              <template #label><CountedTabLabel :label="$t('apiTesting.script.stages.pre_request')" :count="scriptResultCounts.pre_request" /></template>
+              <ScriptExecutionDetails :details="executionDetails" stage="pre_request" />
+            </el-tab-pane>
+          </el-tabs>
+        </el-tab-pane>
+      </el-tabs>
     </div>
-    <el-tabs v-model="resultActiveTab" class="result-tabs">
-      <el-tab-pane :label="$t('apiTesting.interface.response')" name="response">
-        <el-tabs v-model="responseActiveTab" class="nested-tabs">
-          <el-tab-pane label="Body" name="body">
-            <div class="response-body">
-              <ScriptExecutionDetails v-if="responseDiagnostics" :details="responseDiagnostics" :show-summary="false" />
-              <div class="response-actions"><el-button-group>
-                <el-button @click="formatResponse">{{ $t('apiTesting.interface.format') }}</el-button>
-                <el-button @click="copyResponse">{{ $t('apiTesting.interface.copy') }}</el-button>
-                <el-button @click="showJsonPathExtractor = !showJsonPathExtractor">{{ $t('apiTesting.interface.jsonPathExtract') }}</el-button>
-              </el-button-group></div>
-              <div v-if="showJsonPathExtractor" class="jsonpath-extractor">
-                <el-input v-model="jsonPathExpression" :placeholder="$t('apiTesting.interface.jsonPathExample')" @input="evaluateJsonPath"><template #append><el-button @click="copyJsonPathResult">{{ $t('apiTesting.interface.copyResult') }}</el-button></template></el-input>
-                <div v-if="jsonPathResult !== null" class="jsonpath-result"><strong>{{ $t('apiTesting.interface.extractResult') }}</strong><pre>{{ jsonPathResult }}</pre></div>
-              </div>
-              <div ref="responseEditorHost" class="response-content"></div>
-            </div>
-          </el-tab-pane>
-          <el-tab-pane label="Headers" name="headers"><div class="response-headers"><div v-for="(value, key) in (response.response_data?.headers || {})" :key="key" class="header-row"><strong>{{ key }}:</strong> {{ value }}</div></div></el-tab-pane>
-          <el-tab-pane
-            v-if="response.assertions_results?.length && !hideAssertions"
-            :label="$t('apiTesting.interface.assertionResults')"
-            name="assertions"
-          >
-            <div class="assertions-results">
-              <div v-for="(result, index) in response.assertions_results" :key="index" class="assertion-result-item" :class="result.passed ? 'passed' : 'failed'">
-                <div class="assertion-result-header"><el-tag :type="result.passed ? 'success' : 'danger'">{{ $t(result.passed ? 'apiTesting.interface.passed' : 'apiTesting.interface.failed') }}</el-tag><span>{{ result.name }}</span></div>
-                <div class="assertion-result-details"><div class="result-row">{{ $t('apiTesting.interface.expected') }} {{ formatValue(result.expected) }}</div><div class="result-row">{{ $t('apiTesting.interface.actual') }} {{ formatValue(result.actual) }}</div><div v-if="result.error" class="result-row error">{{ $t('apiTesting.interface.error') }} {{ result.error }}</div></div>
-              </div>
-            </div>
-          </el-tab-pane>
-          <el-tab-pane v-if="response.extraction_results?.length" :label="$t('apiTesting.interface.extractionResults')" name="extractors"><div v-for="(result, index) in response.extraction_results" :key="index" class="header-row">{{ result.name }} <el-tag :type="result.success ? 'success' : 'danger'">{{ result.success ? formatValue(result.value) : result.error }}</el-tag></div></el-tab-pane>
-          <el-tab-pane :label="$t('apiTesting.script.stages.post_request')" name="post_request" class="script-result-pane">
-            <ScriptExecutionDetails :details="executionDetails" stage="post_request" />
-          </el-tab-pane>
-        </el-tabs>
-      </el-tab-pane>
-      <el-tab-pane :label="$t('apiTesting.interface.requestInfo')" name="request">
-        <div class="header-row request-line">
-          <span class="method-tag" :class="(response.request_data?.method || 'GET').toLowerCase()">
-            {{ response.request_data?.method || 'GET' }}
-          </span>
-          <span class="request-url">{{ response.request_data?.url }}</span>
-        </div>
-        <el-tabs v-model="requestActiveTab" class="nested-tabs">
-          <el-tab-pane label="Body" name="body"><pre v-if="hasRequestBodyData" class="request-content">{{ formattedRequestBody }}</pre><div v-else class="empty-tip">{{ $t('apiTesting.interface.noRequestBody') }}</div></el-tab-pane>
-          <el-tab-pane label="Headers" name="headers"><div v-if="Object.keys(response.request_data?.headers || {}).length" class="response-headers"><div v-for="(value, key) in (response.request_data?.headers || {})" :key="key" class="header-row"><strong>{{ key }}:</strong> {{ value }}</div></div><div v-else class="empty-tip">{{ $t('apiTesting.interface.noRequestHeaders') }}</div></el-tab-pane>
-          <el-tab-pane :label="$t('apiTesting.script.stages.pre_request')" name="pre_request" class="script-result-pane">
-            <ScriptExecutionDetails :details="executionDetails" stage="pre_request" />
-          </el-tab-pane>
-        </el-tabs>
-      </el-tab-pane>
-    </el-tabs>
   </div>
 </template>
 
 <script setup>
 import ScriptExecutionDetails from './ScriptExecutionDetails.vue'
+import ResponseResultSummary from './ResponseResultSummary.vue'
+import CountedTabLabel from './CountedTabLabel.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -76,17 +92,30 @@ import 'monaco-editor/esm/vs/editor/contrib/clipboard/browser/clipboard'
 
 const props = defineProps({
   response: { type: Object, default: null },
-  hideAssertions: { type: Boolean, default: false },
+  // 接口管理和请求历史使用右侧结果栏；步骤调试和详情抽屉沿用顶部布局。
+  resultPlacement: { type: String, default: 'top', validator: value => ['top', 'right'].includes(value) },
   // 详情抽屉需要让编辑器占满断言区域之外的剩余高度。
   fillHeight: { type: Boolean, default: false }
 })
-const { hideAssertions } = props
 const { t } = useI18n()
 const resultActiveTab = ref('response')
 const responseActiveTab = ref('body')
 const requestActiveTab = ref('body')
 // 页面调试和历史使用顶层字段，场景步骤的响应指标存放在 response_data 中。
 const executionDetails = computed(() => props.response?.execution_details || {})
+// 兼容历史记录的数组格式和当前快照的对象格式，保留同名参数/请求头。
+function keyValueRows(value) {
+  if (Array.isArray(value)) return value
+  return value && typeof value === 'object' ? Object.entries(value).map(([key, value]) => ({ key, value })) : []
+}
+const requestHeaders = computed(() => keyValueRows(props.response?.request_data?.headers))
+const responseHeaders = computed(() => keyValueRows(props.response?.response_data?.headers))
+const requestParams = computed(() => keyValueRows(props.response?.request_data?.query ?? props.response?.request_data?.params))
+// 响应侧统计实际执行的脚本阶段，未配置而跳过的阶段不显示数量。
+const scriptResultCounts = computed(() => Object.fromEntries(['pre_request', 'post_request'].map(stage => [
+  stage, (executionDetails.value.stages || []).filter(item => item.stage === stage && item.status !== 'SKIPPED').length
+])))
+const assertionResults = computed(() => props.response?.assertions_results || [])
 const statusCode = computed(() => props.response?.status_code ?? props.response?.response_data?.status_code ?? executionDetails.value.status_code)
 const responseTime = computed(() => props.response?.response_time ?? props.response?.response_data?.response_time)
 const httpStatusType = computed(() => {
@@ -94,10 +123,23 @@ const httpStatusType = computed(() => {
   if (statusCode.value < 300) return 'success'
   return statusCode.value < 400 ? 'warning' : 'danger'
 })
-// 传输失败和不完整响应仍在正文页显示，脚本日志归各自的阶段页签。
+// 断言和提取失败已有明细，诊断容器只保留未被这些明细覆盖的错误。
 const responseDiagnostics = computed(() => {
   const details = executionDetails.value
-  const error = details.error || (props.response?.error_message ? { message: props.response.error_message } : null)
+  let error = details.error || (props.response?.error_message ? { message: props.response.error_message } : null)
+  const failedAssertions = assertionResults.value.filter(item => !item.passed)
+  const hasExtractionFailure = props.response?.extraction_results?.some(item => !item.success)
+  if (error?.code === 'ASSERTION_OR_EXTRACTION_FAILED' && (failedAssertions.length || hasExtractionFailure)) {
+    // 两类结果分别在断言列表和提取页签展示，避免报告详情再生成一份失败提示。
+    error = null
+  } else if (failedAssertions.length) {
+    if (error?.code === 'SCRIPT_ASSERTION_FAILED' && failedAssertions.some(item => item.source === 'script')) {
+      error = null
+    } else if (!error?.code && /^断言未通过[:：]/.test(error?.message || '')) {
+      // 兼容只有 error_message 的历史执行记录。
+      error = null
+    }
+  }
   if (!error && !details.deadline_exceeded && !details.body_truncated) return null
   return { ...details, error, stages: [] }
 })
@@ -260,15 +302,25 @@ onBeforeUnmount(() => { unmounted = true; disposeResponseEditor() })
 </script>
 
 <style scoped>
-.response-section { position: relative; min-width: 0; }
+.response-section { display: flex; flex-direction: column; min-width: 0; gap: 12px; }
+.response-main { position: relative; flex: 1 1 auto; min-width: 0; }
+.response-result-summary { flex: 0 0 auto; box-sizing: border-box; }
+/* 右侧结果栏独立于页签，无断言和诊断时由正文自动占满宽度。 */
+.response-section.is-result-right { flex-direction: row; align-items: flex-start; gap: 20px; }
+.is-result-right > .response-result-summary { order: 1; flex-basis: clamp(220px, 28%, 360px); max-width: 40%; max-height: 540px; overflow: auto; }
 .response-meta { position: absolute; top: 0; right: 0; z-index: 1; height: 32px; display: flex; align-items: center; gap: 10px; color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; }
-.response-section.is-fill-height { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
-.assertion-result-header { display: flex; align-items: center; gap: 12px; }
+.response-section.is-fill-height { flex: 1 1 auto; min-height: 0; }
+.response-section.is-fill-height > .response-main { display: flex; flex-direction: column; min-height: 0; }
+/* 长断言和诊断在容器内滚动，为固定高度抽屉中的响应编辑器保留空间。 */
+.response-section.is-fill-height > .response-result-summary { max-height: 40%; overflow: auto; }
 /* 两层 tab 与标题之间保持紧凑，避免大块空白 */
 .result-tabs :deep(.el-tabs__header) { margin: 0 0 6px; }
 .result-tabs :deep(.el-tabs__item) { height: 32px; line-height: 32px; }
 .nested-tabs :deep(.el-tabs__header) { margin: 0 0 8px; }
 .nested-tabs :deep(.el-tabs__item) { height: 30px; line-height: 30px; }
+/* 响应和请求信息的页签使用同一紧凑间距，数量标记随标题自然排列。 */
+.result-tabs > :deep(.el-tabs__header .el-tabs__item),
+.nested-tabs > :deep(.el-tabs__header .el-tabs__item) { padding: 0 10px; }
 .response-content { height: 400px; min-height: 240px; border: 1px solid #ebeef5; }
 .response-section.is-fill-height .result-tabs,
 .response-section.is-fill-height .nested-tabs,
@@ -299,9 +351,5 @@ onBeforeUnmount(() => { unmounted = true; disposeResponseEditor() })
 .method-tag.head { background-color: #9013fe; }
 .method-tag.options { background-color: #0ebeff; }
 .method-tag.connect { background-color: #7f8c8d; }
-.assertion-result-item { padding: 12px; margin-bottom: 12px; border-left: 3px solid #f56c6c; background: #fef0f0; }
-.assertion-result-item.passed { border-color: #67c23a; background: #f0f9eb; }
-.result-row { margin-top: 8px; white-space: pre-wrap; }
-.error { color: #f56c6c; }
 .empty-tip { color: #909399; padding: 12px 0; }
 </style>

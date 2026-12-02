@@ -13,9 +13,11 @@
         </span>
       </template>
       <span v-else class="result-empty">{{ $t('apiTesting.scenarioEditor.noExecution') }}</span>
+      <!-- 允许报告页在统计条右侧插入场景入口。 -->
+      <slot name="header-actions" />
     </div>
 
-    <el-alert v-if="execution?.summary?.error" :title="execution.summary.error" type="error" :closable="false" class="execution-error" />
+    <el-alert v-if="showExecutionError && execution?.summary?.error" :title="execution.summary.error" type="error" :closable="false" class="execution-error" />
 
     <div v-if="resultTree.length" class="result-filter-bar">
       <button
@@ -109,36 +111,11 @@
         </template>
         <template v-if="selectedStep">
           <div class="result-detail-content">
-            <div
-              v-if="selectedStep.type_snapshot === 'http' && assertionResults(selectedStep).length"
-              class="result-assertions"
-            >
-              <div class="result-assertions-title">
-                {{ $t('apiTesting.interface.assertionResults') }}
-              </div>
-              <div
-                v-for="(assertion, index) in assertionResults(selectedStep)"
-                :key="`${assertionExpression(assertion)}-${index}`"
-                class="result-assertion"
-                :class="{ failed: !assertion.passed }"
-              >
-                <span class="result-assertion-index">{{ index + 1 }}.</span>
-                <span class="status-dot" :class="assertion.passed ? 'is-passed' : 'is-failed'" />
-                <span class="result-assertion-content">
-                  <span class="result-assertion-expression">{{ assertionExpression(assertion) }}</span>
-                  <span v-if="assertion.error" class="result-assertion-error"> | {{ assertion.error }}</span>
-                  <span v-else class="result-assertion-values">
-                    · {{ $t('apiTesting.interface.expected') }} {{ formatValue(assertion.expected) }}
-                    · {{ $t('apiTesting.interface.actual') }} {{ formatValue(assertion.actual) }}
-                  </span>
-                </span>
-              </div>
-            </div>
             <ResponseViewer
               v-if="selectedStep.type_snapshot === 'http'"
               class="execution-response-viewer"
               :response="responseFor(selectedStep)"
-              :hide-assertions="true"
+              result-placement="top"
               :fill-height="true"
             />
             <DatabaseStepDebugResult
@@ -188,6 +165,8 @@ import { executionStatusLabel } from '@/utils/scriptPresentation'
 
 const props = defineProps({
   execution: { type: Object, default: null },
+  // 报告页通过步骤详情查看失败原因，可隐藏统计栏下方的重复摘要。
+  showExecutionError: { type: Boolean, default: true },
   steps: { type: Array, default: () => [] }
 })
 const { t } = useI18n()
@@ -588,57 +567,6 @@ function responseFor(row) {
   }
 }
 
-function assertionResults(row) {
-  return row.assertion_results || []
-}
-
-function assertionExpression(assertion) {
-  const hasValue = value => value !== null && value !== undefined && value !== ''
-  const expected = hasValue(assertion.expected) ? formatValue(assertion.expected) : ''
-  const jsonPath = assertion.json_path || '$'
-  const operatorKeys = {
-    equals: 'equals',
-    not_equals: 'notEquals',
-    exists: 'exists',
-    not_exists: 'notExists',
-    is_not_empty: 'isNotEmpty',
-    is_empty: 'isEmpty',
-    is_string: 'isString',
-    is_number: 'isNumber',
-    is_boolean: 'isBoolean',
-    is_array: 'isArray',
-    is_object: 'isObject',
-    includes: 'includes',
-    not_includes: 'notIncludes',
-    contains: 'contains',
-    not_contains: 'notContains',
-    at_least: 'atLeast',
-    greater_than: 'greaterThan',
-    less_than: 'lessThan',
-    close_to: 'closeTo',
-    length: 'length',
-    matches: 'matches'
-  }
-  const operator = assertion.operator || 'equals'
-  const operatorLabel = operatorKeys[operator]
-    ? t(`apiTesting.interface.assertionOperators.${operatorKeys[operator]}`)
-    : operator
-  const withExpected = value => value == null || value === '' ? '' : ` ${value}`
-
-  if (assertion.type === 'status_code') return `HTTP 状态码 ${operatorLabel}${withExpected(expected)}`
-  if (assertion.type === 'response_time') return `响应时间 ≤ ${expected} ms`
-  if (assertion.type === 'contains') return `响应内容 ${operatorLabel}${withExpected(expected)}`
-  if (assertion.type === 'json_path') {
-    return `${jsonPath} ${operatorLabel}${withExpected(expected)}`.trim()
-  }
-  if (assertion.type === 'header') {
-    const headerExpected = hasValue(assertion.expected_value) ? formatValue(assertion.expected_value) : ''
-    return `Header ${assertion.header_name || '—'} ${operatorLabel}${withExpected(headerExpected)}`
-  }
-  if (assertion.type === 'equals') return `响应内容 ${operatorLabel}${withExpected(expected)}`
-  return assertion.type || '—'
-}
-
 function formatValue(value) {
   if (value == null) return '—'
   if (typeof value === 'string') return value
@@ -694,17 +622,6 @@ function formatDuration(step) {
 .result-drawer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; color: #303133; }
 .result-drawer-status { color: #606266; font-size: 13px; }
 .result-detail-content { display: flex; flex: 1 1 auto; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
-.result-assertions { margin: 0 0 12px; padding: 12px 14px; border-radius: 8px; background: #f8f9fb; }
-.result-assertions-title { margin-bottom: 9px; font-size: 13px; font-weight: 600; color: #303133; }
-.result-assertion { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 7px 0; color: #606266; font-size: 13px; line-height: 1.5; }
-.result-assertion + .result-assertion { border-top: 1px solid #ebeef5; }
-.result-assertion-index { flex: 0 0 16px; color: #909399; text-align: right; }
-.result-assertion > .status-dot { margin-top: 6px; }
-.result-assertion-content { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.result-assertion-expression, .result-assertion-values, .result-assertion-error { overflow-wrap: anywhere; }
-.result-assertion-expression { color: #606266; }
-.result-assertion-values, .result-assertion-error { color: #909399; }
-.result-assertion-error { color: var(--el-color-danger); }
 .result-drawer-navigation { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
 .result-drawer-nav-button { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 32px; width: 32px; height: 32px; margin: 0; padding: 0; border-radius: 4px; line-height: 1; }
 .result-drawer-position { min-width: 42px; color: #909399; font-size: 13px; text-align: center; }

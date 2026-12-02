@@ -53,19 +53,19 @@
             <div class="sidebar-actions">
               <el-button
                 size="small"
-                type="primary"
-                :icon="FolderAdd"
-                :disabled="!selectedProject"
-                :title="$t('apiTesting.automation.folder.create')"
-                @click="createFolder()"
-              />
-              <el-button
-                size="small"
                 :icon="allExpanded ? Fold : Expand"
                 :disabled="!toggleKeys.length"
                 :aria-label="toggleLabel"
                 :title="toggleLabel"
                 @click="toggleAll"
+              />
+              <el-button
+                size="small"
+                type="primary"
+                :icon="FolderAdd"
+                :disabled="!selectedProject"
+                :title="$t('apiTesting.automation.folder.create')"
+                @click="createFolder()"
               />
             </div>
           </div>
@@ -476,8 +476,22 @@ const loadProjects = async () => {
       selectedProject.value = linkedProject.id
       await onProjectChange()
       const listedCase = scenarioCases.value.find(item => String(item.id) === String(linkedCaseId))
-      if (listedCase) selectScenarioCase(listedCase, linkedCase)
-      else ElMessage.warning(t('apiTesting.automation.linkedScenarioUnavailable'))
+      if (listedCase) {
+        // 路由定位时展开所属目录及所有祖先目录，确保嵌套目录中的用例可见。
+        const foldersById = new Map(scenarioCaseFolders.value.map(folder => [String(folder.id), folder]))
+        const visited = new Set()
+        let folderId = listedCase.folder
+        while (folderId != null && !visited.has(String(folderId))) {
+          const folder = foldersById.get(String(folderId))
+          if (!folder) break
+          visited.add(String(folderId))
+          expand(`folder:${folder.id}`)
+          folderId = folder.parent
+        }
+        selectScenarioCase(listedCase, linkedCase)
+      } else {
+        ElMessage.warning(t('apiTesting.automation.linkedScenarioUnavailable'))
+      }
       return
     }
 

@@ -2,6 +2,7 @@
  * API Testing 模块中文翻译
  */
 export default {
+  noData: '暂无数据',
   script: {
     placeholder: '仅支持 Python 脚本',
     stages: {
@@ -33,7 +34,7 @@ export default {
     duration: '总耗时 {duration} ms',
     overrun: '超出总时限 {duration} ms',
     incompleteBody: '响应正文未完整读取，仅显示预览，未用于断言、变量提取或脚本。',
-    diagnostics: '技术详情',
+    diagnosticInfo: '诊断信息',
     responseHeaders: '已接收的响应头',
     bodyPreview: '已接收的正文预览',
     line: '第 {line} 行',
@@ -113,6 +114,7 @@ export default {
     reset: '重置',
     refresh: '刷新',
     copy: '复制',
+    copyText: '副本',
     more: '更多',
     operation: '操作',
     status: '状态',
@@ -130,6 +132,7 @@ export default {
     pleaseSelect: '请选择',
     success: '成功',
     failed: '失败',
+    updateFailed: '更新失败',
     extract: '提取',
     import: '导入',
     export: '导出'
@@ -496,6 +499,7 @@ export default {
   // 自动化测试
   automation: {
     title: '自动化测试',
+    noEnvironment: '无环境',
     createScenarioCase: '新建场景用例',
     searchScenario: '按名称或 ID 搜索',
     editScenarioCase: '编辑场景用例',
@@ -546,6 +550,7 @@ export default {
     enabled: '启用',
     assertionCount: '{n} 个',
     assertions: '断言',
+    editAssertion: '编辑断言',
     editAssertions: '编辑断言',
     editRequestConfig: '编辑请求配置',
     moveUp: '上移',
@@ -830,6 +835,7 @@ export default {
   report: {
     title: '测试报告',
     reportDetail: '测试报告详情',
+    errorInfo: '错误信息',
     basicInfo: '基础信息',
     reportId: '报告 ID',
     testSuite: '测试套件',
@@ -845,6 +851,7 @@ export default {
     passedScenarios: '通过',
     failedScenarios: '失败',
     executionResultDetail: '执行结果列表',
+    viewScenarioCase: '查看用例',
     noScenarioResults: '暂无场景用例执行结果',
     stepsUnavailable: '场景执行记录不存在，无法查看步骤明细',
     stepsLoadFailed: '步骤明细加载失败',
@@ -1040,6 +1047,7 @@ export default {
       // 变量分类
       categories: {
         randomNumber: '随机数',
+        randomString: '随机字符串',
         testData: '测试数据',
         string: '字符串',
         encodingConversion: '编码转换',
@@ -1211,6 +1219,7 @@ export default {
     },
     error: {
       loadFailed: '加载失败',
+      loadExecutionHistory: '加载执行历史失败',
       createFailed: '创建失败',
       updateFailed: '更新失败',
       deleteFailed: '删除失败',
@@ -1323,6 +1332,7 @@ export default {
 
   scenarioEditor: {
     groupRequest: '请求接口',
+    selectResultHint: '请选择步骤查看执行结果',
     groupOther: '其他',
     groupScenario: '场景用例',
     addFromApiRequest: '从单接口用例导入',

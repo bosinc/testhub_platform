@@ -251,6 +251,7 @@
       :busy="savingFunctionalLinks"
       @link="openFunctionalCaseSelector"
       @unlink="unlinkFunctionalCase"
+      @saved="onLinkedTestCaseEdited"
     />
 
     <!-- 从单接口用例导入 -->
@@ -405,6 +406,14 @@ watch([() => props.scenarioCase?.id, () => props.scenarioCase?.linked_test_cases
 
 function openFunctionalCaseSelector() {
   if (props.scenarioCase?.id && !savingFunctionalLinks.value) showFunctionalCaseSelector.value = true
+}
+
+// 仅合并功能用例详情，保留关联 ID 和场景中尚未保存的名称、描述及步骤。
+function onLinkedTestCaseEdited(detail) {
+  if (!detail?.id) return
+  linkedTestCases.value = linkedTestCases.value.map(testCase =>
+    String(testCase.id) === String(detail.id) ? { ...testCase, ...detail } : testCase
+  )
 }
 
 async function updateFunctionalLinks(operation, successKey, failureKey) {

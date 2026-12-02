@@ -39,6 +39,7 @@
     <slot name="meta" />
     <el-tabs v-model="activeTab" class="request-tabs">
       <el-tab-pane label="Params" name="params">
+        <template #label><CountedTabLabel label="Params" :count="tabCounts.params" /></template>
         <KeyValueEditor :show-type="true" v-model="draft.params" :placeholder-key="$t('apiTesting.interface.paramName')" :placeholder-value="$t('apiTesting.interface.paramValue')" />
         <div v-if="draft.path_params.length" class="path-parameters-panel">
           <div class="path-parameters-title">Path Params</div>
@@ -46,9 +47,11 @@
         </div>
       </el-tab-pane>
       <el-tab-pane label="Headers" name="headers">
+        <template #label><CountedTabLabel label="Headers" :count="tabCounts.headers" /></template>
         <KeyValueEditor v-model="draft.headers" :placeholder-key="$t('apiTesting.interface.headerName')" :placeholder-value="$t('apiTesting.interface.headerValue')" />
       </el-tab-pane>
       <el-tab-pane label="Body" name="body" v-if="draft.request_type !== 'WEBSOCKET'">
+        <template #label><CountedTabLabel label="Body" :count="bodyCount" /></template>
         <div class="body-container">
           <el-radio-group :model-value="draft.body.type" @update:model-value="changeBodyType">
             <el-radio v-for="type in BODY_TYPES" :key="type" :value="type">{{ type }}</el-radio>
@@ -90,6 +93,7 @@
       </el-tab-pane>
       <template v-if="draft.request_type !== 'WEBSOCKET'">
         <el-tab-pane v-for="script in scripts" :key="script.stage" :label="scriptStageLabel(t, script.stage)" :name="script.stage">
+          <template #label><CountedTabLabel :label="scriptStageLabel(t, script.stage)" :count="tabCounts[script.stage]" /></template>
           <ScriptEditor v-model="draft.scripts[script.stage]" :language="draft.script_language">
             <template #toolbar>
               <el-button size="small" :icon="MagicStick" @click="emit('data-factory', { field: script.stage })">{{ $t('apiTesting.interface.referDataFactory') }}</el-button>
@@ -98,9 +102,13 @@
           </ScriptEditor>
         </el-tab-pane>
         <el-tab-pane :label="$t('apiTesting.interface.assertions')" name="assertions">
+          <template #label><CountedTabLabel :label="$t('apiTesting.interface.assertions')" :count="tabCounts.assertions" /></template>
           <AssertionEditor v-model="draft.assertions" :show-helpers="true" @data-factory="helper('data-factory', $event)" @variable-helper="helper('variable-helper', $event)" />
         </el-tab-pane>
-        <el-tab-pane :label="$t('apiTesting.interface.variableExtraction')" name="extractors"><VariableExtractorEditor v-model="draft.extractors" :results="extractionResults" /></el-tab-pane>
+        <el-tab-pane :label="$t('apiTesting.interface.variableExtraction')" name="extractors">
+          <template #label><CountedTabLabel :label="$t('apiTesting.interface.variableExtraction')" :count="tabCounts.extractors" /></template>
+          <VariableExtractorEditor v-model="draft.extractors" :results="extractionResults" />
+        </el-tab-pane>
         <el-tab-pane :label="$t('apiTesting.requestEditor.settings')" name="settings">
           <div class="settings-panel">
             <el-form label-width="180px" class="settings-form">
@@ -122,6 +130,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { MagicStick } from '@element-plus/icons-vue'
 import ScriptEditor from './ScriptEditor.vue'
+import CountedTabLabel from './CountedTabLabel.vue'
 import KeyValueEditor from '@/views/api-testing/components/KeyValueEditor.vue'
 import AssertionEditor from './AssertionEditor.vue'
 import VariableExtractorEditor from './VariableExtractorEditor.vue'
@@ -146,6 +155,28 @@ const rawBodyInputRef = ref(null)
 // Keep the editor list identical to the backend DTO allow-list.
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 const scripts = ['pre_request', 'post_request'].map(stage => ({ stage }))
+// Params 同时包含 Query 和路径参数；空白占位行、停用项不计入数量。
+const countEnabledRows = (rows, key = 'key') => Array.isArray(rows)
+  ? rows.filter(row => row?.enabled !== false && String(row?.[key] ?? '').trim()).length
+  : 0
+const tabCounts = computed(() => ({
+  params: countEnabledRows(draft.value.params) + countEnabledRows(draft.value.path_params),
+  headers: countEnabledRows(draft.value.headers),
+  assertions: draft.value.assertions.length,
+  extractors: countEnabledRows(draft.value.extractors, 'name'),
+  // 每个阶段只有一个脚本，填写内容后显示 1。
+  pre_request: Number(Boolean(draft.value.scripts.pre_request.trim())),
+  post_request: Number(Boolean(draft.value.scripts.post_request.trim()))
+}))
+const bodyCount = computed(() => {
+  const { type, data } = draft.value.body
+  if (type === 'none') return 0
+  if (['form-data', 'x-www-form-urlencoded'].includes(type)) return countEnabledRows(data)
+  if (type === 'binary') return Number(Boolean(data))
+  if (typeof data === 'string' && !data.trim()) return 0
+  // JSON 和 raw 都按完整请求体计为一项，不按字段或数组元素拆分；JSON null 也是有效正文。
+  return Number(type === 'json' ? data !== undefined : data != null && data !== '')
+})
 let syncing = false
 let unmounted = false
 onBeforeUnmount(() => { unmounted = true })
@@ -275,6 +306,8 @@ defineExpose({ insertText })
 .method-select :deep(.el-select__selected-item), .method-select :deep(.el-input__inner) { color: var(--method-color); }
 .request-target .method-select :deep(.el-input__wrapper) { border-radius: 6px 0 0 6px; }
 .request-tabs :deep(.el-tabs__item) { height: 36px; font-size: 13px; }
+/* 仅收紧请求页签栏，避免影响页签内容中的弹窗等嵌套组件。 */
+.request-tabs > :deep(.el-tabs__header .el-tabs__item) { padding: 0 10px; }
 @media (max-width: 768px) { .request-target { min-width: 0; width: 100%; flex-basis: 100%; } .raw-options { flex-wrap: wrap; } }
 .url-input { flex: 1; min-width: 0; }
 .path-parameters-panel { margin-top: 16px; border-top: 1px solid #ebeef5; padding-top: 12px; }

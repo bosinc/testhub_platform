@@ -23,21 +23,17 @@
     <el-alert v-if="!stage && details.error" :title="executionErrorSummary($t, details.error) || executionStatusLabel($t, details.status)" type="error" :closable="false" />
     <p v-if="!stage && details.deadline_exceeded">{{ $t('apiTesting.execution.overrun', { duration: Number(details.deadline_overrun_ms || 0).toFixed(1) }) }}</p>
     <p v-if="!stage && details.body_truncated">{{ $t('apiTesting.execution.incompleteBody') }}</p>
-    <details v-if="!stage && (showOverallDiagnostics || details.body_truncated)">
-      <summary>{{ $t('apiTesting.execution.diagnostics') }}</summary>
-      <p v-if="showOverallDiagnostics">{{ errorDiagnostic(details.error) }}</p>
-      <!-- Incomplete responses can have headers and a bounded diagnostic preview. -->
-      <template v-if="details.body_truncated">
-        <template v-if="Object.keys(details.response_headers || {}).length">
-          <p>{{ $t('apiTesting.execution.responseHeaders') }}</p>
-          <pre>{{ JSON.stringify(details.response_headers, null, 2) }}</pre>
-        </template>
-        <template v-if="details.body_preview">
-          <p>{{ $t('apiTesting.execution.bodyPreview') }}</p>
-          <pre>{{ details.body_preview }}</pre>
-        </template>
+    <!-- 错误已由上方诊断提示呈现；截断响应只补充实际保留的响应头和正文预览。 -->
+    <div v-if="!stage && details.body_truncated">
+      <template v-if="Object.keys(details.response_headers || {}).length">
+        <p>{{ $t('apiTesting.execution.responseHeaders') }}</p>
+        <pre>{{ JSON.stringify(details.response_headers, null, 2) }}</pre>
       </template>
-    </details>
+      <template v-if="details.body_preview">
+        <p>{{ $t('apiTesting.execution.bodyPreview') }}</p>
+        <pre>{{ details.body_preview }}</pre>
+      </template>
+    </div>
     <!-- 阶段页签直接呈现内容，复用同一份日志与错误展示模板。 -->
     <component :is="stage ? 'div' : ElCollapse" v-if="stages.length">
       <component
@@ -98,11 +94,6 @@ const stages = computed(() => {
 })
 const errorDiagnostic = error => [error.code, error.message].filter(Boolean).join(' · ')
 
-// An error already shown in a stage does not need a second technical disclosure.
-const showOverallDiagnostics = computed(() => {
-  const error = props.details?.error
-  return error?.code && !stages.value.some(stage => stage.error?.code === error.code && stage.error?.message === error.message)
-})
 </script>
 <style scoped>.script-execution-details { padding: 12px; } pre { white-space: pre-wrap; overflow-wrap: anywhere; } .empty-tip { color: var(--el-text-color-secondary); }
 .executed-script { margin-bottom: 12px; }

@@ -2,6 +2,7 @@
  * API Testing Module English Translations
  */
 export default {
+  noData: 'No data',
   script: {
     placeholder: 'Only Python scripts are supported.',
     stages: {
@@ -33,7 +34,7 @@ export default {
     duration: 'Total time: {duration} ms',
     overrun: 'Over the total time limit by {duration} ms',
     incompleteBody: 'Only a preview is available. The incomplete response body was excluded from assertions, variable extraction, and scripts.',
-    diagnostics: 'Technical details',
+    diagnosticInfo: 'Diagnostics',
     responseHeaders: 'Received response headers',
     bodyPreview: 'Received body preview',
     line: 'Line {line}',
@@ -113,6 +114,7 @@ export default {
     reset: 'Reset',
     refresh: 'Refresh',
     copy: 'Copy',
+    copyText: 'Copy',
     more: 'More',
     operation: 'Operation',
     status: 'Status',
@@ -130,6 +132,7 @@ export default {
     pleaseSelect: 'Please select',
     success: 'Success',
     failed: 'Failed',
+    updateFailed: 'Failed to update',
     extract: 'Extract',
     import: 'Import',
     export: 'Export'
@@ -384,6 +387,16 @@ export default {
     example: 'Example',
     operation: 'Operation',
     insert: 'Insert',
+    // Body 类型 / KeyValue 占位
+    paramName: 'Param name',
+    paramValue: 'Param value',
+    headerName: 'Header name',
+    headerValue: 'Header value',
+    key: 'Key',
+    value: 'Value',
+    inputRequestBody: 'Enter request body',
+    copy: 'Copy',
+    copyResult: 'Copy result',
     // WebSocket
     messageType: 'Select message type',
     inputWebSocketMessage: 'Enter WebSocket message content to send',
@@ -487,6 +500,7 @@ export default {
   // Automation Testing
   automation: {
     title: 'Automation Testing',
+    noEnvironment: 'No environment',
     createScenarioCase: 'Create Scenario Case',
     searchScenario: 'Search by name or ID',
     editScenarioCase: 'Edit Scenario Case',
@@ -822,6 +836,7 @@ export default {
   report: {
     title: 'Test Reports',
     reportDetail: 'Test Report Details',
+    errorInfo: 'Error Information',
     basicInfo: 'Basic Information',
     reportId: 'Report ID',
     testSuite: 'Test Suite',
@@ -837,6 +852,7 @@ export default {
     passedScenarios: 'Passed',
     failedScenarios: 'Failed',
     executionResultDetail: 'Execution Results',
+    viewScenarioCase: 'View case',
     noScenarioResults: 'No scenario execution results',
     stepsUnavailable: 'The scenario execution is unavailable; step details cannot be loaded',
     stepsLoadFailed: 'Failed to load step details',
@@ -1032,6 +1048,7 @@ export default {
       // Variable categories
       categories: {
         randomNumber: 'Random Numbers',
+        randomString: 'Random String',
         testData: 'Test Data',
         string: 'String',
         encodingConversion: 'Encoding Conversion',
@@ -1203,6 +1220,7 @@ export default {
     },
     error: {
       loadFailed: 'Failed to load',
+      loadExecutionHistory: 'Failed to load execution history',
       createFailed: 'Failed to create',
       updateFailed: 'Failed to update',
       deleteFailed: 'Failed to delete',
@@ -1315,6 +1333,7 @@ export default {
 
   scenarioEditor: {
     groupRequest: 'Request',
+    selectResultHint: 'Select a step to view its execution result',
     groupOther: 'Other',
     groupScenario: 'Scenario',
     addFromApiRequest: 'Import from API case',

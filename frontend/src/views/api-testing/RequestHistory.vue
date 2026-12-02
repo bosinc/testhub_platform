@@ -90,16 +90,24 @@
       :title="$t('apiTesting.history.requestDetail')"
       width="80%"
       :top="'5vh'"
+      destroy-on-close
     >
       <div v-if="selectedHistory" class="history-detail">
-        <ScriptExecutionDetails :details="selectedHistory.execution_details" />
+        <div v-if="selectedHistory.execution_details?.status" class="history-execution-summary">
+          <el-tag :type="executionStatusType(selectedHistory.execution_details.status)">
+            {{ executionStatusLabel($t, selectedHistory.execution_details.status) }}
+          </el-tag>
+          <span v-if="selectedHistory.execution_details.duration_ms != null">
+            {{ $t('apiTesting.execution.duration', { duration: Number(selectedHistory.execution_details.duration_ms).toFixed(1) }) }}
+          </span>
+        </div>
         <el-descriptions :title="$t('apiTesting.history.basicInfo')" :column="2" border>
           <el-descriptions-item :label="$t('apiTesting.interface.requestName')">
             {{ selectedHistory.request.name }}
           </el-descriptions-item>
           <el-descriptions-item :label="$t('apiTesting.history.requestMethod')">
-            <el-tag :type="getMethodType(selectedHistory.request.method)">
-              {{ selectedHistory.request.method }}
+            <el-tag :type="getMethodType(selectedHistory.request_data?.method || selectedHistory.request.method)">
+              {{ selectedHistory.request_data?.method || selectedHistory.request.method }}
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item :label="$t('apiTesting.history.statusCode')">
@@ -114,72 +122,17 @@
             {{ formatDate(selectedHistory.executed_at) }}
           </el-descriptions-item>
           <el-descriptions-item :label="$t('apiTesting.history.executor')">
-            {{ selectedHistory.executed_by.username }}
+            {{ selectedHistory.executed_by?.username || '—' }}
           </el-descriptions-item>
         </el-descriptions>
 
-        <el-tabs v-model="detailTab" class="detail-tabs">
-          <el-tab-pane :label="$t('apiTesting.history.requestInfo')" name="request">
-            <div class="detail-section">
-              <h4>{{ $t('apiTesting.history.requestUrl') }}</h4>
-              <el-input v-model="selectedHistory.request_data.url" readonly />
-
-              <h4>{{ $t('apiTesting.history.requestHeaders') }}</h4>
-              <el-table :data="formatHeaders(selectedHistory.request_data.headers)" style="width: 100%">
-                <el-table-column prop="key" label="Key" width="200" />
-                <el-table-column prop="value" label="Value" />
-              </el-table>
-
-              <h4 v-if="selectedHistory.request_data.params && selectedHistory.request_data.params.length > 0">
-                {{ $t('apiTesting.history.requestParams') }}
-              </h4>
-              <el-table
-                v-if="selectedHistory.request_data.params && selectedHistory.request_data.params.length > 0"
-                :data="formatHeaders(selectedHistory.request_data.params)"
-                style="width: 100%"
-              >
-                <el-table-column prop="key" label="Key" width="200" />
-                <el-table-column prop="value" label="Value" />
-              </el-table>
-
-              <h4 v-if="selectedHistory.request_data.body">{{ $t('apiTesting.history.requestBody') }}</h4>
-              <pre v-if="selectedHistory.request_data.body" class="json-content">
-                {{ JSON.stringify(selectedHistory.request_data.body, null, 2) }}
-              </pre>
-            </div>
-          </el-tab-pane>
-
-          <el-tab-pane :label="$t('apiTesting.history.responseInfo')" name="response">
-            <div v-if="selectedHistory.response_data" class="detail-section">
-              <h4>{{ $t('apiTesting.history.responseHeaders') }}</h4>
-              <el-table :data="formatHeaders(selectedHistory.response_data.headers)" style="width: 100%">
-                <el-table-column prop="key" label="Key" width="200" />
-                <el-table-column prop="value" label="Value" />
-              </el-table>
-
-              <h4>{{ $t('apiTesting.history.responseBody') }}</h4>
-              <div class="response-actions">
-                <el-button size="small" @click="formatResponseBody">{{ $t('apiTesting.interface.format') }}</el-button>
-                <el-button size="small" @click="copyResponseBody">{{ $t('apiTesting.common.copy') }}</el-button>
-              </div>
-              <pre class="json-content response-body-content">{{ responseBodyText }}</pre>
-            </div>
-
-            <div v-else-if="selectedHistory.error_message" class="error-section">
-              <h4>{{ $t('apiTesting.automation.status.failed') }}</h4>
-              <el-alert
-                :title="selectedHistory.error_message"
-                type="error"
-                :closable="false"
-                show-icon
-              />
-            </div>
-
-            <div v-else class="empty-response">
-              <el-empty :description="$t('apiTesting.history.noResponseData')" />
-            </div>
-          </el-tab-pane>
-        </el-tabs>
+        <!-- 直接展示本次执行快照，断言与诊断统一由公共响应面板呈现。 -->
+        <ResponseViewer
+          :key="selectedHistory.id"
+          class="history-response"
+          :response="selectedHistory"
+          result-placement="right"
+        />
       </div>
 
       <template #footer>
@@ -194,12 +147,13 @@
 </template>
 
 <script setup>
-import ScriptExecutionDetails from '@/components/api-testing/ScriptExecutionDetails.vue'
+import ResponseViewer from '@/components/api-testing/ResponseViewer.vue'
 import { ref, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/utils/api'
+import { executionStatusLabel, executionStatusType } from '@/utils/scriptPresentation'
 import { deleteRequestHistory, batchDeleteRequestHistory } from '@/api/api-testing'
 import dayjs from 'dayjs'
 import HistoryTable from './components/HistoryTable.vue'
@@ -218,9 +172,7 @@ const pageSize = ref(20)
 const total = ref(0)
 const showDetailDialog = ref(false)
 const selectedHistory = ref(null)
-const detailTab = ref('request')
 const selectedIds = ref([])
-const formattedResponseBody = ref('')
 
 const clearTaskFilter = async () => {
   const query = { ...route.query }
@@ -235,21 +187,6 @@ const clearTaskFilter = async () => {
 // const currentHistory = computed(() => {
 //   return activeTab.value === 'HTTP' ? httpHistory.value : websocketHistory.value
 // })
-
-const responseBodyText = computed(() => {
-  if (!selectedHistory.value?.response_data) return ''
-  if (formattedResponseBody.value) return formattedResponseBody.value
-  
-  try {
-    if (selectedHistory.value.response_data.json) {
-      return JSON.stringify(selectedHistory.value.response_data.json, null, 2)
-    } else {
-      return selectedHistory.value.response_data.body || ''
-    }
-  } catch (e) {
-    return selectedHistory.value.response_data.body || ''
-  }
-})
 
 const getMethodType = (method) => {
   const typeMap = {
@@ -272,20 +209,6 @@ const getStatusType = (status) => {
 
 const formatDate = (dateString) => {
   return dayjs(dateString).format('YYYY-MM-DD HH:mm:ss')
-}
-
-const formatHeaders = (headers) => {
-  if (Array.isArray(headers)) {
-    return headers.map(item => ({
-      key: item.key,
-      value: item.value
-    }))
-  }
-  if (!headers || typeof headers !== 'object') return []
-  return Object.keys(headers).map(key => ({
-    key,
-    value: headers[key]
-  }))
 }
 
 const loadHistory = async () => {
@@ -350,8 +273,6 @@ const handleCurrentChange = (page) => {
 
 const viewDetail = (history) => {
   selectedHistory.value = history
-  formattedResponseBody.value = ''
-  detailTab.value = 'request'
   showDetailDialog.value = true
 }
 
@@ -433,26 +354,6 @@ const handleBatchDelete = () => {
   })
 }
 
-const formatResponseBody = () => {
-  const responseData = selectedHistory.value?.response_data
-  if (!responseData) return
-
-  try {
-    const value = responseData.json ?? JSON.parse(responseData.body || '')
-    formattedResponseBody.value = JSON.stringify(value, null, 2)
-    ElMessage.success(t('apiTesting.messages.success.formatSuccess'))
-  } catch {
-    ElMessage.warning(t('apiTesting.messages.error.formatFailed'))
-  }
-}
-
-const copyResponseBody = () => {
-  if (responseBodyText.value) {
-    navigator.clipboard.writeText(responseBodyText.value)
-    ElMessage.success(t('apiTesting.messages.success.copiedToClipboard'))
-  }
-}
-
 onMounted(() => {
   loadHistory()
 })
@@ -475,49 +376,14 @@ onMounted(() => {
   overflow-y: auto;
 }
 
-.detail-tabs {
+.history-execution-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.history-response {
   margin-top: 20px;
-}
-
-.detail-section {
-  padding: 10px 0;
-}
-
-.detail-section h4 {
-  margin: 20px 0 10px 0;
-  color: #303133;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.json-content {
-  background: #f8f9fa;
-  padding: 15px;
-  border-radius: 4px;
-  font-family: 'Courier New', monospace;
-  font-size: 16px;
-  line-height: 1.6;
-  max-height: 400px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-  border: 1px solid #e4e7ed;
-}
-
-.response-body-content {
-  min-height: 220px;
-}
-
-.response-actions {
-  margin-bottom: 10px;
-}
-
-.error-section {
-  padding: 20px 0;
-}
-
-.empty-response {
-  padding: 40px 0;
-  text-align: center;
 }
 </style>

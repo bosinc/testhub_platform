@@ -12,7 +12,7 @@
         <slot :name="name" v-bind="slotProps || {}" />
       </template>
     </RequestEditor>
-    <ResponseViewer :response="response" />
+    <ResponseViewer :response="response" :result-placement="resultPlacement" />
   </div>
 </template>
 
@@ -27,6 +27,8 @@ defineProps({
   modelValue: { type: Object, required: true },
   environment: { type: Object, default: null },
   response: { type: Object, default: null },
+  // 显式传给响应面板，避免作为请求编辑器的透传属性。
+  resultPlacement: { type: String, default: 'top' },
   showBaseUrlTag: { type: Boolean, default: true }
 })
 const emit = defineEmits(['update:modelValue'])
