@@ -32,6 +32,14 @@
           <el-tag v-else type="danger" size="small">{{ $t('apiTesting.component.historyTable.error') }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column :label="$t('apiTesting.execution.result')" min-width="125">
+        <template #default="scope">
+          <el-tag v-if="scope.row.execution_details?.status" :type="executionStatusType(scope.row.execution_details.status)">
+            {{ executionStatusLabel($t, scope.row.execution_details.status) }}
+          </el-tag>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="response_time" :label="$t('apiTesting.component.historyTable.responseTime')" width="100">
         <template #default="scope">
           {{ scope.row.response_time?.toFixed(0) || 0 }}ms
@@ -69,6 +77,7 @@
 
 <script setup>
 import dayjs from 'dayjs'
+import { executionStatusLabel, executionStatusType } from '@/utils/scriptPresentation'
 
 defineProps({
   data: {

@@ -11,24 +11,29 @@ back into this executor with an isolated variable scope but the caller's HTTP
 session, so cookies carry over while outputs stay per invocation.
 """
 
+import threading
 import time
+from contextlib import contextmanager
+from copy import deepcopy
 from datetime import timedelta
 from uuid import UUID
 
-import requests
+from django.db import close_old_connections, connection
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from . import database_service
 from .database_service import DatabaseStepError
 from .models import TestExecution
-from .request_executor import execute_request, resolve_scoped_request
+from .request_transport import ControlledSession
+from .request_pipeline import run_request_pipeline
+from .script_authorization import execution_authorizer
+from .scripting import run_script_step
 from .scenario_variables import (
     MISSING,
     VariableResolutionError,
     VariableScope,
 )
-from .utils import execute_assertions, extract_response_variables
 
 CONTINUE = 'continue'
 NEXT_ITERATION = 'next_iteration'
@@ -44,15 +49,39 @@ FAILED = 'FAILED'
 ERROR = 'ERROR'
 SKIPPED = 'SKIPPED'
 
-# Types this build can actually run. ``script`` has a schema but no confirmed
-# isolated runtime, so it is rejected before execution instead of being silently
-# treated as a no-op.
-RUNNABLE_TYPES = frozenset({'http', 'group', 'condition', 'else', 'break_if', 'for', 'foreach',
+# Python steps use the same isolated worker and authorization as HTTP hooks.
+RUNNABLE_TYPES = frozenset({'http', 'script', 'group', 'condition', 'else', 'break_if', 'for', 'foreach',
                             'wait', 'scenario_ref', 'database'})
 
 # Container steps aggregate their subtree; they must not be counted as leaf
 # passes/failures or as HTTP requests in the report totals.
 CONTAINER_TYPES = frozenset({'group', 'condition', 'else', 'for', 'foreach'})
+
+
+@contextmanager
+def execution_heartbeat(execution_id):
+    """Keep a running record alive while the foreground HTTP call is blocked."""
+    stopped = threading.Event()
+
+    def pulse():
+        try:
+            while not stopped.wait(3):
+                close_old_connections()
+                TestExecution.objects.filter(
+                    pk=execution_id, status='RUNNING').update(heartbeat_at=timezone.now())
+        finally:
+            close_old_connections()
+
+    # TestCase's uncommitted outer transaction is invisible to other connections.
+    thread = None if connection.in_atomic_block else threading.Thread(target=pulse, daemon=True)
+    if thread:
+        thread.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        if thread:
+            thread.join(timeout=5)
 
 
 class ScenarioExecutionError(Exception):
@@ -114,7 +143,7 @@ class ExecutionRecorder:
             self.failed += 1
         else:
             self.skipped += 1
-        if kind == 'http':
+        if kind == 'http' and (result.get('output') or {}).get('request_attempted', True):
             if status == PASSED:
                 self.request_passed += 1
             elif status in (FAILED, ERROR):
@@ -208,7 +237,7 @@ class ScenarioExecutor:
 
     def __init__(self, *, nodes, environment, variables=None, session=None,
                  execution_config=None, recorder=None, cancel_check=None,
-                 depth=0, scenario_stack=(), scenario=None, user=None, scope=None):
+                 depth=0, scenario_stack=(), scenario=None, user=None, scope=None, deadline=None):
         self.nodes = list(nodes)
         self.by_id = {node['id']: node for node in self.nodes}
         self.children = {}
@@ -232,7 +261,7 @@ class ScenarioExecutor:
             str(node['reference_id']): node['id']
             for node in self.nodes if node.get('reference_id') is not None
         })
-        self.session = session or requests.Session()
+        self.session = session or ControlledSession()
         self.owns_session = session is None
         self.execution_config = execution_config or {}
         self.recorder = recorder or ExecutionRecorder()
@@ -244,7 +273,7 @@ class ScenarioExecutor:
         self.invocation_stack = []
 
         timeout_ms = self.execution_config.get('total_timeout_ms') or DEFAULT_TOTAL_TIMEOUT_MS
-        self.deadline = _monotonic() + timeout_ms / 1000
+        self.deadline = min(deadline if deadline is not None else float('inf'), _monotonic() + timeout_ms / 1000)
         self.on_error = self.execution_config.get('on_error', 'stop')
         self.loop_policy = None
         self.aborted = False
@@ -253,6 +282,7 @@ class ScenarioExecutor:
     # -- public ------------------------------------------------------------
     def run(self):
         """Execute the tree; returns ``{'results', 'passed', 'failed', 'error'}``."""
+        initial_executed = self.recorder.passed + self.recorder.failed
         try:
             flow = self._run_sequence(self.children.get(None, []))
             if flow == ABORT and not self.abort_reason:
@@ -260,7 +290,7 @@ class ScenarioExecutor:
         finally:
             if self.owns_session:
                 self.session.close()
-        executed = self.recorder.passed + self.recorder.failed
+        executed = self.recorder.passed + self.recorder.failed - initial_executed
         error = ''
         if self.abort_reason:
             error = self.abort_reason
@@ -392,7 +422,7 @@ class ScenarioExecutor:
     # -- recording ---------------------------------------------------------
     def _record(self, node, status, *, output=None, error=None, started=None,
                 request_info=None, response_info=None, assertions=None,
-                extractions=None):
+                extractions=None, logs=None):
         duration = None if started is None else round((_monotonic() - started) * 1000, 2)
         path = self.scope.path + tuple(self.invocation_stack)
         result = {
@@ -407,6 +437,7 @@ class ScenarioExecutor:
             'assertions': assertions or [],
             'extractions': extractions or [],
             'output': output or {},
+            'logs': logs or [],
             'invocation_id': '/'.join(path + (node['id'],)),
             'parent_invocation_id': '/'.join(path),
             'iteration_path': '/'.join(
@@ -484,6 +515,10 @@ class ScenarioExecutor:
 
     # -- loops -------------------------------------------------------------
     def _run_loop_body(self, node, frame, policy):
+        ids = [node['id']]
+        for identifier in ids:
+            ids.extend(child['id'] for child in self.children.get(identifier, []))
+        self.scope.clear_outputs(ids)
         """Run the loop body once with ``frame`` visible as ``loop``."""
         self.scope.push_loop(frame)
         previous_policy = self.loop_policy
@@ -503,73 +538,61 @@ class ScenarioExecutor:
 
 def _http_step(executor, node):
     started = _monotonic()
-    request_dto = node.get('config', {}).get('request') or {}
-    try:
-        resolved, base_url = resolve_scoped_request(
-            request_dto, base_url=executor.base_url,
-            base_urls=executor.base_urls, variables=executor.scope)
-        sent = execute_request(resolved, base_url=base_url, session=executor.session)
-    except VariableResolutionError as exc:
-        executor._record(node, ERROR, error=str(exc), started=started)
-        return executor._fail(str(exc))
-    except ValidationError as exc:
-        message = _validation_message(exc)
-        executor._record(node, ERROR, error=message, started=started)
-        return executor._fail(message)
-    except requests.RequestException as exc:
-        message = f'请求发送失败：{exc}'
-        executor._record(node, ERROR, error=message, started=started)
-        return executor._fail(message)
+    authorize = execution_authorizer(executor.user, executor.scenario.project_id if executor.scenario else None,
+                                     resource=executor.scenario)
+    result = run_request_pipeline(node.get('config', {}).get('request') or {},
+        environment=executor.environment, scope=executor.scope, session=executor.session,
+        deadline=executor.deadline, cancel_check=executor.cancel_check, authorize_script=authorize,
+        metadata={'step_id': node['id'], 'iteration_path': '/'.join(str(frame['index']) for frame in executor.scope.loop_stack)})
+    details = result['execution_details']
+    response = result['response']
+    display = result['display']
+    response_display = {}
+    if details['response_complete'] and result['response_payload'] is not None:
+        def step_response(payload, extracted):
+            # Use the same shape for runtime references and the redacted report.
+            return {'status_code': response.status_code, 'headers': payload['headers'],
+                    'body': payload['json'] if payload['json'] is not None else payload['body'],
+                    'text': payload['body'], 'response_time': result['response_time'], 'extracted': extracted}
 
-    response = sent['response']
-    assertions = list(resolved.get('assertions') or [])
-    for assertion in assertions:
-        if assertion.get('type') == 'response_time':
-            assertion['actual_time'] = sent['response_time']
-    assertion_results = execute_assertions(response, assertions)
-    extraction_results, extracted = extract_response_variables(
-        response, resolved.get('extractors') or [])
-    if extracted:
-        executor.scope.variables.update(extracted)
+        output = step_response(result['response_payload'], result['extracted_variables'])
+        runtime_request = result['request']
+        if 'request_body_bytes' in result:
+            runtime_request = {**runtime_request, 'body': result['request_body_bytes'].decode('utf-8', 'replace'),
+                               'body_truncated': False}
+        executor.scope.record_output(node['id'], {'response': output, 'request': runtime_request,
+            'extracted': result['extracted_variables'], 'passed': details['status'] == PASSED})
+        response_display = step_response(display['response_data'], display['extracted_variables'])
+    error = (details.get('error') or {}).get('message')
+    if not error and details['status'] == FAILED:
+        error = '断言未通过或变量提取失败'
+    executor._record(node, details['status'], started=started, error=error,
+        request_info=display['request_data'], response_info=response_display,
+        assertions=display['assertions_results'], extractions=display['extraction_results'],
+        output=details, logs=[line for stage in details['stages'] for line in stage.get('logs', [])])
+    if details.get('deadline_exceeded') or details['status'] == 'CANCELLED':
+        executor.abort_reason = error or '执行超过总时限'
+        return ABORT
+    return executor._fail(error) if details['status'] != PASSED else CONTINUE
 
-    failed_assertions = [item for item in assertion_results if not item['passed']]
-    failed_extractions = [item for item in extraction_results if not item['success']]
-    output = {
-        'status_code': response.status_code,
-        'headers': dict(response.headers),
-        'body': _body_preview(response),
-        'text': (response.text or '')[:4000],
-        'response_time': round(sent['response_time'], 2),
-        'extracted': extracted,
-    }
-    executor.scope.record_output(node['id'], {
-        'response': {'status_code': response.status_code, 'headers': dict(response.headers),
-                     'body': _body_preview(response), 'text': (response.text or '')[:4000]},
-        'request': sent['request'],
-        'response_time': round(sent['response_time'], 2),
-        'extracted': extracted,
-        'passed': not failed_assertions and not failed_extractions,
-    })
 
-    errors = []
-    if failed_assertions:
-        errors.append('断言未通过：' + '、'.join(item['name'] for item in failed_assertions))
-    if failed_extractions:
-        errors.append('变量提取失败：' + '、'.join(
-            item['name'] or item['expression'] for item in failed_extractions))
-    error = '；'.join(errors) or None
-    status = FAILED if error else PASSED
-    executor._record(
-        node, status, started=started, error=error,
-        request_info=sent['request'], response_info=output,
-        assertions=assertion_results,
-        extractions=[{'name': item['name'], 'expression': item['expression'],
-                      'success': item['success'], 'value': item['value'],
-                      'error': item['error']} for item in extraction_results],
-    )
-    if error:
-        return executor._fail(error)
-    return CONTINUE
+def _script_step(executor, node):
+    started = _monotonic()
+    outcome = run_script_step(node['config'], scope=executor.scope,
+        deadline=executor.deadline, cancel_check=executor.cancel_check,
+        authorize_script=execution_authorizer(executor.user,
+            executor.scenario.project_id if executor.scenario else None, resource=executor.scenario),
+        reserved_names=executor.base_urls, metadata={'step_id': node['id']})
+    display = outcome.get('display') or outcome
+    error = (outcome.get('error') or {}).get('message')
+    if outcome.get('output'):
+        executor.scope.record_output(node['id'], outcome['output'])
+    executor._record(node, outcome['status'], started=started, error=error,
+                     output=display, logs=display.get('logs', []))
+    if outcome['status'] == 'CANCELLED' or _monotonic() >= executor.deadline:
+        executor.abort_reason = error or '执行超过总时限'
+        return ABORT
+    return CONTINUE if outcome['status'] in (PASSED, SKIPPED) else executor._fail(error)
 
 
 def _group_step(executor, node):
@@ -613,6 +636,35 @@ def _break_if_step(executor, node):
     return BREAK_LOOP if matched else CONTINUE
 
 
+def _run_iterations(executor, node, items, started):
+    """Share loop control and counters across For and ForEach nodes."""
+    policy = node['config'].get('on_error', 'abort_scenario')
+    iterations_run = 0
+    completed_iterations = 0
+    break_iteration = None
+    for index, item in enumerate(items):
+        guard = executor._check_budget()
+        if guard == ABORT:
+            executor._record(node, ERROR, error=executor.abort_reason, started=started)
+            return ABORT, {}
+        flow = executor._run_loop_body(node, {'index': index, 'item': item}, policy)
+        iterations_run += 1
+        if flow == BREAK_LOOP:
+            # Break If 本身属于当前轮次，但该轮没有完成剩余步骤；分别记录
+            # 已进入轮次和完整完成轮次，避免执行摘要把中断轮次误报为完整循环。
+            break_iteration = index
+            break
+        if flow == ABORT:
+            executor._record(node, ERROR, error=executor.abort_reason, started=started)
+            return ABORT, {}
+        completed_iterations += 1
+    return CONTINUE, {
+        'iterations': iterations_run,
+        'completed_iterations': completed_iterations,
+        'break_iteration': break_iteration,
+    }
+
+
 def _for_step(executor, node):
     started = _monotonic()
     config = node['config']
@@ -631,33 +683,14 @@ def _for_step(executor, node):
         return executor._fail(message)
     count = max(0, min(count, config['max_iterations']))
 
-    policy = config.get('on_error', 'abort_scenario')
-    iterations_run = 0
-    completed_iterations = 0
-    break_iteration = None
-    for index in range(count):
-        guard = executor._check_budget()
-        if guard == ABORT:
-            executor._record(node, ERROR, error=executor.abort_reason, started=started)
-            return ABORT
-        flow = executor._run_loop_body(node, {'index': index, 'item': None}, policy)
-        iterations_run += 1
-        if flow == BREAK_LOOP:
-            # Break If 本身属于当前轮次，但该轮没有完成剩余步骤；分别记录
-            # 已进入轮次和完整完成轮次，避免执行摘要把中断轮次误报为完整循环。
-            break_iteration = index
-            break
-        if flow == ABORT:
-            executor._record(node, ERROR, error=executor.abort_reason, started=started)
-            return ABORT
-        completed_iterations += 1
+    flow, counts = _run_iterations(executor, node, (None for _ in range(count)), started)
+    if flow == ABORT:
+        return ABORT
     executor._record(
         node, PASSED, started=started,
         output={
             'count': count,
-            'iterations': iterations_run,
-            'completed_iterations': completed_iterations,
-            'break_iteration': break_iteration,
+            **counts,
         },
     )
     return CONTINUE
@@ -676,36 +709,17 @@ def _foreach_step(executor, node):
         executor._record(node, ERROR, error=message, started=started)
         return executor._fail(message)
 
-    policy = config.get('on_error', 'abort_scenario')
     limit = min(len(items), config['max_iterations'])
-    iterations_run = 0
-    completed_iterations = 0
-    break_iteration = None
-    for index in range(limit):
-        guard = executor._check_budget()
-        if guard == ABORT:
-            executor._record(node, ERROR, error=executor.abort_reason, started=started)
-            return ABORT
-        flow = executor._run_loop_body(node, {'index': index, 'item': items[index]}, policy)
-        iterations_run += 1
-        if flow == BREAK_LOOP:
-            # Break If 本身属于当前轮次，但该轮没有完成剩余步骤；分别记录
-            # 已进入轮次和完整完成轮次，避免执行摘要把中断轮次误报为完整循环。
-            break_iteration = index
-            break
-        if flow == ABORT:
-            executor._record(node, ERROR, error=executor.abort_reason, started=started)
-            return ABORT
-        completed_iterations += 1
+    flow, counts = _run_iterations(executor, node, (items[index] for index in range(limit)), started)
+    if flow == ABORT:
+        return ABORT
     executor._record(
         node, PASSED, started=started,
         output={
             'array_expression': config['array_expression'],
             'items': list(items),
             'item_count': len(items),
-            'iterations': iterations_run,
-            'completed_iterations': completed_iterations,
-            'break_iteration': break_iteration,
+            **counts,
         },
     )
     return CONTINUE
@@ -756,9 +770,16 @@ def _scenario_ref_step(executor, node):
         scenario=target,
         user=executor.user,
         scope=child_scope,
+        deadline=executor.deadline,
     )
 
+    prior = {key: getattr(executor.recorder, key) for key in ('passed', 'failed')}
     outcome = child.run()
+    outcome['passed'] -= prior['passed']
+    outcome['failed'] -= prior['failed']
+    if _monotonic() >= executor.deadline or executor.cancel_check and executor.cancel_check():
+        executor.abort_reason = '执行已取消或超过总时限'
+        return ABORT
     if outcome['failed'] or outcome['error']:
         message = outcome['error'] or '引用场景执行失败'
         executor._record(node, FAILED, error=message, started=started,
@@ -767,7 +788,7 @@ def _scenario_ref_step(executor, node):
 
     try:
         for name, expression in (config.get('output_mapping') or {}).items():
-            executor.scope.variables[name] = child.scope.resolve_string(expression)
+            executor.scope.variables[name] = deepcopy(child.scope.resolve_string(expression))
     except VariableResolutionError as exc:
         executor._record(node, ERROR, error=str(exc), started=started)
         return executor._fail(str(exc))
@@ -853,6 +874,7 @@ def _load_database_connection(executor, connection_id):
 
 STEP_HANDLERS = {
     'http': _http_step,
+    'script': _script_step,
     'group': _group_step,
     'wait': _wait_step,
     'break_if': _break_if_step,
@@ -913,7 +935,7 @@ def execute_scenario_tree(scenario, environment, user, execution=None, cancel_ch
     Returns the same shape as ``utils.execute_scenario_case`` so suite, task and
     MCP callers do not need a separate branch.
     """
-    from .environment_resolver import EnvironmentResolver
+    from .request_spec import EnvironmentResolver
 
     if execution is None:
         execution = TestExecution.objects.create(
@@ -932,11 +954,14 @@ def execute_scenario_tree(scenario, environment, user, execution=None, cancel_ch
         execution.total_requests = 0
         execution.save()
 
+    recorder = ExecutionRecorder(execution)
+    if not scenario.steps.filter(enabled=True).exists():
+        return _finish(execution, recorder, message='场景未包含启用的步骤，无法执行')
     try:
         snapshot = EnvironmentResolver.snapshot(
-            environment, user=user, project_id=scenario.project_id)
+            environment, user=user, project_id=scenario.project_id, require_base_url=False)
     except ValidationError as exc:
-        return _finish(execution, [], message=_validation_message(exc))
+        return _finish(execution, recorder, message=_validation_message(exc))
 
     # The run snapshot is what the execution is judged against; later edits to
     # the environment do not retroactively change a finished report.
@@ -954,10 +979,9 @@ def execute_scenario_tree(scenario, environment, user, execution=None, cancel_ch
         if node.get('type') not in RUNNABLE_TYPES
     })
     if unsupported:
-        return _finish(execution, [], message=(
+        return _finish(execution, recorder, message=(
             '以下步骤类型当前无法执行：' + '、'.join(str(item) for item in unsupported)))
 
-    recorder = ExecutionRecorder(execution)
     executor = ScenarioExecutor(
         nodes=nodes,
         environment=snapshot,
@@ -970,47 +994,39 @@ def execute_scenario_tree(scenario, environment, user, execution=None, cancel_ch
         user=user,
     )
     try:
-        outcome = executor.run()
+        with execution_heartbeat(execution.pk):
+            outcome = executor.run()
     except Exception as exc:  # noqa: BLE001 - a crash must still close the record
-        return _finish(execution, recorder.results, message=f'场景执行异常：{exc}')
+        return _finish(execution, recorder, message=f'场景执行异常：{exc}')
 
-    return _finish(execution, recorder.results, outcome=outcome)
+    return _finish(execution, recorder, outcome=outcome)
 
 
-def _finish(execution, results, *, outcome=None, message=''):
+def _finish(execution, recorder, *, outcome=None, message=''):
     execution.refresh_from_db(fields=['cancel_requested'])
     execution.end_time = timezone.now()
     cancelled = execution.cancel_requested
     if outcome is None:
         execution.status = 'CANCELLED' if cancelled else FAILED
         execution.conclusion = 'CANCELLED' if cancelled else FAILED
-        execution.passed_requests = 0
-        execution.failed_requests = 0
-        execution.total_requests = 0
     else:
-        execution.passed_requests = outcome['request_passed']
-        execution.failed_requests = outcome['request_failed']
-        execution.total_requests = outcome['request_total']
         message = outcome['error']
         if cancelled:
             # A cancelled run finished, but it is not a green test.
             execution.status = 'CANCELLED'
             execution.conclusion = 'CANCELLED'
-        elif outcome['failed'] == 0 and outcome['total']:
+        elif outcome['failed'] == 0 and outcome['total'] and not outcome['error']:
             execution.status = 'COMPLETED'
             execution.conclusion = 'PASSED'
         else:
             execution.status = 'COMPLETED'
             execution.conclusion = FAILED
             message = message or '存在失败的步骤'
-    summary = ExecutionRecorder(execution=None)
-    summary.results = list(results)
-    summary.passed = sum(1 for item in results if item.get('status') == PASSED)
-    summary.failed = sum(1 for item in results if item.get('status') in (FAILED, ERROR))
-    summary.skipped = sum(1 for item in results if item.get('status') == SKIPPED)
-    summary.request_passed = execution.passed_requests
-    summary.request_failed = execution.failed_requests
-    execution.results = summary.summary(error=message)
+    execution.passed_requests = recorder.request_passed
+    execution.failed_requests = recorder.request_failed
+    execution.total_requests = recorder.request_passed + recorder.request_failed
+    execution.skipped_steps = recorder.skipped
+    execution.results = recorder.summary(error=message)
     execution.save()
     return {
         'success': execution.conclusion == 'PASSED',
@@ -1020,6 +1036,6 @@ def _finish(execution, results, *, outcome=None, message=''):
         'passed_count': execution.passed_requests,
         'failed_count': execution.failed_requests,
         'total_count': execution.total_requests,
-        'results': list(results),
+        'results': list(recorder.results),
         'error': message,
     }

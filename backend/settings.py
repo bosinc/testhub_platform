@@ -3,12 +3,37 @@
 from pathlib import Path
 from decouple import config
 import os
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def parse_csv(value):
     return [item.strip() for item in value.split(',') if item.strip()]
+
+
+# ==================== API 测试脚本运行器 ====================
+# 脚本执行默认可用。生产镜像通过 SCRIPT_ISOLATED_ROOT 提供独立运行环境，
+# 未配置时直接使用当前应用进程的解释器运行
+SCRIPT_CONCURRENCY = config('SCRIPT_CONCURRENCY', default=4, cast=int)
+if not 1 <= SCRIPT_CONCURRENCY <= 32:
+    raise ImproperlyConfigured('SCRIPT_CONCURRENCY 必须在 1-32 之间')
+
+SCRIPT_STAGE_TIMEOUT_SECONDS = config('SCRIPT_STAGE_TIMEOUT_SECONDS', default=3, cast=float)
+SCRIPT_QUEUE_TIMEOUT_SECONDS = config('SCRIPT_QUEUE_TIMEOUT_SECONDS', default=2, cast=float)
+SCRIPT_RSS_LIMIT_BYTES = config('SCRIPT_RSS_LIMIT_BYTES', default=256 * 1024 * 1024, cast=int)
+for _name, _value in (
+    ('SCRIPT_STAGE_TIMEOUT_SECONDS', SCRIPT_STAGE_TIMEOUT_SECONDS),
+    ('SCRIPT_QUEUE_TIMEOUT_SECONDS', SCRIPT_QUEUE_TIMEOUT_SECONDS),
+    ('SCRIPT_RSS_LIMIT_BYTES', SCRIPT_RSS_LIMIT_BYTES),
+):
+    if _value <= 0:
+        raise ImproperlyConfigured(f'{_name} must be positive')
+if SCRIPT_QUEUE_TIMEOUT_SECONDS > SCRIPT_STAGE_TIMEOUT_SECONDS:
+    raise ImproperlyConfigured('SCRIPT_QUEUE_TIMEOUT_SECONDS 不能大于 SCRIPT_STAGE_TIMEOUT_SECONDS')
+
+# 隔离运行环境的只读文件系统根，由 Docker 镜像准备。留空则用当前解释器直接运行。
+SCRIPT_ISOLATED_ROOT = config('SCRIPT_ISOLATED_ROOT', default='')
 
 SECRET_KEY = config('SECRET_KEY', default='django-insecure-your-secret-key-here')
 
@@ -378,7 +403,7 @@ CACHES = {
 }
 
 # Email Configuration
-EMAIL_BACKEND = 'apps.api_testing.custom_email_backend.CustomEmailBackend'
+EMAIL_BACKEND = 'apps.core.email_backend.EmailBackend'
 EMAIL_HOST = config('EMAIL_HOST', default='smtp.gmail.com')
 EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)

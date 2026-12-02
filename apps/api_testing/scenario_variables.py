@@ -15,11 +15,12 @@ typo must fail the step, not produce a request against a wrong URL. Text that
 must keep its braces is written with a leading backslash: ``\\{{ name }}``.
 
 ``${...}`` dynamic functions are still handled downstream by
-``apps.api_testing.variable_resolver``.
+``apps.core.variable_resolver``.
 """
 
 import json
 import re
+from copy import deepcopy
 
 MISSING = object()
 
@@ -69,8 +70,8 @@ class VariableScope:
     """
 
     def __init__(self, *, environment=None, variables=None, path=()):
-        self.environment = dict(environment or {})
-        self.variables = dict(variables or {})
+        self.environment = deepcopy(environment or {})
+        self.variables = deepcopy(variables or {})
         self.outputs = {}
         self.path = tuple(path)
         self.loop_stack = []
@@ -86,21 +87,25 @@ class VariableScope:
     def spawn(self, invocation_id, *, variables=None):
         """Return a scope one call level deeper.
 
-        Step outputs are always shared, so a referenced scenario can still be
-        addressed from its caller; ``variables`` starts a fresh run-variable set
-        when given, which is what a scenario reference needs.
+        Environment and prior outputs are copied for this call. Run variables
+        are shared unless ``variables`` provides the child scenario's own set.
         """
         scope = VariableScope.__new__(VariableScope)
-        scope.environment = self.environment
-        scope.variables = self.variables if variables is None else dict(variables)
-        scope.outputs = self.outputs
+        scope.environment = deepcopy(self.environment)
+        scope.variables = self.variables if variables is None else deepcopy(variables)
+        scope.outputs = deepcopy(self.outputs)
         scope.path = self.path + (str(invocation_id),)
         scope.loop_stack = list(self.loop_stack)
         scope.step_reference_map = dict(self.step_reference_map)
         return scope
 
     def record_output(self, step_id, output):
-        self.outputs['/'.join(self.path + (str(step_id),))] = output
+        self.outputs['/'.join(self.path + (str(step_id),))] = deepcopy(output)
+
+    def clear_outputs(self, step_ids):
+        prefixes = ['/'.join(self.path + (str(step_id),)) for step_id in step_ids]
+        self.outputs = {key: value for key, value in self.outputs.items()
+                        if not any(key == prefix or key.startswith(prefix + '/') for prefix in prefixes)}
 
     def _output_paths(self, step_id):
         """Search the current call path first, then its ancestors."""
@@ -187,17 +192,3 @@ class VariableScope:
             return _as_text(self.require(match.group(2)))
 
         return PLACEHOLDER.sub(replace, text)
-
-
-def resolve_value(value, scope):
-    return scope.resolve_value(value)
-
-
-def resolve_text(text, scope):
-    return scope.render_text(text)
-
-
-def expression_names(expression):
-    """Return the placeholder paths inside a template, for validation helpers."""
-    return [match.group(2) for match in PLACEHOLDER.finditer(expression or '')
-            if not match.group(1)]

@@ -26,10 +26,11 @@ from .database_service import (
     resolve_connection_params,
     test_connection,
 )
-from .environment_resolver import EnvironmentResolver, environment_variables
+from .request_spec import EnvironmentResolver, environment_variables
 from .models import ApiProject, DatabaseConnection, ScenarioStep
 from .views import StandardPagination
-from .operation_logger import log_operation
+from .utils import log_operation
+from .script_authorization import accessible_projects
 
 # Changing any of these makes a stored password a value for a different
 # server, so the caller must resend it.
@@ -38,10 +39,6 @@ IDENTITY_FIELDS = ('db_type', 'host', 'port', 'username')
 
 def _error(field, message):
     raise ValidationError({'errors': {field: [message]}})
-
-
-def accessible_projects(user):
-    return ApiProject.objects.filter(Q(owner=user) | Q(members=user)).distinct()
 
 
 def can_access_project(user, project_id):
@@ -54,7 +51,19 @@ def _require_project_owner(user, project):
         raise PermissionDenied('只有项目负责人可以配置项目级数据库连接')
 
 
-class DatabaseConnectionSerializer(serializers.ModelSerializer):
+class DatabaseConnectionFieldValidation:
+    def validate_db_type(self, value):
+        if value not in DB_TYPES:
+            _error('db_type', '数据库类型必须是 mysql 或 postgresql')
+        return value
+
+    def validate_port(self, value):
+        if value is not None and not 1 <= value <= 65535:
+            _error('port', '端口必须是 1..65535 的整数')
+        return value
+
+
+class DatabaseConnectionSerializer(DatabaseConnectionFieldValidation, serializers.ModelSerializer):
     created_by = serializers.SerializerMethodField()
     project_name = serializers.CharField(source='project.name', read_only=True)
     has_password = serializers.BooleanField(read_only=True)
@@ -104,15 +113,6 @@ class DatabaseConnectionSerializer(serializers.ModelSerializer):
             _error('name', '同一范围内已存在同名连接')
         return name
 
-    def validate_db_type(self, value):
-        if value not in DB_TYPES:
-            _error('db_type', '数据库类型必须是 mysql 或 postgresql')
-        return value
-
-    def validate_port(self, value):
-        if value is not None and not 1 <= value <= 65535:
-            _error('port', '端口必须是 1..65535 的整数')
-        return value
 
     def validate(self, attrs):
         request = self.context.get('request')
@@ -196,7 +196,7 @@ class DatabaseConnectionSerializer(serializers.ModelSerializer):
             raise
 
 
-class TestConnectionSerializer(serializers.Serializer):
+class TestConnectionSerializer(DatabaseConnectionFieldValidation, serializers.Serializer):
     id = serializers.IntegerField(required=False)
     project = serializers.IntegerField(required=False)
     db_type = serializers.CharField()
@@ -207,15 +207,6 @@ class TestConnectionSerializer(serializers.Serializer):
     database = serializers.CharField(required=False, allow_blank=True, default='')
     environment_id = serializers.IntegerField(required=False, allow_null=True)
 
-    def validate_db_type(self, value):
-        if value not in DB_TYPES:
-            _error('db_type', '数据库类型必须是 mysql 或 postgresql')
-        return value
-
-    def validate_port(self, value):
-        if value is not None and not 1 <= value <= 65535:
-            _error('port', '端口必须是 1..65535 的整数')
-        return value
 
 
 def _draft_value(draft, key):

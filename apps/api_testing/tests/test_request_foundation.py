@@ -8,18 +8,15 @@ from unittest.mock import Mock, patch
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.db import migrations
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
-from apps.api_testing.environment_resolver import (
-    EnvironmentResolver, build_request_url, resolve_request_base, validate_base_url,
-    validate_extra_base_urls,
+from apps.api_testing.request_spec import (
+    REQUEST_FIELDS, EnvironmentResolver, build_request_url, normalize_request,
+    request_from_model, resolve_request_base, validate_base_url, validate_extra_base_urls,
 )
-from apps.api_testing.models import ApiProject, ApiRequest, Environment
-from apps.api_testing.request_dto import (
-    REQUEST_FIELDS, normalize_request, request_from_model,
-)
-from apps.api_testing.request_executor import resolve_scoped_request
+from apps.api_testing.models import ApiCollection, ApiProject, ApiRequest, Environment
+from apps.api_testing.request_transport import resolve_scoped_request
 from apps.api_testing.serializers import ApiRequestSerializer, EnvironmentSerializer
 
 
@@ -39,7 +36,7 @@ class RequestDTOTests(SimpleTestCase):
     def test_fields_defaults_and_detached_normalization(self):
         self.assertEqual(REQUEST_FIELDS, (
             'method', 'url', 'request_type', 'headers', 'params', 'path_params',
-            'body', 'auth', 'scripts', 'assertions', 'extractors', 'settings',
+            'body', 'auth', 'scripts', 'script_language', 'assertions', 'extractors', 'settings',
         ))
         result = normalize_request({})
         self.assertEqual(set(result), set(REQUEST_FIELDS))
@@ -185,7 +182,7 @@ class RequestDTOTests(SimpleTestCase):
             self.assert_invalid({'settings': settings})
 
     def test_scripts_and_rule_lists_are_detached_and_strict(self):
-        source = {'scripts': {'pre_request': 'pre()', 'post_request': 'post()'},
+        source = {'script_language': 'python', 'scripts': {'pre_request': 'pre()', 'post_request': 'post()'},
                   'assertions': [{'type': 'status', 'enabled': False, 'expected': 200}],
                   'extractors': [{'name': 'token', 'path': '$.token', 'enabled': True}]}
         dto = normalize_request(source)
@@ -199,7 +196,7 @@ class RequestDTOTests(SimpleTestCase):
 
     def test_model_projection_and_overrides(self):
         obj = ApiRequest(name='original', url='/users/{id}', path_params=[entry('id', 'a')],
-                         pre_request_script='pre()', post_request_script='post()')
+                         scripts={'pre_request': 'pre()', 'post_request': 'post()'})
         dto = request_from_model(obj, {'method': 'POST', 'params': [entry('q', '1')]})
         self.assertEqual(set(dto), set(REQUEST_FIELDS))
         self.assertEqual(dto['scripts'], {'pre_request': 'pre()', 'post_request': 'post()'})
@@ -523,9 +520,25 @@ class EnvironmentResolverTests(SimpleTestCase):
                 EnvironmentResolver.snapshot(invalid, user=self.user)
 
 
-class FoundationSerializerTests(SimpleTestCase):
+class FoundationSerializerTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username='foundation-author')
+        self.project = ApiProject.objects.create(name='test', owner=self.user, project_type='HTTP')
+        self.collection = ApiCollection.objects.create(name='test', project=self.project)
+
+    def request_serializer(self, *args, **kwargs):
+        kwargs['context'] = {'request': SimpleNamespace(user=self.user)}
+        if args and isinstance(args[0], ApiRequest):
+            args[0].collection = self.collection
+        if 'data' in kwargs:
+            kwargs['data'] = dict(kwargs['data'])
+            if not args:
+                kwargs['data']['collection'] = self.collection.pk
+                kwargs['data'].setdefault('script_language', 'python')
+        return ApiRequestSerializer(*args, **kwargs)
+
     def test_serializer_normalizes_all_request_fields(self):
-        serializer = ApiRequestSerializer(data={
+        serializer = self.request_serializer(data={
             'name': 'test', 'url': '/users/{id}', 'path_params': [entry('id', 1)],
             'params': [entry('q', 'one'), entry('q', 'two', enabled=False)],
             'scripts': {'pre_request': 'pre()', 'post_request': 'post()'},
@@ -535,9 +548,7 @@ class FoundationSerializerTests(SimpleTestCase):
         self.assertEqual(serializer.validated_data['headers'], [])
         self.assertEqual(len(serializer.validated_data['params']), 2)
         self.assertEqual(serializer.validated_data['settings']['connect_timeout'], 5)
-        self.assertEqual(serializer.validated_data['pre_request_script'], 'pre()')
-        self.assertEqual(serializer.validated_data['post_request_script'], 'post()')
-        self.assertNotIn('scripts', serializer.validated_data)
+        self.assertEqual(serializer.validated_data['scripts'], {'pre_request': 'pre()', 'post_request': 'post()'})
 
     def test_serializer_rejects_legacy_lists_body_auth_settings_and_absolute_url(self):
         for change in ({'headers': {}}, {'params': {}}, {'path_params': {}},
@@ -545,42 +556,37 @@ class FoundationSerializerTests(SimpleTestCase):
                        {'auth': {'type': 'none', 'password': 'unused'}},
                        {'settings': {'timeout': True}}, {'url': 'https://example.com/a'}, {'url': 12}):
             with self.subTest(change=change):
-                serializer = ApiRequestSerializer(data={'name': 'test', 'url': '/', **change})
+                serializer = self.request_serializer(data={'name': 'test', 'url': '/', **change})
                 self.assertFalse(serializer.is_valid())
                 self.assertIn('errors', serializer.errors)
 
     def test_serializer_partial_update_preserves_other_fields_and_projects_scripts(self):
-        obj = ApiRequest(name='test', url='/users', pre_request_script='old_pre()', post_request_script='old_post()')
-        serializer = ApiRequestSerializer(obj, data={'scripts': {'pre_request': 'new_pre()'},
+        obj = ApiRequest(name='test', url='/users', scripts={'pre_request': 'old_pre()', 'post_request': 'old_post()'})
+        serializer = self.request_serializer(obj, data={'scripts': {'pre_request': 'new_pre()'},
                                                     'settings': {'timeout': 10}}, partial=True)
         self.assertTrue(serializer.is_valid(), serializer.errors)
-        self.assertEqual(serializer.validated_data['pre_request_script'], 'new_pre()')
-        self.assertEqual(serializer.validated_data['post_request_script'], 'old_post()')
+        self.assertEqual(serializer.validated_data['scripts'], {'pre_request': 'new_pre()', 'post_request': 'old_post()'})
         self.assertNotIn('headers', serializer.validated_data)
         self.assertEqual(serializer.validated_data['settings']['timeout'], 10)
-        conflict = ApiRequestSerializer(obj, data={'scripts': {'pre_request': 'one'},
-                                                 'pre_request_script': 'two'}, partial=True)
-        self.assertFalse(conflict.is_valid())
-        self.assertIn('errors', conflict.errors)
 
     def test_serializer_output_includes_dto_defaults_and_script_projection(self):
         user = get_user_model()(pk=1, username='tester')
-        obj = ApiRequest(name='test', url='/users', created_by=user, pre_request_script='pre()')
-        data = ApiRequestSerializer(obj).data
+        obj = ApiRequest(name='test', url='/users', created_by=user,
+                         scripts={'pre_request': 'pre()', 'post_request': ''})
+        data = self.request_serializer(obj).data
         self.assertEqual(data['scripts'], {'pre_request': 'pre()', 'post_request': ''})
         self.assertEqual(data['settings']['timeout'], 30)
         self.assertIn('path_params', data)
 
     def test_serializer_reads_and_updates_requests_with_unfinished_path_value(self):
-        obj = ApiRequest(name='draft', url='/users/{id}', path_params=[entry('id', '')],
-                         pre_request_script='')
-        data = ApiRequestSerializer(obj).data
+        obj = ApiRequest(name='draft', url='/users/{id}', path_params=[entry('id', '')], scripts={})
+        data = self.request_serializer(obj).data
         self.assertEqual(data['path_params'][0]['value'], '')
 
-        rename = ApiRequestSerializer(obj, data={'name': 'renamed'}, partial=True)
+        rename = self.request_serializer(obj, data={'name': 'renamed'}, partial=True)
         self.assertTrue(rename.is_valid(), rename.errors)
 
-        update = ApiRequestSerializer(obj, data={'path_params': [entry('id', '')]}, partial=True)
+        update = self.request_serializer(obj, data={'path_params': [entry('id', '')]}, partial=True)
         self.assertTrue(update.is_valid(), update.errors)
         self.assertEqual(update.validated_data['path_params'][0]['value'], '')
 

@@ -177,6 +177,9 @@ class VariableResolver:
         
         # 调用对应函数
         if func_name in self.functions:
+            # 时间函数直接接收参数，数据工厂适配器另外需要函数名。
+            if func_name in {'timestamp', 'timestamp_sec', 'datetime', 'date', 'time', 'date_offset'}:
+                return self.functions[func_name](*args)
             return self.functions[func_name](func_name, args)
         else:
             raise ValueError(f"未知函数: {func_name}")

@@ -10,14 +10,13 @@ import json
 from copy import deepcopy
 from uuid import UUID, uuid4
 
-from django.db import transaction
-from django.db.models import Q
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
-from .models import ApiProject, ApiRequest, DatabaseConnection, ScenarioCase, ScenarioStep
-from .request_dto import request_from_model
+from .models import ApiRequest, DatabaseConnection, ScenarioCase, ScenarioStep
+from .request_spec import request_from_model
 from .scenario_definition import clone_definition, validate_definition
 from .step_registry import STEP_REGISTRY, StepValidationError
+from .script_authorization import accessible_projects, locked_ownership_write, project_access
 
 MAX_REFERENCE_DEPTH = 8
 EXECUTION_CONFIG_DEFAULTS = {'total_timeout_ms': 600000, 'on_error': 'stop'}
@@ -29,10 +28,7 @@ def _error(field, message):
 
 
 def _can_access_project(user, project_id):
-    if user is None or not getattr(user, 'is_authenticated', False):
-        return False
-    return ApiProject.objects.filter(pk=project_id).filter(
-        Q(owner=user) | Q(members=user)).exists()
+    return accessible_projects(user).filter(pk=project_id).exists()
 
 
 def _as_int(value):
@@ -204,54 +200,54 @@ def validate_only(scenario, steps, *, user):
     return nodes
 
 
-@transaction.atomic
 def save_definition(scenario, steps, *, user, variables=None, execution_config=None):
     """Validate and persist the whole definition atomically.
 
     Concurrent saves are serialized by the scenario row lock; the last
     successful save wins, as the plan requires no version comparison.
     """
-    scenario = ScenarioCase.objects.select_for_update().get(pk=scenario.pk)
-    nodes = validate_only(scenario, steps, user=user)
-    updates = []
-    if variables is not None:
-        scenario.variables = normalize_variables(variables)
-        updates.append('variables')
-    if execution_config is not None:
-        scenario.execution_config = normalize_execution_config(execution_config)
-        updates.append('execution_config')
-    if updates:
-        scenario.save(update_fields=updates)
+    with locked_ownership_write(scenario, {}) as scenario:
+        nodes = validate_only(scenario, steps, user=user)
+        project_access(user, scenario.project_id)
+        updates = []
+        if variables is not None:
+            scenario.variables = normalize_variables(variables)
+            updates.append('variables')
+        if execution_config is not None:
+            scenario.execution_config = normalize_execution_config(execution_config)
+            updates.append('execution_config')
+        if updates:
+            scenario.save(update_fields=updates)
 
-    existing = {str(step.id): step for step in scenario.steps.all()}
-    next_reference_id = max((step.reference_id for step in existing.values()), default=0) + 1
-    keep = []
-    # Two passes: rows must exist before a parent foreign key can point at them.
-    for node in nodes:
-        keep.append(node['id'])
-        step = existing.get(node['id'])
-        fields = {
-            'reference_id': step.reference_id if step is not None else next_reference_id,
-            'position': node['position'], 'type': node['type'], 'name': node['name'],
-            'enabled': node['enabled'], 'config': node['config'],
-            'source_type': node['source_type'], 'source_id': node['source_id'],
-        }
-        if step is None:
-            next_reference_id += 1
-        if step is None:
-            ScenarioStep.objects.create(id=UUID(node['id']), scenario_case=scenario, **fields)
-        else:
-            for field, value in fields.items():
-                setattr(step, field, value)
-            step.save(update_fields=list(fields))
-    # Reparent retained nodes before deleting old containers, otherwise the
-    # parent's CASCADE would also delete children moved elsewhere in this save.
-    for node in nodes:
-        parent = node['parent']
-        ScenarioStep.objects.filter(pk=node['id']).update(
-            parent_id=parent if parent else None)
-    scenario.steps.exclude(id__in=keep).delete()
-    return load_definition(scenario)
+        existing = {str(step.id): step for step in scenario.steps.all()}
+        next_reference_id = max((step.reference_id for step in existing.values()), default=0) + 1
+        keep = []
+        # Two passes: rows must exist before a parent foreign key can point at them.
+        for node in nodes:
+            keep.append(node['id'])
+            step = existing.get(node['id'])
+            fields = {
+                'reference_id': step.reference_id if step is not None else next_reference_id,
+                'position': node['position'], 'type': node['type'], 'name': node['name'],
+                'enabled': node['enabled'], 'config': node['config'],
+                'source_type': node['source_type'], 'source_id': node['source_id'],
+            }
+            if step is None:
+                next_reference_id += 1
+            if step is None:
+                ScenarioStep.objects.create(id=UUID(node['id']), scenario_case=scenario, **fields)
+            else:
+                for field, value in fields.items():
+                    setattr(step, field, value)
+                step.save(update_fields=list(fields))
+        # Reparent retained nodes before deleting old containers, otherwise the
+        # parent's CASCADE would also delete children moved elsewhere in this save.
+        for node in nodes:
+            parent = node['parent']
+            ScenarioStep.objects.filter(pk=node['id']).update(
+                parent_id=parent if parent else None)
+        scenario.steps.exclude(id__in=keep).delete()
+        return load_definition(scenario)
 
 
 def _sibling_position(scenario, parent_id):
@@ -335,7 +331,12 @@ def sync_from_source(step, *, user, overwrite_name=False):
         request = resolve_source(step.scenario_case, 'api_request', step.source_id, user=user)
         step.name = request.name[:255]
         fields.append('name')
-    step.save(update_fields=fields)
+    # Persist through the same locked definition writer as ordinary edits.
+    nodes = load_definition(step.scenario_case)
+    for node in nodes:
+        if node['id'] == str(step.pk):
+            node['config'], node['name'] = step.config, step.name
+    save_definition(step.scenario_case, nodes, user=user)
     return step
 
 

@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from ..importers import parse_collection
+from ..collection_io import parse_collection
 
 
 def entry(key, value='', enabled=True, kind='string', description=''):
@@ -347,12 +347,31 @@ class CollectionImportParserTests(unittest.TestCase):
                                                'request': {'url': '/users', 'protocolProfileBehavior': {'strictSSL': True}}},
                                               {'name': 'No auth', 'request': {'url': '/public', 'auth': {'type': 'noauth'}}}]}]})
         self.assertEqual(items[0]['auth'], {'type': 'bearer', 'token': '{{token}}'})
-        self.assertEqual(items[0]['scripts']['pre_request'], 'collection();\nfolder();\nrequest();')
-        self.assertEqual(items[0]['scripts']['post_request'], 'pm.test("ok", () => {});')
+        self.assertEqual(items[0]['script_language'], 'javascript')
+        self.assertEqual(items[0]['scripts'], {
+            'pre_request': 'collection();\nfolder();\nrequest();',
+            'post_request': 'pm.test("ok", () => {});',
+        })
         self.assertEqual(items[0]['settings'], {'verify_ssl': True, 'timeout': 1.5,
                                               'connect_timeout': 5, 'follow_redirects': True})
         self.assertEqual(items[1]['auth'], {'type': 'none'})
-        self.assertIn('兼容性', ' '.join(items[0]['warnings']))
+        self.assertIn('Postman JavaScript 源码已按请求前、请求后两个阶段合并保留。', items[0]['warnings'])
+
+    def test_postman_events_without_inline_source_only_affect_preview(self):
+        events = [
+            {'listen': 'prerequest', 'disabled': True, 'script': {'exec': ['disabled();']}},
+            {'listen': 'prerequest', 'script': {'exec': ['', '  ']}},
+            {'listen': 'test', 'script': {'src': 'external.js', 'exec': None}},
+            {'listen': 'test', 'script': {'exec': ['partial();', None]}},
+            {'listen': 'test', 'script': None},
+        ]
+        item = self.postman({'url': '/users', 'event': events})
+        self.assertEqual(item['script_language'], 'python')
+        self.assertEqual(item['scripts'], {'pre_request': '', 'post_request': ''})
+        self.assertEqual(item['source_meta']['events'], events)
+        warnings = ' '.join(item['warnings'])
+        self.assertIn('外部脚本不会读取或下载', warnings)
+        self.assertIn('脚本源码格式无效', warnings)
 
     def test_unsupported_postman_auth_body_event_settings_warn_and_keep_source(self):
         item = self.postman({'url': '/users', 'auth': {'type': 'oauth2', 'oauth2': [{'key': 'scope', 'value': 'read'}]},
@@ -457,7 +476,7 @@ if os.environ.get('DJANGO_SETTINGS_MODULE'):
 
     from ..models import ApiCollection, ApiProject, ApiRequest
     from ..views import ApiRequestViewSet, ApiCollectionViewSet
-    from ..request_dto import REQUEST_FIELDS, normalize_request
+    from ..request_spec import REQUEST_FIELDS, normalize_request
 
     class CollectionImportPreviewTests(SimpleTestCase):
         def test_supported_import_items_pass_the_actual_strict_dto(self):
@@ -494,6 +513,7 @@ if os.environ.get('DJANGO_SETTINGS_MODULE'):
             force_authenticate(request, user=user)
             response = view(request)
             self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data['format'], 'openapi')
             self.assertEqual(response.data['total'], 1)
             imported_item = response.data['groups'][0]['items'][0]
             self.assertEqual(imported_item['method'], 'GET')
@@ -511,10 +531,12 @@ if os.environ.get('DJANGO_SETTINGS_MODULE'):
                 ]},
             }}]}
             request = APIRequestFactory().post('/api/api-testing/requests/import-preview/', {
-                'file': SimpleUploadedFile('upload.json', json.dumps(document).encode())}, format='multipart')
+                'file': SimpleUploadedFile('upload.json', json.dumps(document).encode()),
+                'format': 'openapi'}, format='multipart')
             force_authenticate(request, user=SimpleNamespace(is_authenticated=True, is_anonymous=False))
             response = ApiRequestViewSet.as_view({'post': 'import_preview'})(request)
             self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data['format'], 'postman')
             item = response.data['groups'][0]['items'][0]
             self.assertTrue(item['blocking_errors'])
             self.assertEqual(item['environment_suggestions'], [{'base_url': 'https://api.example.test'}])
@@ -526,34 +548,75 @@ if os.environ.get('DJANGO_SETTINGS_MODULE'):
                 name='API project', project_type='HTTP', status='NOT_STARTED', owner=self.user)
             self.root = ApiCollection.objects.create(name='Root', project=self.project)
 
-        def test_export_includes_root_requests_and_nested_collection_requests(self):
+        def export(self, **options):
+            request = APIRequestFactory().get(f'/api/api-testing/collections/{self.root.id}/export/', options)
+            force_authenticate(request, user=self.user)
+            return ApiCollectionViewSet.as_view({'get': 'export_collection'})(request, pk=self.root.id)
+
+        def test_export_openapi_includes_root_and_nested_requests(self):
             child = ApiCollection.objects.create(name='Child', project=self.project, parent=self.root)
             ApiRequest.objects.create(collection=self.root, name='Root request', method='GET', url='/root',
-                                      params=[entry('page', '1')], headers=[entry('X-Test', 'yes')], created_by=self.user)
-            ApiRequest.objects.create(collection=self.root, name='Request with path variable', method='GET',
-                                      url='/forms/{userId}/list', path_params=[entry('userId', enabled=False)],
-                                      params=[entry('page', '1')], created_by=self.user)
+                                      params=[entry('page', '1'), entry('page', '2'), entry('unused', enabled=False)],
+                                      headers=[entry('X-Test', 'yes'), entry('Authorization', 'private-authorization')],
+                                      auth={'type': 'bearer', 'token': 'private-token'}, created_by=self.user)
+            ApiRequest.objects.create(collection=self.root, name='Path variable', method='GET',
+                                      url='/forms/{userId}/list', path_params=[entry('userId', 'alice')],
+                                      created_by=self.user)
             ApiRequest.objects.create(collection=child, name='Child request', method='POST', url='/child',
                                       body={'type': 'json', 'data': {'ok': True}}, created_by=self.user)
-            request = APIRequestFactory().get(f'/api/api-testing/collections/{self.root.id}/export/')
-            force_authenticate(request, user=self.user)
-            response = ApiCollectionViewSet.as_view({'get': 'export_collection'})(request, pk=self.root.id)
+            response = self.export()
             self.assertEqual(response.status_code, 200)
-            self.assertIn('Root.postman_collection.json', response.headers['Content-Disposition'])
-            payload = json.loads(response.content)
-            self.assertEqual(payload['info']['name'], 'Root')
-            self.assertEqual(payload['item'][0]['name'], 'Root request')
-            exported_url = payload['item'][0]['request']['url']
-            self.assertEqual(exported_url['raw'], '/root')
-            self.assertEqual(exported_url['path'], ['root'])
-            self.assertEqual(exported_url['query'], [{'key': 'page', 'value': '1', 'description': '', 'disabled': False}])
-            path_variable_url = payload['item'][1]['request']['url']
-            self.assertEqual(path_variable_url['raw'], '/forms/{userId}/list')
-            self.assertEqual(path_variable_url['path'], ['forms', '{userId}', 'list'])
-            self.assertEqual(path_variable_url['query'], [{'key': 'page', 'value': '1', 'description': '', 'disabled': False}])
-            self.assertEqual(path_variable_url['variable'], [{'key': 'userId', 'value': '', 'description': '', 'disabled': True}])
-            self.assertEqual(payload['item'][2]['name'], 'Child')
-            self.assertEqual(payload['item'][2]['item'][0]['name'], 'Child request')
+            self.assertIn('Root.openapi.json', response.headers['Content-Disposition'])
+            self.assertNotIn(b'private-token', response.content)
+            self.assertNotIn(b'private-authorization', response.content)
+            document = json.loads(response.content)
+            self.assertEqual(document['openapi'], '3.1.2')
+            self.assertEqual(document['info']['title'], 'Root')
+            self.assertEqual(document['paths']['/child']['post']['tags'], ['Child'])
+            self.assertTrue(document['paths']['/root']['get']['responses'])
+            self.assertNotIn('x-testhub-scripts', document['paths']['/root']['get'])
+            path_parameter, = document['paths']['/forms/{userId}/list']['get']['parameters']
+            self.assertEqual(path_parameter['in'], 'path')
+            self.assertTrue(path_parameter['required'])
+
+            result = self.import_batch(document, selected_ids=['0', '1', '2'])
+            self.assertEqual(result.status_code, 201, result.data)
+            copied_root = ApiRequest.objects.exclude(collection=self.root).get(name='Root request')
+            self.assertEqual(copied_root.params, [entry('page', '1'), entry('page', '2')])
+            self.assertEqual(copied_root.headers, [entry('X-Test', 'yes')])
+            self.assertEqual(copied_root.auth, {'type': 'bearer', 'token': ''})
+            copied_child = ApiRequest.objects.exclude(collection=child).get(name='Child request')
+            self.assertEqual(copied_child.body, {'type': 'json', 'data': {'ok': True}})
+            self.assertEqual(copied_child.collection.name, 'Child')
+            self.assertEqual(copied_child.collection.parent_id, copied_root.collection_id)
+
+        def test_export_rejects_duplicate_and_equivalent_templated_operations(self):
+            ApiRequest.objects.create(collection=self.root, name='Existing', url='/pets/{id}', created_by=self.user)
+            for method, path in [('GET', '/pets/{id}'), ('PUT', '/pets/{other}')]:
+                with self.subTest(method=method, path=path):
+                    variant = ApiRequest.objects.create(collection=self.root, name='Variant',
+                        method=method, url=path, created_by=self.user)
+                    response = self.export()
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn('Existing', response.data['error'])
+                    self.assertIn('Variant', response.data['error'])
+                    variant.delete()
+
+        def test_native_format_is_no_longer_accepted(self):
+            self.assertEqual(self.export(format='testhub').status_code, 404)
+            result = self.import_batch({'format': 'testhub.api-collection', 'schema_version': 1,
+                                        'collections': [], 'requests': []})
+            self.assertEqual(result.status_code, 400)
+            self.assertIn('不支持的接口定义格式', result.data['error'])
+
+        def test_import_blocks_invalid_script_extension_without_creating_resources(self):
+            document = {'openapi': '3.1.2', 'paths': {'/health': {'get': {
+                'x-testhub-scripts': {'language': 'python', 'pre_request': 'const invalid = true;'}}}}}
+            response = self.import_batch(document)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('GET /health', response.data['blocked'][0]['errors'][0])
+            self.assertFalse(ApiRequest.objects.exists())
+            self.assertEqual(ApiCollection.objects.count(), 1)
 
         def import_batch(self, document, **options):
             request = APIRequestFactory().post('/api/api-testing/requests/import-batch/', {
@@ -624,6 +687,6 @@ if os.environ.get('DJANGO_SETTINGS_MODULE'):
             self.assertEqual(imported.path_params, [entry('id', '42')])
             self.assertEqual(imported.params, [entry('tag', 'a'), entry('tag', 'b', False)])
             self.assertEqual(imported.auth, {'type': 'bearer', 'token': '{{token}}'})
-            self.assertEqual(imported.pre_request_script, 'prepare();')
-            self.assertEqual(imported.post_request_script, 'check();')
+            self.assertEqual(imported.script_language, 'javascript')
+            self.assertEqual(imported.scripts, {'pre_request': 'prepare();', 'post_request': 'check();'})
             self.assertEqual(imported.settings['verify_ssl'], False)

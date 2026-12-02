@@ -773,7 +773,7 @@ def list_api_environments(ctx: Context, project_id: int) -> dict:
     """列出项目可用环境及其前置 URL，不返回普通环境变量。"""
     def run(user):
         from django.db.models import Q
-        from apps.api_testing.environment_resolver import EnvironmentResolver
+        from apps.api_testing.request_spec import EnvironmentResolver
         from apps.api_testing.models import Environment
 
         if not act.accessible_api_projects(user).filter(id=project_id).exists():
@@ -856,7 +856,7 @@ def get_api_request(ctx: Context, request_id: int) -> dict:
     返回 {id, name, description, request_type, method, url, is_write,
     collection_id, collection_name, collection_path, project_id,
     headers, params, body, auth, assertions, extractors,
-    pre_request_script, post_request_script,
+    scripts,
     has_assertions, has_extractors, referenced_by_scenarios}；
     is_write 表示方法为 POST/PUT/PATCH/DELETE（执行会产生副作用）；
     referenced_by_scenarios 为已引用该请求的场景用例数，用于评估改动影响。
@@ -899,8 +899,9 @@ def get_api_request(ctx: Context, request_id: int) -> dict:
             'auth': request.auth or {},
             'assertions': request.assertions or [],
             'extractors': request.extractors or [],
-            'pre_request_script': request.pre_request_script,
-            'post_request_script': request.post_request_script,
+            'script_language': request.script_language,
+            'path_params': request.path_params, 'settings': request.settings,
+            'scripts': request.scripts,
             'has_assertions': bool(request.assertions),
             'has_extractors': bool(request.extractors),
             'referenced_by_scenarios': referenced,
@@ -1816,8 +1817,8 @@ def preview_create_api_request(ctx: Context, project_id: int, data: dict) -> dic
     （顶层名称，不存在时自动新建该集合；collection_path 末级不存在时需 create_missing=true）,
     create_missing?（末级集合不存在时是否自动创建，默认 false）,
     description?, request_type?,
-    headers?, params?, body?, auth?, assertions?, extractors?,
-    pre_request_script?, post_request_script?, order?}；
+    headers?, params?, body?, auth?, assertions?, extractors?, scripts?,
+    script_language?, order?}；
     先用 list_api_collections / list_api_requests 查已有集合与接口，缺失时再调用本工具。
     """
     arguments = {'project_id': project_id, 'data': data or {}}

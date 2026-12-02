@@ -59,11 +59,11 @@ def paired_tree():
     ]
 
 
-def request_dto_mock():
-    module = ModuleType('apps.api_testing.request_dto')
+def request_spec_mock():
+    module = ModuleType('apps.api_testing.request_spec')
     module.REQUEST_FIELDS = frozenset({'method', 'url', 'params', 'request_type'})
     module.normalize_request = Mock(side_effect=deepcopy)
-    return patch.dict(sys.modules, {'apps.api_testing.request_dto': module}), module
+    return patch.dict(sys.modules, {'apps.api_testing.request_spec': module}), module
 
 
 class StepRegistryTests(unittest.TestCase):
@@ -87,7 +87,7 @@ class StepRegistryTests(unittest.TestCase):
             with self.subTest(key=key):
                 capability = get_step_type(key)
                 self.assertEqual(capability.allows_children, key in {'group', 'condition', 'else', 'for', 'foreach'})
-                self.assertEqual(capability.name_editable, key in {'http', 'database'})
+                self.assertEqual(capability.name_editable, key in {'http', 'database', 'script'})
                 self.assertEqual(capability.system_name, display_names.get(key, key))
         self.assertFalse(get_step_type('else').independently_creatable)
         self.assertTrue(get_step_type('scenario_ref').source_required)
@@ -188,9 +188,11 @@ class StepRegistryTests(unittest.TestCase):
                 get_step_type('wait').validate_config(config)
 
     def test_script_schema_stores_code_without_running_it(self):
-        config = {'language': 'javascript', 'code': 'throw new Error("not executed");'}
-        self.assertEqual(get_step_type('script').validate_config(config), config)
-        for config in ({'language': 'python', 'code': 'pass'}, {'language': 'javascript', 'code': ' '},
+        for config in ({'language': 'javascript', 'code': 'throw new Error("not executed");'},
+                       {'language': 'ruby', 'code': 'puts "not executed"'}):
+            with self.subTest(config=config):
+                self.assertEqual(get_step_type('script').validate_config(config), {**config, 'inputs': {}})
+        for config in ({'language': 'invalid language', 'code': 'pass'},
                        {'language': 'javascript', 'code': 1}, {'language': 'javascript', 'code': 'x', 'runtime': 'node'}):
             with self.subTest(config=config), self.assertRaises(StepValidationError):
                 get_step_type('script').validate_config(config)
@@ -218,7 +220,7 @@ class StepRegistryTests(unittest.TestCase):
                 get_step_type('scenario_ref').validate_config({'input_mapping': {'bad': value}})
 
     def test_http_delegates_complete_request_to_shared_normalizer(self):
-        context, dto = request_dto_mock()
+        context, dto = request_spec_mock()
         request = {'method': 'GET', 'url': '/items', 'params': [{'key': 'x', 'value': '1'}]}
         with context:
             result = get_step_type('http').validate_config({'request': request})
@@ -228,7 +230,7 @@ class StepRegistryTests(unittest.TestCase):
         self.assertIsNot(result['request']['params'], request['params'])
 
     def test_http_rejects_unknown_request_config_and_source_meta_fields(self):
-        context, dto = request_dto_mock()
+        context, dto = request_spec_mock()
         with context:
             for config in ({'request': {'branch': 'then'}}, {'request': [], 'source_meta': {}},
                            {'request': {}, 'environment_id': 1}, {'request': {}, 'source_meta': {'source_id': '1'}}):
@@ -237,13 +239,13 @@ class StepRegistryTests(unittest.TestCase):
         self.assertEqual(dto.normalize_request.call_count, 1)
 
     def test_http_rejects_websocket_even_when_shared_dto_supports_it(self):
-        context, dto = request_dto_mock()
+        context, dto = request_spec_mock()
         with context, self.assertRaisesRegex(StepValidationError, 'WebSocket'):
             get_step_type('http').validate_config({'request': {'url': '/socket', 'request_type': 'WEBSOCKET'}})
         dto.normalize_request.assert_called_once()
 
     def test_http_propagates_shared_normalizer_validation_errors(self):
-        context, dto = request_dto_mock()
+        context, dto = request_spec_mock()
         error = ValueError('DTO 校验拒绝请求')
         dto.normalize_request.side_effect = error
         with context, self.assertRaises(ValueError) as raised:
@@ -251,7 +253,7 @@ class StepRegistryTests(unittest.TestCase):
         self.assertIs(raised.exception, error)
 
     def test_http_with_real_request_dto_when_available(self):
-        if importlib.util.find_spec('apps.api_testing.request_dto') is None:
+        if importlib.util.find_spec('apps.api_testing.request_spec') is None:
             self.skipTest('并行实现的 request_dto 尚未落盘；委派契约由独立测试覆盖')
         if importlib.util.find_spec('django') is None or importlib.util.find_spec('rest_framework') is None:
             self.skipTest('当前 Python 缺少既有 Django/DRF 依赖，未执行真实 DTO 联测')
@@ -259,7 +261,7 @@ class StepRegistryTests(unittest.TestCase):
         if not apps.ready:
             self.skipTest('真实 DTO 联测需要已初始化的项目 Django 测试环境')
         from rest_framework.exceptions import ValidationError
-        from ..request_dto import normalize_request
+        from ..request_spec import normalize_request
         request = {'method': 'GET', 'url': '/items'}
         result = validate_definition([node(1, 'http', config={'request': request})])
         self.assertEqual(result[0]['config']['request'], normalize_request(request))
@@ -344,7 +346,7 @@ class ScenarioDefinitionTests(unittest.TestCase):
                 validate_definition(steps)
 
     def test_every_leaf_rejects_children(self):
-        context, _ = request_dto_mock()
+        context, _ = request_spec_mock()
         with context:
             for kind in ('http', 'script', 'wait', 'scenario_ref'):
                 with self.subTest(kind=kind), self.assertRaisesRegex(StepValidationError, '叶子'):
@@ -371,7 +373,7 @@ class ScenarioDefinitionTests(unittest.TestCase):
 
     def test_new_nonhttp_names_are_generated_and_updates_reject_tampering(self):
         display_names = {'condition': 'If'}
-        for kind in ('group', 'for', 'foreach', 'script', 'wait', 'scenario_ref', 'condition'):
+        for kind in ('group', 'for', 'foreach', 'wait', 'scenario_ref', 'condition'):
             with self.subTest(kind=kind):
                 previous = validate_definition([node(1, kind, name='client override')])
                 self.assertEqual(previous[0]['name'], display_names.get(kind, kind))
@@ -385,7 +387,7 @@ class ScenarioDefinitionTests(unittest.TestCase):
             validate_definition(changed, previous_steps=previous)
 
     def test_http_name_can_be_renamed_without_changing_id(self):
-        context, _ = request_dto_mock()
+        context, _ = request_spec_mock()
         with context:
             previous = validate_definition([node(1, 'http', name='original')])
             result = validate_definition([node(1, 'http', name=' renamed ')], previous_steps=previous)
@@ -397,7 +399,7 @@ class ScenarioDefinitionTests(unittest.TestCase):
                     validate_definition([node(1, 'http', name=name)])
 
     def test_source_fields_are_paired_strings_and_controlled_by_type(self):
-        context, _ = request_dto_mock()
+        context, _ = request_spec_mock()
         with context:
             for changes in ({'source_type': 'api_request'}, {'source_id': '1'},
                             {'source_type': 'api_request', 'source_id': 1},
@@ -452,7 +454,7 @@ class ScenarioDefinitionTests(unittest.TestCase):
         with self.assertRaises(StepValidationError):
             validate_definition([node(1, 'scenario_ref', parent=uid(99))], source_resolver=resolver)
         resolver.assert_not_called()
-        context, _ = request_dto_mock()
+        context, _ = request_spec_mock()
         with context:
             steps = [node(1, 'http', source_type='api_request', source_id='7'),
                      node(2, 'http', source_type='api_request', source_id='7')]
@@ -560,7 +562,7 @@ class CloneDefinitionTests(unittest.TestCase):
         mapping = result[2]['config']['input_mapping']
         self.assertEqual(mapping, {new_ref: [{'x': f'prefix {new_ref} suffix'}]})
         self.assertEqual(result[2]['config']['output_mapping']['x'], f'{{{{steps.{new_wait}.response}}}}')
-        self.assertEqual(result[3]['config']['code'], f'const x = steps.{new_wait}.response;')
+        self.assertEqual(result[3]['config']['code'], steps[3]['config']['code'])
         self.assertEqual(steps, before)
 
     def test_clone_rewrites_bare_and_quoted_uuid_references(self):
@@ -568,7 +570,7 @@ class CloneDefinitionTests(unittest.TestCase):
                  config={'language': 'javascript', 'code': f'"steps.{uid(255).upper()}"; steps.{uid(255)};'})]
         result = clone_definition(steps)
         new_id = result[0]['id']
-        self.assertEqual(result[1]['config']['code'], f'"steps.{new_id}"; steps.{new_id};')
+        self.assertEqual(result[1]['config']['code'], steps[1]['config']['code'])
 
     def test_clone_rejects_ordinal_or_malformed_step_references(self):
         for reference in ('{{steps.1.response}}', '{{steps.not_a_uuid.response}}'):
@@ -586,7 +588,7 @@ class CloneDefinitionTests(unittest.TestCase):
 
     def test_clone_rejects_external_references_with_explicit_sorted_ids(self):
         steps = [node(1), node(2, 'script', parent=uid(1),
-                 config={'language': 'javascript', 'code': f'steps.{uid(5)}.response; steps.{uid(4)}.response;'}),
+                 config={'language': 'python', 'code': 'pass', 'inputs': {'a': f'{{{{steps.{uid(5)}.response}}}}', 'b': f'{{{{steps.{uid(4)}.response}}}}'}}),
                  node(4, 'wait'), node(5, 'wait')]
         before = deepcopy(steps)
         with self.assertRaises(ExternalStepReferenceError) as raised:
@@ -622,7 +624,7 @@ class CloneDefinitionTests(unittest.TestCase):
             clone_definition(steps, source_resolver=resolver)
 
     def test_clone_http_rewrites_request_variable_without_touching_name_or_source(self):
-        context, _ = request_dto_mock()
+        context, _ = request_spec_mock()
         with context:
             steps = [node(1, 'wait'), node(2, 'http', name='custom', source_type='api_request', source_id='7',
                                          config={'request': {'method': 'GET', 'url': f'/items/{{{{steps.{uid(1)}.response.body.id}}}}'}})]

@@ -58,7 +58,7 @@ def _mask_value_tree(value):
     if isinstance(value, dict):
         masked = {}
         for k, v in value.items():
-            if any(part in str(k).lower() for part in _SENSITIVE_KEY_PARTS):
+            if any(part in str(k).lower() for part in _SENSITIVE_KEY_PARTS) or k in ('scripts', 'code'):
                 masked[k] = '***'
             else:
                 masked[k] = _mask_value_tree(v)
@@ -1110,7 +1110,8 @@ def _plan_api_scenario_steps(scenario, data, user):
                 raise McpActionError('步骤 ID 已属于其他场景')
             return existing, prepared
         if 'step_ops' in data:
-            return existing, prepare_step_ops(scenario, data['step_ops'], existing, user=user)
+            prepared = prepare_step_ops(scenario, data['step_ops'], existing, user=user)
+            return existing, prepared
     except ValidationError as exc:
         raise McpActionError(str(exc.detail)) from exc
     return existing, None
@@ -1123,7 +1124,10 @@ def update_api_scenario_case_action(arguments: dict, user) -> dict:
     from apps.api_testing.scenario_step_ops import describe_step_changes
 
     scenario_case_id = arguments.get('scenario_case_id')
-    # 先锁场景再读步骤，局部编辑合并当前值；确认令牌只负责防止重复消费。
+    # Project mutex precedes the scenario lock, matching ownership/API writers.
+    from apps.api_testing.models import ApiProject
+    project_id = ScenarioCase.objects.filter(pk=scenario_case_id).values_list('project_id', flat=True).first()
+    list(ApiProject.objects.select_for_update().filter(pk=project_id))
     scenario_case = ScenarioCase.objects.select_for_update().filter(
         id=scenario_case_id, project__in=accessible_api_projects(user)
     ).first()
@@ -1408,6 +1412,32 @@ def create_ui_element_action(arguments: dict, user) -> dict:
     }
 
 
+def normalize_mcp_api_request(data):
+    """Convert legacy MCP rows explicitly, then use the strict Web DTO."""
+    from copy import deepcopy
+    from apps.api_testing.request_spec import REQUEST_FIELDS, normalize_request
+    dto = {key: deepcopy(data[key]) for key in REQUEST_FIELDS if key in data}
+    dto['method'] = str(dto.get('method') or 'GET').upper()
+    if isinstance(dto.get('body'), dict) and dto['body'] and 'type' not in dto['body']:
+        dto['body'] = {'type': 'json', 'data': dto['body']}
+    for name in ('headers', 'params'):
+        if isinstance(dto.get(name), dict):
+            dto[name] = [{'key': key, 'value': value, 'enabled': True, 'type': 'string', 'description': ''}
+                         for key, value in dto[name].items()]
+    if dto.get('body') == {}:
+        dto['body'] = {'type': 'none'}
+    if dto.get('auth') == {}:
+        dto['auth'] = {'type': 'none'}
+    return normalize_request(dto)
+
+
+def validate_api_request_preview(arguments, user):
+    from apps.api_testing.script_authorization import project_access
+    data = arguments.get('data') or {}
+    project_access(user, arguments.get('project_id'))
+    normalize_mcp_api_request(data)
+
+
 def create_api_request_action(arguments: dict, user) -> dict:
     """在指定集合下新建接口请求；集合不存在时按 collection_name 新建。
 
@@ -1439,7 +1469,7 @@ def create_api_request_action(arguments: dict, user) -> dict:
     if not url:
         raise McpActionError('data.url 不能为空')
     # Keep MCP-created requests consistent with the API request editor.
-    from apps.api_testing.environment_resolver import validate_request_path
+    from apps.api_testing.request_spec import validate_request_path
     from rest_framework.exceptions import ValidationError
     try:
         validate_request_path(url, allow_variables=True)
@@ -1453,31 +1483,15 @@ def create_api_request_action(arguments: dict, user) -> dict:
             f"data.request_type 无效: {request_type}，"
             f"可选: {', '.join(dict(ApiRequest.REQUEST_TYPE_CHOICES))}")
 
-    json_objects = {}
-    for field in ('headers', 'params', 'body', 'auth'):
-        value = data.get(field)
-        if value is None:
-            value = {}
-        if not isinstance(value, dict):
-            raise McpActionError(f'data.{field} 必须是对象')
-        json_objects[field] = value
-
-    json_lists = {}
-    for field in ('assertions', 'extractors'):
-        value = data.get(field)
-        if value is None:
-            value = []
-        if not isinstance(value, (list, tuple)):
-            raise McpActionError(f'data.{field} 必须是数组')
-        json_lists[field] = list(value)
-
+    dto = normalize_mcp_api_request(data)
     # 同项目同 method + url 的既有请求作为「可能重复」提示返回，不自动合并：
     # 同一接口不同入参（body/params）是常见场景，自动复用会丢失区分度。
     similar = list(
         ApiRequest.objects.filter(collection__project=project, method=method, url=url)
         .values('id', 'name')[:5])
 
-    with transaction.atomic():
+    from apps.api_testing.script_authorization import project_locks
+    with project_locks(project.pk):
         if data.get('collection_path') and not data.get('collection_id'):
             # 显式路径：支持「父集合/子集合」，路径本身消除同名歧义
             collection = _resolve_folder_path(
@@ -1488,24 +1502,14 @@ def create_api_request_action(arguments: dict, user) -> dict:
         else:
             collection, collection_created = _resolve_collection(
                 project, data.get('collection_id'), data.get('collection_name'))
-        api_request = ApiRequest.objects.create(
-            collection=collection,
-            name=name[:200],
-            description=data.get('description') or '',
-            request_type=request_type,
-            method=method,
-            url=url,
-            headers=json_objects['headers'],
-            params=json_objects['params'],
-            body=json_objects['body'],
-            auth=json_objects['auth'],
-            pre_request_script=data.get('pre_request_script') or '',
-            post_request_script=data.get('post_request_script') or '',
-            assertions=json_lists['assertions'],
-            extractors=json_lists['extractors'],
-            order=int(data.get('order') or 0),
-            created_by=user,
-        )
+        from types import SimpleNamespace
+        from apps.api_testing.serializers import ApiRequestSerializer
+        serializer = ApiRequestSerializer(data={**dto, 'collection': collection.pk, 'name': name[:200],
+            'description': data.get('description') or '', 'order': int(data.get('order') or 0)},
+            context={'request': SimpleNamespace(user=user)})
+        serializer.is_valid(raise_exception=True)
+        api_request = serializer.save()
+
 
     return {
         'request_id': api_request.id,

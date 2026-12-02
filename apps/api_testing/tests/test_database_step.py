@@ -287,7 +287,7 @@ class DatabaseExecutionTests(DatabaseStepFixture):
         driver = FakeDriver(description=[('cnt',)], rows=[{'cnt': 3}])
         transport_calls = []
 
-        def transport(dto, *, base_url, variables=None, session=None):
+        def transport(dto, *, base_url, variables=None, session=None, **kwargs):
             transport_calls.append(dto)
             return {
                 'response': Response(), 'response_time': 10.0,
@@ -297,7 +297,7 @@ class DatabaseExecutionTests(DatabaseStepFixture):
 
         self.save([db_step, api_step])
         with patch('apps.api_testing.database_service._open', fake_open(driver)), \
-                patch('apps.api_testing.scenario_executor.execute_request', transport):
+                patch('apps.api_testing.request_pipeline.execute_request', transport):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
 
         self.assertTrue(result['success'], result['error'])
@@ -353,7 +353,7 @@ class DatabaseExecutionTests(DatabaseStepFixture):
             def json(self):
                 return {}
 
-        def send(dto, *, base_url, variables=None, session=None):
+        def send(dto, *, base_url, variables=None, session=None, **kwargs):
             transport.append(dto)
             return {'response': Response(), 'response_time': 1.0,
                     'request': {'url': base_url + dto['url'], 'method': 'GET',
@@ -361,7 +361,7 @@ class DatabaseExecutionTests(DatabaseStepFixture):
 
         self.save([db_step, api_step])
         with patch('apps.api_testing.database_service._open', fake_open(driver)), \
-                patch('apps.api_testing.scenario_executor.execute_request', send):
+                patch('apps.api_testing.request_pipeline.execute_request', send):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
 
         self.assertTrue(result['success'], result['error'])

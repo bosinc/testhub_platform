@@ -130,7 +130,7 @@ class Command(BaseCommand):
             # 确保连接有效，简单地关闭旧连接让 Django 重连
             close_old_connections()
             from apps.api_testing.models import ScheduledTask
-            from apps.api_testing.views import ScheduledTaskViewSet
+            from apps.api_testing.scheduled_tasks import submit_scheduled_task
 
             # 获取所有活跃的定时任务
             active_tasks = ScheduledTask.objects.filter(status='ACTIVE')
@@ -155,16 +155,7 @@ class Command(BaseCommand):
                     self.stdout.write(f"  [API] 执行任务: {task.name}")
                     self.stdout.write(f"       类型: {task.get_task_type_display() if hasattr(task, 'get_task_type_display') else task.task_type}, 触发方式: {task.get_trigger_type_display() if hasattr(task, 'get_trigger_type_display') else task.trigger_type}")
                     try:
-                        # 创建执行日志
-                        from apps.api_testing.models import TaskExecutionLog
-                        execution_log = TaskExecutionLog.objects.create(
-                            task=task,
-                            status='PENDING'
-                        )
-
-                        # 调用任务执行方法
-                        view = ScheduledTaskViewSet()
-                        view._execute_task_async(task, execution_log)
+                        submit_scheduled_task(task, task.created_by)
 
                         executed_count += 1
                         self.stdout.write(self.style.SUCCESS(f"    ✓ 任务 {task.name} 已启动"))

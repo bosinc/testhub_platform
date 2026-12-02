@@ -1,10 +1,15 @@
 <template>
   <div v-if="response" class="response-section" :class="{ 'is-fill-height': fillHeight }">
+    <div class="response-meta">
+      <el-tag size="small" :type="httpStatusType">{{ statusCode ?? $t('apiTesting.history.noResponse') }}</el-tag>
+      <span v-if="responseTime != null" :title="$t('apiTesting.history.responseTime')">{{ Number(responseTime).toFixed(1) }} ms</span>
+    </div>
     <el-tabs v-model="resultActiveTab" class="result-tabs">
       <el-tab-pane :label="$t('apiTesting.interface.response')" name="response">
         <el-tabs v-model="responseActiveTab" class="nested-tabs">
           <el-tab-pane label="Body" name="body">
             <div class="response-body">
+              <ScriptExecutionDetails v-if="responseDiagnostics" :details="responseDiagnostics" :show-summary="false" />
               <div class="response-actions"><el-button-group>
                 <el-button @click="formatResponse">{{ $t('apiTesting.interface.format') }}</el-button>
                 <el-button @click="copyResponse">{{ $t('apiTesting.interface.copy') }}</el-button>
@@ -31,6 +36,9 @@
             </div>
           </el-tab-pane>
           <el-tab-pane v-if="response.extraction_results?.length" :label="$t('apiTesting.interface.extractionResults')" name="extractors"><div v-for="(result, index) in response.extraction_results" :key="index" class="header-row">{{ result.name }} <el-tag :type="result.success ? 'success' : 'danger'">{{ result.success ? formatValue(result.value) : result.error }}</el-tag></div></el-tab-pane>
+          <el-tab-pane :label="$t('apiTesting.script.stages.post_request')" name="post_request" class="script-result-pane">
+            <ScriptExecutionDetails :details="executionDetails" stage="post_request" />
+          </el-tab-pane>
         </el-tabs>
       </el-tab-pane>
       <el-tab-pane :label="$t('apiTesting.interface.requestInfo')" name="request">
@@ -43,6 +51,9 @@
         <el-tabs v-model="requestActiveTab" class="nested-tabs">
           <el-tab-pane label="Body" name="body"><pre v-if="hasRequestBodyData" class="request-content">{{ formattedRequestBody }}</pre><div v-else class="empty-tip">{{ $t('apiTesting.interface.noRequestBody') }}</div></el-tab-pane>
           <el-tab-pane label="Headers" name="headers"><div v-if="Object.keys(response.request_data?.headers || {}).length" class="response-headers"><div v-for="(value, key) in (response.request_data?.headers || {})" :key="key" class="header-row"><strong>{{ key }}:</strong> {{ value }}</div></div><div v-else class="empty-tip">{{ $t('apiTesting.interface.noRequestHeaders') }}</div></el-tab-pane>
+          <el-tab-pane :label="$t('apiTesting.script.stages.pre_request')" name="pre_request" class="script-result-pane">
+            <ScriptExecutionDetails :details="executionDetails" stage="pre_request" />
+          </el-tab-pane>
         </el-tabs>
       </el-tab-pane>
     </el-tabs>
@@ -50,6 +61,7 @@
 </template>
 
 <script setup>
+import ScriptExecutionDetails from './ScriptExecutionDetails.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -73,6 +85,22 @@ const { t } = useI18n()
 const resultActiveTab = ref('response')
 const responseActiveTab = ref('body')
 const requestActiveTab = ref('body')
+// 页面调试和历史使用顶层字段，场景步骤的响应指标存放在 response_data 中。
+const executionDetails = computed(() => props.response?.execution_details || {})
+const statusCode = computed(() => props.response?.status_code ?? props.response?.response_data?.status_code ?? executionDetails.value.status_code)
+const responseTime = computed(() => props.response?.response_time ?? props.response?.response_data?.response_time)
+const httpStatusType = computed(() => {
+  if (statusCode.value == null) return 'info'
+  if (statusCode.value < 300) return 'success'
+  return statusCode.value < 400 ? 'warning' : 'danger'
+})
+// 传输失败和不完整响应仍在正文页显示，脚本日志归各自的阶段页签。
+const responseDiagnostics = computed(() => {
+  const details = executionDetails.value
+  const error = details.error || (props.response?.error_message ? { message: props.response.error_message } : null)
+  if (!error && !details.deadline_exceeded && !details.body_truncated) return null
+  return { ...details, error, stages: [] }
+})
 const responseEditorHost = ref(null)
 const showJsonPathExtractor = ref(false)
 const jsonPathExpression = ref('')
@@ -232,7 +260,8 @@ onBeforeUnmount(() => { unmounted = true; disposeResponseEditor() })
 </script>
 
 <style scoped>
-.response-section { min-width: 0; }
+.response-section { position: relative; min-width: 0; }
+.response-meta { position: absolute; top: 0; right: 0; z-index: 1; height: 32px; display: flex; align-items: center; gap: 10px; color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; }
 .response-section.is-fill-height { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .assertion-result-header { display: flex; align-items: center; gap: 12px; }
 /* 两层 tab 与标题之间保持紧凑，避免大块空白 */
@@ -249,6 +278,8 @@ onBeforeUnmount(() => { unmounted = true; disposeResponseEditor() })
 .response-section.is-fill-height :deep(.result-tabs > .el-tabs__content > .el-tab-pane),
 .response-section.is-fill-height :deep(.nested-tabs > .el-tabs__content > .el-tab-pane) { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
 .response-section.is-fill-height .response-content { flex: 1 1 auto; width: 100%; height: auto; min-height: 0; }
+/* 场景详情抽屉的高度固定，长脚本日志在页签内滚动。 */
+.response-section.is-fill-height :deep(.script-result-pane) { overflow: auto; }
 .response-actions { margin-bottom: 12px; }
 .jsonpath-extractor { margin-bottom: 12px; }
 .jsonpath-result, .request-content { white-space: pre-wrap; overflow-wrap: anywhere; }

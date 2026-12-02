@@ -41,6 +41,9 @@ services:
       UI_REMOTE_TIMEOUT: ${UI_REMOTE_TIMEOUT:-900}
       UI_REMOTE_CONNECT_WAIT: ${UI_REMOTE_CONNECT_WAIT:-15}
       UI_REMOTE_NODE: ${UI_REMOTE_NODE:-local}
+      # 脚本执行默认可用；容器内使用镜像自带的只读运行环境，本地无需配置。
+      SCRIPT_ISOLATED_ROOT: /opt/testhub-script-root
+      SCRIPT_CONCURRENCY: ${SCRIPT_CONCURRENCY:-4}
     ports:
       # BIND_HOST=127.0.0.1 用于同机宿主机 Nginx 终止 TLS；默认 0.0.0.0 用于 ALB/负载均衡回源（由安全组限制来源）
       - "${BIND_HOST:-0.0.0.0}:${FRONTEND_PORT:-80}:80"

@@ -9,16 +9,31 @@ staying in progress forever.
 import logging
 from datetime import timedelta
 
-from django.db import close_old_connections, connection
+from django.db import close_old_connections, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.core.task_queue import enqueue_task
+
 from .models import TestExecution
-from .scenario_executor import execute_scenario_tree
+from .scenario_executor import ExecutionRecorder, execute_scenario_tree
 
 logger = logging.getLogger(__name__)
 
 STALE_HEARTBEAT = timedelta(minutes=10)
+
+
+def submit_scenario_execution(scenario, environment, user):
+    """Persist the execution before publishing it to the shared queue."""
+    execution = TestExecution.objects.create(
+        scenario_case=scenario, status='PENDING', executed_by=user,
+        environment_snapshot={'id': environment.pk if environment else None,
+                              'base_url': environment.base_url if environment else ''},
+    )
+    environment_id = environment.pk if environment else None
+    transaction.on_commit(
+        lambda: enqueue_task(run_scenario_execution, execution.pk, environment_id))
+    return execution
 
 
 def run_scenario_execution(execution_id, environment_id=None):
@@ -31,16 +46,16 @@ def run_scenario_execution(execution_id, environment_id=None):
         logger.warning('[ApiExecutor] 执行记录未被领取 execution_id=%s', execution_id)
         return {'execution_id': execution_id, 'skipped': True}
 
-    execution = TestExecution.objects.select_related('scenario_case').get(pk=execution_id)
-    scenario = execution.scenario_case
     try:
+        execution = TestExecution.objects.select_related('scenario_case').get(pk=execution_id)
+        scenario = execution.scenario_case
         environment = None
         if environment_id:
-            from .environment_resolver import EnvironmentResolver
+            from .request_spec import EnvironmentResolver
 
             environment = EnvironmentResolver.resolve(
                 environment_id, user=execution.executed_by,
-                project_id=scenario.project_id)
+                project_id=scenario.project_id, require_base_url=False)
         else:
             environment = scenario.environment
         result = execute_scenario_tree(
@@ -51,19 +66,11 @@ def run_scenario_execution(execution_id, environment_id=None):
         return {'execution_id': execution_id, 'success': result.get('success')}
     except Exception as exc:  # noqa: BLE001 - the record must leave RUNNING
         logger.exception('[ApiExecutor] 异步执行异常 execution_id=%s', execution_id)
-        TestExecution.objects.filter(pk=execution_id).update(
+        recorder = ExecutionRecorder()
+        recorder.failed = 1
+        TestExecution.objects.filter(pk=execution_id, status='RUNNING').update(
             status='FAILED', conclusion='FAILED', end_time=timezone.now(),
-            results={
-                'total_steps': 0,
-                'passed_steps': 0,
-                'failed_steps': 1,
-                'skipped_steps': 0,
-                'passed_requests': 0,
-                'failed_requests': 0,
-                'total_requests': 0,
-                'average_response_time': 0,
-                'error': str(exc),
-            },
+            results=recorder.summary(error=str(exc)),
         )
         return {'execution_id': execution_id, 'success': False, 'error': str(exc)}
     finally:

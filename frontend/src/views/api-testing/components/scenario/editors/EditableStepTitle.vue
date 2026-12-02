@@ -8,10 +8,12 @@
       :placeholder="placeholder"
       @update:model-value="$emit('update:name', $event)"
     />
-    <slot name="tags" />
-    <el-button class="save-step-button" :loading="saving" @click="$emit('save')">
-      {{ $t('apiTesting.common.save') }}
-    </el-button>
+    <div class="step-title-actions">
+      <slot name="tags" />
+      <el-button :loading="saving" @click="$emit('save')">
+        {{ $t('apiTesting.common.save') }}
+      </el-button>
+    </div>
   </div>
 </template>
 
@@ -32,11 +34,12 @@ defineEmits(['update:name', 'save'])
 </script>
 
 <style scoped>
-.step-title-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.step-title-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; margin-bottom: 10px; }
 .step-reference {
   color: var(--el-text-color-secondary); font-size: 14px;
-  text-align: left; white-space: nowrap;
+  text-align: left; white-space: nowrap; flex: none;
 }
-.name-input { max-width: 360px; }
-.save-step-button { margin-left: auto; flex: none; }
+/* 名称占满剩余空间，保存按钮和来源标签保持自身宽度。 */
+.name-input { flex: 1; min-width: 0; }
+.step-title-actions { display: flex; align-items: center; gap: 10px; flex: none; }
 </style>

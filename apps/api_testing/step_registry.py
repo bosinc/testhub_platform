@@ -171,11 +171,18 @@ def _wait(config):
 
 
 def _script(config):
-    _object(config, {'language', 'code'}, {'language', 'code'})
-    if config['language'] != 'javascript':
-        raise StepValidationError('脚本 language 仅支持 javascript；schema 不提供脚本运行时')
-    _text(config['code'], 'code')
-    return deepcopy(config)
+    from .scripting import validate_source
+    from rest_framework.exceptions import ValidationError
+    _object(config, {'language', 'code', 'inputs'}, {'language', 'code'})
+    try:
+        validate_source(config['code'], config['language'])
+    except ValidationError as exc:
+        raise StepValidationError(str(exc.detail)) from exc
+    inputs = config.get('inputs', {})
+    if not isinstance(inputs, dict):
+        raise StepValidationError('inputs 必须是对象映射')
+    _json_value(inputs)
+    return {**deepcopy(config), 'inputs': deepcopy(inputs)}
 
 
 def _source_meta(value):
@@ -186,7 +193,7 @@ def _source_meta(value):
 
 
 def _http(config):
-    from .request_dto import REQUEST_FIELDS, normalize_request
+    from .request_spec import REQUEST_FIELDS, normalize_request
 
     _object(config, {'request', 'source_meta'}, {'request'})
     _object(config['request'], REQUEST_FIELDS)
@@ -281,7 +288,7 @@ STEP_REGISTRY = MappingProxyType({
         StepType('for', 'for', True, False, frozenset(), False, True, _for),
         StepType('foreach', 'foreach', True, False, frozenset(), False, True, _foreach),
         StepType('wait', 'wait', False, False, frozenset(), False, True, _wait),
-        StepType('script', 'script', False, False, frozenset(), False, True, _script),
+        StepType('script', 'script', False, True, frozenset(), False, True, _script),
         StepType('scenario_ref', 'scenario_ref', False, False,
                  frozenset({'scenario_case'}), True, True, _scenario_ref),
         StepType('database', 'database', False, True,

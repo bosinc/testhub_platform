@@ -2,50 +2,48 @@ import json
 import logging
 import subprocess
 import sys
-from urllib3.util.retry import Retry
 from django.utils import timezone
 from rest_framework.exceptions import APIException
-from .models import RequestHistory
-from .environment_resolver import EnvironmentResolver
-from .request_dto import request_from_model
+from .models import OperationLog, RequestHistory
+from .request_spec import EnvironmentResolver, request_from_model
 
 logger = logging.getLogger(__name__)
 
 
-def _api_request_retry(method):
-    """Retry short-lived connection failures only for idempotent HTTP methods."""
-    retry_methods = frozenset({'GET', 'HEAD', 'OPTIONS'})
-    retry_count = 2 if str(method).upper() in retry_methods else 0
-    return Retry(
-        total=retry_count,
-        connect=retry_count,
-        read=0,
-        status=0,
-        backoff_factor=0.2,
-        allowed_methods=retry_methods,
-        raise_on_status=False,
-    )
+def log_operation(operation_type, resource_type, resource_id, resource_name, user, description=None):
+    """记录用户在接口测试模块中的操作。
+
+    Args:
+        operation_type: 操作类型 (create, edit, delete, execute, run, save)
+        resource_type: 资源类型 (project, collection, request, scenario_case, environment, task, execution)
+        resource_id: 资源ID
+        resource_name: 资源名称
+        user: 操作用户
+        description: 操作描述(可选,如果不提供会自动生成)
+    """
+    if description is None:
+        operation_text = dict(OperationLog.OPERATION_TYPE_CHOICES).get(operation_type, operation_type)
+        resource_text = dict(OperationLog.RESOURCE_TYPE_CHOICES).get(resource_type, resource_type)
+        description = f"{operation_text}{resource_text}「{resource_name}」"
+
+    try:
+        OperationLog.objects.create(
+            operation_type=operation_type,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            resource_name=resource_name,
+            description=description,
+            user=user,
+        )
+    except Exception as exc:  # noqa: BLE001 - 审计失败不能影响主业务
+        logger.warning('记录操作日志失败: %s', exc)
 
 
-def normalize_scenario_case_assertions(assertions, response_time=None):
-    """兼容场景用例中的 value 字段，并将断言转换为统一格式。"""
-    normalized = []
-    for assertion in assertions or []:
-        item = dict(assertion)
-        if 'expected' not in item and 'value' in item:
-            item['expected'] = item['value']
-        if item.get('type') == 'response_time' and response_time is not None:
-            item['actual_time'] = response_time
-        normalized.append(item)
-    return normalized
-
-
-def extract_response_variables(response, extractors):
+def extract_response_variables(response, extractors, *, load_json=None):
     """从 JSON 响应中按接口配置提取变量，并返回逐条结果和变量映射。"""
-    def load():
-        return json.loads(response.text or '')
-
-    return extract_variables_from_data(load, extractors, load_error='响应不是有效 JSON')
+    if load_json is None:
+        load_json = lambda: json.loads(response.text or '')
+    return extract_variables_from_data(load_json, extractors, load_error='响应不是有效 JSON')
 
 
 def extract_variables_from_data(data, extractors, load_error='数据无法解析'):
@@ -252,8 +250,8 @@ def _apply_json_operator(operator, actual, hits, expected, assertion):
     return False, f'不支持的断言操作符: {operator}'
 
 
-def execute_assertions(response, assertions):
-    """执行断言验证"""
+def execute_assertions(response, assertions, *, response_text=None, load_json=None):
+    """执行断言验证，公共执行入口可复用已读取的响应正文。"""
     results = []
     
     for assertion in assertions:
@@ -300,7 +298,7 @@ def execute_assertions(response, assertions):
                 passed = actual <= expected if actual else False
                 
             elif assertion_type == 'contains':
-                text = response.text or ''
+                text = (response.text if response_text is None else response_text) or ''
                 pattern = str(expected)
                 actual = text[:200] + '...' if len(text) > 200 else text
                 passed = pattern in str(text)
@@ -317,7 +315,7 @@ def execute_assertions(response, assertions):
                     if 'application/json' not in content_type:
                         raise ValueError(f"响应不是JSON格式，Content-Type: {content_type}")
                     
-                    response_json = json.loads(response.text)
+                    response_json = json.loads(response.text) if load_json is None else load_json()
                     
                     # 检查JSONPath表达式是否为空
                     if not json_path:
@@ -358,7 +356,7 @@ def execute_assertions(response, assertions):
                 passed = actual == expected_value
                 
             elif assertion_type == 'equals':
-                actual = response.text.strip()
+                actual = (response.text if response_text is None else response_text).strip()
                 passed = actual == str(expected).strip()
             
             # 确保在所有情况下都设置actual值
@@ -398,8 +396,9 @@ def execute_test_suite(test_suite, environment, executed_by, suite_execution=Non
     from .models import ApiSuiteExecution, TestSuiteItem
 
     execution_environment = environment or test_suite.environment
-    # 套件执行记录必须关联执行者：未显式传入时回退套件创建者。
-    executed_by = executed_by or test_suite.created_by
+    # 套件执行记录必须关联入口传入的执行者，授权与审计使用同一主体。
+    if executed_by is None:
+        raise ValueError("执行者缺失，不能回退到套件创建者")
     items = list(
         TestSuiteItem.objects.filter(test_suite=test_suite, enabled=True)
         .select_related('scenario_case', 'scenario_case__environment')
@@ -440,7 +439,8 @@ def execute_test_suite(test_suite, environment, executed_by, suite_execution=Non
                 scheduled_task=scheduled_task,
             )
             failed_count = result.get('failed_count', 0)
-            succeeded = bool(result.get('success')) and failed_count == 0
+            succeeded = bool(result.get('success')) and failed_count == 0 and bool(
+                result.get('total_count') or any(row.get('status') == 'PASSED' for row in result.get('results', [])))
             if succeeded:
                 passed += 1
             else:
@@ -489,80 +489,25 @@ def execute_test_suite(test_suite, environment, executed_by, suite_execution=Non
 
 
 def execute_api_request(api_request, environment, executed_by, scheduled_task=None):
-    """执行单个API请求并返回结果。
-
-    与单接口页的「发送」共用环境校验、变量解析和发送逻辑，不再自带一套替换规则。
-    """
-    from .request_executor import execute_request, resolve_scoped_request
+    """Scheduled requests use the same authorized pipeline and history as Web."""
+    from .script_authorization import execution_authorizer
+    from .request_pipeline import run_request_pipeline, save_request_history
     from .scenario_executor import _validation_message
-
     try:
         project_id = api_request.collection.project_id if api_request.collection_id else None
-        snapshot = EnvironmentResolver.snapshot(
-            environment, user=executed_by, project_id=project_id)
-        dto, base_url = resolve_scoped_request(
-            request_from_model(api_request), base_url=snapshot['base_url'],
-            base_urls=snapshot.get('base_urls'), variables=snapshot['variables'])
-        sent = execute_request(dto, base_url=base_url)
-        response = sent['response']
-        response_time = sent['response_time']
-
-        # 执行断言验证
-        assertions = dto['assertions']
-        for assertion in assertions:
-            if assertion.get('type') == 'response_time':
-                assertion['actual_time'] = response_time
-
-        assertions_results = execute_assertions(response, assertions)
-        # 单接口提取结果只随本次执行返回，不写回环境变量。
-        extraction_results, extracted_variables = extract_response_variables(response, dto['extractors'])
-
-        # 保存请求历史
-        history = RequestHistory.objects.create(
-            request=api_request,
-            environment=environment,
-            request_data=sent['request'],
-            response_data={
-                'headers': dict(response.headers),
-                'body': response.text,
-                'json': response.json() if response.headers.get('content-type', '').startswith('application/json') else None
-            },
-            status_code=response.status_code,
-            response_time=response_time,
-            assertions_results=assertions_results,
-            executed_by=executed_by,
-            scheduled_task=scheduled_task,
-        )
-
-        # 请求发出去不等于通过：断言未通过时这次执行算失败，响应和历史照常保留。
-        failed_assertions = [
-            str(item['name'] or '未命名断言') for item in assertions_results if not item['passed']]
-        result = {
-            'success': not failed_assertions,
-            'history_id': history.id,
-            'status_code': response.status_code,
-            'response_time': response_time,
-            'assertions_results': assertions_results,
-            'extraction_results': extraction_results,
-            'extracted_variables': extracted_variables,
-            'response_data': {
-                'headers': dict(response.headers),
-                'body': response.text,
-                'json': response.json() if response.headers.get('content-type', '').startswith('application/json') else None
-            }
-        }
-        if failed_assertions:
-            result['error'] = '断言未通过：' + '、'.join(failed_assertions)
-        return result
-
-    except APIException as e:
-        # 环境、变量或请求配置不合法时返回可读原因，而不是异常对象的文本。
-        return {
-            'success': False,
-            'error': _validation_message(e)
-        }
-    except Exception as e:
-        return {
-            'success': False,
-            'error': str(e)
-        }
+        snapshot = EnvironmentResolver.snapshot(environment, user=executed_by, project_id=project_id)
+        dto = request_from_model(api_request)
+        result = run_request_pipeline(dto, environment=snapshot,
+            authorize_script=execution_authorizer(executed_by, project_id, resource=api_request))
+        if result.get('validation_errors') and not any(source.strip() for source in dto['scripts'].values()):
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError(result['validation_errors'])
+        history = save_request_history(api_request, snapshot, executed_by, result, scheduled_task)
+        details = result['execution_details']
+        return {'success': details['status'] == 'PASSED', 'history_id': history.pk,
+                'status_code': history.status_code, 'response_time': result['response_time'],
+                'assertions_results': result['display']['assertions_results'], 'extraction_results': result['display']['extraction_results'],
+                'extracted_variables': result['display']['extracted_variables'], 'response_data': result['display']['response_data'],
+                'execution_details': details, 'error': (details.get('error') or {}).get('message', '')}
+    except APIException as exc:
+        return {'success': False, 'error': _validation_message(exc)}

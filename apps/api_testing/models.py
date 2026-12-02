@@ -14,6 +14,11 @@ from apps.projects.managers import ActiveProjectManager
 User = get_user_model()
 
 
+def default_request_scripts():
+    """Return the canonical empty request-script configuration."""
+    return {'pre_request': '', 'post_request': ''}
+
+
 class ApiProject(models.Model):
     """API项目模型"""
     PROJECT_TYPE_CHOICES = [
@@ -113,8 +118,8 @@ class ApiRequest(models.Model):
     settings = models.JSONField(default=dict, verbose_name='请求设置')
     body = models.JSONField(default=dict, verbose_name='请求体')
     auth = models.JSONField(default=dict, verbose_name='认证信息')
-    pre_request_script = models.TextField(blank=True, verbose_name='请求前脚本')
-    post_request_script = models.TextField(blank=True, verbose_name='请求后脚本')
+    scripts = models.JSONField(default=default_request_scripts, verbose_name='前后置脚本')
+    script_language = models.CharField(max_length=20, default='python', verbose_name='脚本语言')
     assertions = models.JSONField(default=list, verbose_name='断言规则')
     extractors = models.JSONField(default=list, verbose_name='变量提取规则')
 
@@ -269,6 +274,7 @@ class RequestHistory(models.Model):
     response_time = models.FloatField(null=True, blank=True, verbose_name='响应时间(ms)')
     error_message = models.TextField(blank=True, verbose_name='错误信息')
     assertions_results = models.JSONField(null=True, blank=True, verbose_name='断言结果')
+    execution_details = models.JSONField(default=dict, blank=True, verbose_name='执行阶段详情')
     executed_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='执行者')
     executed_at = models.DateTimeField(auto_now_add=True, verbose_name='执行时间')
 

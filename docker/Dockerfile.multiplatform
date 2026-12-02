@@ -8,7 +8,10 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.12-slim-bookworm
+# The worker filesystem starts from a clean Python image, before app files and dependencies.
+FROM python:3.12-slim-bookworm AS script-base
+
+FROM script-base
 ARG TARGETARCH
 ARG MYSQL_VERSION=8.4.9
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -56,6 +59,13 @@ RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 to
     && python -m playwright install --with-deps chromium
 
 COPY . .
+COPY --from=script-base / /opt/testhub-script-root/
+RUN mkdir /opt/testhub-script-root/worker \
+    && cp /app/apps/api_testing/scripts/worker.py /app/apps/api_testing/scripts/context.py \
+       /app/apps/api_testing/scripts/contract.py /opt/testhub-script-root/worker/ \
+    && cc -Wall -Wextra -Werror -O2 -shared -fPIC /app/docker/script-seccomp.c \
+       -o /opt/testhub-script-root/worker/script-seccomp.so \
+    && chmod -R a-w /opt/testhub-script-root
 COPY --from=frontend-builder /build/frontend/dist /usr/share/nginx/html
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 RUN mkdir -p /app/logs /app/media /app/static_files /app/perf_workspace /var/lib/mysql /var/lib/redis /run/mysqld \
@@ -77,6 +87,9 @@ chown -R mysql:mysql /var/lib/mysql /run/mysqld
 if [ ! -d /var/lib/mysql/mysql ]; then
     mysqld --no-defaults --initialize-insecure --user=mysql --datadir=/var/lib/mysql
 fi
+
+# Script execution is always available, so verify worker isolation at startup.
+python /app/manage.py check_api_script_runtime
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/testhub.conf
 SH

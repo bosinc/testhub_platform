@@ -137,7 +137,7 @@ export function rewriteStepReferences(value, idMap) {
   }
   if (Array.isArray(value)) return value.map(item => rewriteStepReferences(item, idMap))
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, rewriteStepReferences(item, idMap)]))
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, ['code', 'scripts', 'source_meta'].includes(key) ? JSON.parse(JSON.stringify(item)) : rewriteStepReferences(item, idMap)]))
   }
   return value
 }

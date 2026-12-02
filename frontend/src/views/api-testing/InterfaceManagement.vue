@@ -377,7 +377,7 @@
       </el-tabs>
     </el-dialog>
 
-    <!-- 导入对话框：Swagger / Postman 与 cURL 两个 Tab -->
+    <!-- 文件与 cURL 导入共用同一个对话框。 -->
     <el-dialog
       v-model="showImportDialog"
       :title="$t('apiTesting.interface.importBatch.title')"
@@ -390,12 +390,6 @@
         <el-tab-pane :label="$t('apiTesting.interface.importBatch.importTitle')" name="batch">
           <template v-if="!importPreview">
             <el-form label-width="76px">
-              <el-form-item :label="$t('apiTesting.interface.importBatch.format')">
-                <el-radio-group v-model="importFormat" size="small">
-                  <el-radio-button value="openapi">{{ $t('apiTesting.interface.importBatch.openapi') }}</el-radio-button>
-                  <el-radio-button value="postman">{{ $t('apiTesting.interface.importBatch.postman') }}</el-radio-button>
-                </el-radio-group>
-              </el-form-item>
               <el-form-item :label="$t('apiTesting.interface.importBatch.file')">
                 <el-upload
                   ref="batchImportUploadRef"
@@ -424,6 +418,7 @@
             </el-form>
           </template>
           <template v-else>
+            <p>{{ $t('apiTesting.interface.importBatch.targetProject') }} {{ importTargetProjectName }}<template v-if="importTargetCollectionName"> / {{ importTargetCollectionName }}</template><template v-if="importFormatLabel"> · {{ importFormatLabel }}</template></p>
             <div class="import-preview-summary">
               <el-icon><InfoFilled /></el-icon>
               <span>{{ $t('apiTesting.interface.importBatch.parsed', { count: importPreview.total }) }}</span>
@@ -442,13 +437,20 @@
                   <span class="import-group-count">{{ group.items.length }}</span>
                 </header>
                 <el-checkbox-group v-model="selectedImportIds">
-                  <div v-for="item in group.items" :key="item.id" class="import-preview-item">
-                    <el-checkbox :value="item.id" />
-                    <el-tag size="small" type="warning" effect="plain">{{ item.method }}</el-tag>
-                    <span class="import-item-name" :title="importItemName(item)">{{ importItemName(item) }}</span>
-                    <span class="import-item-url" :title="importItemPath(item) || $t('apiTesting.interface.importBatch.urlMissing')">
-                      {{ importItemPath(item) || $t('apiTesting.interface.importBatch.urlMissing') }}
-                    </span>
+                  <div v-for="item in group.items" :key="item.id" class="import-preview-entry">
+                    <div class="import-preview-item">
+                      <el-checkbox :value="item.id" />
+                      <el-tag size="small" type="warning" effect="plain">{{ item.method }}</el-tag>
+                      <span class="import-item-name" :title="importItemName(item)">{{ importItemName(item) }}</span>
+                      <span class="import-item-url" :title="importItemPath(item) || $t('apiTesting.interface.importBatch.urlMissing')">
+                        {{ importItemPath(item) || $t('apiTesting.interface.importBatch.urlMissing') }}
+                      </span>
+                      <el-tag v-if="importScriptLanguage(item)" size="small" effect="plain" :type="importScriptLanguage(item).executable ? 'info' : 'warning'">
+                        {{ importScriptLanguage(item)?.label }}
+                      </el-tag>
+                    </div>
+                    <div v-for="(warning, index) in item.warnings || []" :key="`warning-${index}`" class="import-item-warning">{{ warning }}</div>
+                    <div v-for="(error, index) in item.blocking_errors || []" :key="`error-${index}`" class="import-item-error">{{ error }}</div>
                   </div>
                 </el-checkbox-group>
               </section>
@@ -563,6 +565,8 @@ import api from '@/utils/api'
 import RequestResponsePanel from '@/components/api-testing/RequestResponsePanel.vue'
 import CurlImportPanel from '@/components/api-testing/CurlImportPanel.vue'
 import { cloneDraft, createRequestDraft, serializeRequestDraft, previewRequestUrl, toCodegenModel } from '@/utils/requestDraft'
+import { scriptLanguageOptions } from '@/utils/scriptLanguages'
+import { executionResponseError } from '@/utils/scriptPresentation'
 import DataFactorySelector from '@/components/DataFactorySelector.vue'
 import { RequestModelParser } from '@/utils/requestModel'
 import { getVariableFunctions } from '@/api/data-factory'
@@ -723,15 +727,25 @@ const applyCurlPreview = async () => {
   }
 }
 
-// Swagger / Postman 批量导入
+// OpenAPI、Swagger 和 Postman 文件共用批量导入流程。
 const batchImportUploadRef = ref(null)
-const importFormat = ref('openapi')
 const importFile = ref(null)
 const importProjectId = ref(null)
 const importCollectionId = ref(null)
 const importPreview = ref(null)
 const selectedImportIds = ref([])
 const importLoading = ref(false)
+// 文件格式按后端解析结果展示，文件名和上传提示不能确定实际格式。
+const importFormatLabel = computed(() => {
+  const key = { postman: 'postman', openapi: 'openapi' }[importPreview.value?.format]
+  return key ? t(`apiTesting.interface.importBatch.${key}`) : ''
+})
+const importScriptLanguage = item => {
+  if (!Object.values(item.scripts || {}).some(source => typeof source === 'string' && source.trim())) return null
+  return scriptLanguageOptions(scriptCapability.value, item.script_language)
+    .find(option => option.id === item.script_language)
+}
+const importTargetProjectName = computed(() => projects.value.find(project => String(project.id) === String(importProjectId.value))?.name || '')
 const allImportIds = computed(() => importPreview.value?.groups.flatMap(group => group.items.map(item => item.id)) || [])
 const allImportSelected = computed(() => allImportIds.value.length > 0 && selectedImportIds.value.length === allImportIds.value.length)
 const importItemPath = (item) => {
@@ -814,7 +828,6 @@ const toggleAllImportItems = (checked) => {
 const createImportFormData = (includeSelection = false) => {
   const formData = new FormData()
   formData.append('file', importFile.value)
-  formData.append('format', importFormat.value)
   if (includeSelection) {
     formData.append('project', importProjectId.value)
     if (importCollectionId.value) formData.append('collection', importCollectionId.value)
@@ -869,15 +882,14 @@ const exportCollection = async () => {
 
   showContextMenu.value = false
   try {
-    const response = await api.get(`/api-testing/collections/${collection.id}/export/`, {
-      responseType: 'blob'
-    })
-    const blobUrl = URL.createObjectURL(response.data)
+    // Receive a JSON document so export validation errors use the same response handling.
+    const response = await api.get(`/api-testing/collections/${collection.id}/export/`)
+    const blobUrl = URL.createObjectURL(new Blob([JSON.stringify(response.data, null, 2)], { type: 'application/json' }))
     const link = document.createElement('a')
     const contentDisposition = response.headers['content-disposition'] || ''
     const encodedName = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
     link.href = blobUrl
-    link.download = encodedName ? decodeURIComponent(encodedName) : `${collection.name}.postman_collection.json`
+    link.download = encodedName ? decodeURIComponent(encodedName) : `${collection.name}.openapi.json`
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -1195,8 +1207,7 @@ const createEmptyRequest = () => {
     method: 'GET',
     params: [],
     headers: [],
-    pre_request_script: '',
-    post_request_script: '',
+    scripts: { pre_request: '', post_request: '' },
     assertions: [],
     extractors: [],
     request_type: 'HTTP'
@@ -1242,8 +1253,7 @@ const addRequest = () => {
     method: 'GET',
     params: [],
     headers: [],
-    pre_request_script: '',
-    post_request_script: '',
+    scripts: { pre_request: '', post_request: '' },
     assertions: [],
     extractors: [],
     request_type: 'HTTP'
@@ -1484,6 +1494,16 @@ const getBackendPreview = async () => {
   return data.url
 }
 
+const scriptCapability = ref(null)
+watch(() => selectedRequest.value?.id, async id => {
+  scriptCapability.value = null
+  if (id) {
+    try {
+      const { data } = await api.get(`/api-testing/requests/${id}/script-capabilities/`)
+      if (selectedRequest.value?.id === id) scriptCapability.value = data
+    } catch { /* Backend remains authoritative. */ }
+  }
+})
 const sendRequest = async () => {
   if (sending.value || saving.value || !requireEnvironment()) return
   if (!selectedRequest.value?.url) { ElMessage.warning(t('apiTesting.interface.requestUrlRequired')); return }
@@ -1498,9 +1518,12 @@ const sendRequest = async () => {
     const requestData = { ...await serializeRequestDraft(requestDraft.value), environment_id: environmentId }
     const { data } = await api.post(`/api-testing/requests/${id}/execute/`, requestData)
     if (key === requestEditorKey.value) response.value = data
-    ElMessage.success(t('apiTesting.interface.requestSucceeded'))
+    if (data.execution_details?.status === 'FAILED') ElMessage.warning(t('apiTesting.execution.notPassed'))
+    else ElMessage.success(t('apiTesting.interface.requestSucceeded'))
   } catch (error) {
-    ElMessage.error(error.response?.data?.error || requestErrorMessage(error) || t('apiTesting.interface.requestFailed'))
+    const data = error.response?.data
+    if (key === requestEditorKey.value && data?.execution_details) response.value = data
+    ElMessage.error(executionResponseError(t, data) || data?.error || requestErrorMessage(error) || t('apiTesting.interface.requestFailed'))
   } finally { sending.value = false }
 }
 
@@ -2097,13 +2120,27 @@ const useLocalVariableCategories = () => {
   display: block;
 }
 
+.import-preview-entry {
+  border-top: 1px solid #f2f3f5;
+}
+
+.import-item-warning,
+.import-item-error {
+  padding: 0 10px 7px 30px;
+  font-size: 12px;
+  color: #b7791f;
+}
+
+.import-item-error {
+  color: #c45656;
+}
+
 .import-preview-item {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
   padding: 7px 10px 7px 30px;
-  border-top: 1px solid #f2f3f5;
   font-size: 14px;
   line-height: normal;
 }

@@ -28,7 +28,7 @@ from rest_framework.exceptions import ValidationError
 
 from .scenario_variables import VariableResolutionError, VariableScope
 from .utils import extract_variables_from_data
-from .variable_resolver import VariableResolver
+from apps.core.variable_resolver import VariableResolver
 
 DEFAULT_PORTS = {'mysql': 3306, 'postgresql': 5432}
 DB_TYPES = tuple(DEFAULT_PORTS)

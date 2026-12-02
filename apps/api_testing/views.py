@@ -9,7 +9,6 @@ from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters
 from django.db import models
-from django.db.models import Exists, OuterRef
 from django.db import transaction
 from django.utils import timezone
 from django.http import HttpResponse, FileResponse, Http404, HttpResponseNotFound
@@ -24,7 +23,7 @@ import logging
 import re
 import uuid
 import subprocess
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import quote
 from datetime import datetime, timedelta
 from copy import deepcopy
 
@@ -57,15 +56,25 @@ from .utils import (
     execute_scenario_case,
     execute_test_suite,
     extract_response_variables,
+    log_operation,
 )
-from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
-from .importers import parse_collection
-from .environment_resolver import EnvironmentResolver, environment_variables, resolve_request_base
-from .request_dto import REQUEST_FIELDS, normalize_request, request_from_model
-from .request_executor import (
-    build_transport, execute_request, resolve_scoped_request, response_body_preview)
+from .collection_io import export_openapi, parse_collection
+from .request_spec import (
+    REQUEST_FIELDS, EnvironmentResolver, environment_variables, normalize_request,
+    request_from_model, resolve_request_base,
+)
+from .request_transport import DEFAULT_REQUEST_TIMEOUT_SECONDS, build_transport
 from .scenario_variables import VariableScope
+from .script_authorization import (
+    accessible_projects, accessible_requests, audit_scripts, check_collection_ownership,
+    check_request_ownership, collection_is_ancestor_of, execution_authorizer, locked_ownership_write,
+    project_access, project_locks,
+)
+from .scripting import STAGES, language_capabilities
+from .request_pipeline import run_request_pipeline, save_request_history
+from .execution_results import execution_http_status
+
 from .database_service import (
     DEBUG_TIMEOUT,
     DatabaseStepError,
@@ -73,8 +82,8 @@ from .database_service import (
     run_step as run_database_step,
     shrink,
 )
-from apps.core.task_queue import enqueue_task
-from apps.core.notification_templates import render_notification, status_text
+from .tasks import submit_scenario_execution
+from .scheduled_tasks import submit_scheduled_task
 from .scenario_service import (
     delete_scenario_with_references,
     import_api_request,
@@ -109,20 +118,6 @@ def _parse_sibling_ids(value):
     return parsed, None
 
 
-def _collection_is_ancestor_of(ancestor, node):
-    """Return True when ``ancestor`` is ``node`` or one of its parent collections."""
-    seen = set()
-    current = node
-    while current is not None:
-        if current.pk == ancestor.pk:
-            return True
-        if current.pk in seen:
-            return False
-        seen.add(current.pk)
-        current = current.parent
-    return False
-
-
 def _renumber_siblings(queryset):
     """Persist a compact 0..n-1 ``order`` for one sibling set."""
     siblings = list(queryset.order_by('order', 'created_at', 'id'))
@@ -155,18 +150,7 @@ class ApiProjectViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         user = self.request.user
-        # 成员关系用 EXISTS 子查询判断，避免 Q(owner)|Q(members) 带来的
-        # M2M JOIN + DISTINCT：分页 count 会物化整个 DISTINCT 结果集，
-        # 数据量大时非常慢。ApiProject.objects 已由 ActiveProjectManager
-        # 过滤软删除项目，无需重复加 is_deleted 条件。
-        member_projects = ApiProject.members.through.objects.filter(
-            apiproject_id=OuterRef('pk'), user=user
-        )
-        return ApiProject.objects.alias(
-            is_project_member=Exists(member_projects)
-        ).filter(
-            models.Q(owner=user) | models.Q(is_project_member=True)
-        ).select_related('owner').prefetch_related('members')
+        return accessible_projects(user).select_related('owner').prefetch_related('members')
 
     def perform_create(self, serializer):
         """创建项目时记录日志"""
@@ -338,9 +322,7 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         queryset = ApiCollection.objects.filter(
-            project__in=ApiProject.objects.filter(
-                models.Q(owner=user) | models.Q(members=user)
-            )
+            project__in=accessible_projects(user)
         ).distinct()
         if self.action == 'list' and self.request.query_params.get('tree') == '1':
             queryset = queryset.only('id', 'name', 'project', 'parent', 'order')
@@ -398,13 +380,15 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
             if parent is None:
                 return Response({'parent': '父级目录不存在或不属于当前项目'},
                                 status=status.HTTP_400_BAD_REQUEST)
-            if _collection_is_ancestor_of(collection, parent):
+            if collection_is_ancestor_of(collection, parent):
                 return Response({'parent': '不能把集合移动到自身或其子目录下'},
                                 status=status.HTTP_400_BAD_REQUEST)
 
-        old_parent_id = collection.parent_id
-        new_parent_id = parent.pk if parent else None
-        with transaction.atomic():
+        attrs = {'parent': parent}
+        with locked_ownership_write(collection, attrs) as collection:
+            check_collection_ownership(request.user, collection, attrs)
+            old_parent_id = collection.parent_id
+            new_parent_id = parent.pk if parent else None
             siblings = list(
                 ApiCollection.objects.select_for_update()
                 .filter(project=collection.project, parent=parent)
@@ -447,154 +431,23 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'], url_path='export')
     def export_collection(self, request, pk=None):
-        """将集合及其所有子集合导出为 Postman Collection。"""
+        """将集合中的 HTTP 接口导出为 OpenAPI JSON。"""
         collection = self.get_object()
+        try:
+            payload = export_openapi(collection)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        def key_value_rows(value):
-            """Export ordered entries and keep disabled rows visible to the user."""
-            if isinstance(value, list):
-                return [
-                    {
-                        'key': row.get('key', ''),
-                        'value': row.get('value', ''),
-                        'description': row.get('description', ''),
-                        'disabled': row.get('enabled') is False,
-                    }
-                    for row in value
-                    if isinstance(row, dict) and row.get('key')
-                ]
-            if isinstance(value, dict):
-                return [
-                    {'key': key, 'value': value_item, 'description': '', 'disabled': False}
-                    for key, value_item in value.items()
-                ]
-            return []
-
-        def postman_request(api_request):
-            params = key_value_rows(api_request.params)
-            headers = key_value_rows(api_request.headers)
-            raw_url = (api_request.url or '').strip()
-            parsed_url = urlsplit(raw_url)
-            path = parsed_url.path or '/'
-            host = []
-            protocol = parsed_url.scheme or None
-            port = None
-            if parsed_url.netloc:
-                hostname = parsed_url.hostname or parsed_url.netloc
-                host = hostname.split('.')
-                port = parsed_url.port
-            else:
-                # Postman URL 结构中将环境变量主机和接口路径分别保存。
-                variable_host = re.match(r'^(\{\{[^{}]+\}\})(.*)$', path)
-                if variable_host:
-                    host = [variable_host.group(1)]
-                    path = variable_host.group(2)
-
-            path_segments = [segment for segment in path.strip('/').split('/') if segment]
-            path_variable_names = re.findall(r'(?<!\{)\{([^{}]+)\}(?!\})', path)
-            path_variable_names = [name.strip() for name in path_variable_names if name.strip()]
-            path_variable_keys = {name.casefold() for name in path_variable_names}
-            # Path variables live in their own field; fall back to params only for
-            # rows that still carry a legacy path variable during the staged migration.
-            path_param_rows = key_value_rows(api_request.path_params)
-            if not path_param_rows:
-                path_param_rows = [
-                    row for row in params if row['key'].casefold() in path_variable_keys
-                ]
-            path_params = {row['key'].casefold(): row for row in path_param_rows}
-            variable_rows = [
-                {
-                    'key': name,
-                    'value': path_params.get(name.casefold(), {}).get('value', ''),
-                    'description': path_params.get(name.casefold(), {}).get('description', ''),
-                    'disabled': path_params.get(name.casefold(), {}).get('disabled', False),
-                }
-                for name in path_variable_names
-            ]
-            query_rows = [
-                {'key': key, 'value': value, 'description': '', 'disabled': False}
-                for key, value in parse_qsl(parsed_url.query, keep_blank_values=True)
-            ]
-            existing_query_keys = {row['key'] for row in query_rows}
-            query_rows.extend(
-                {
-                    'key': row['key'],
-                    'value': row['value'],
-                    'description': row.get('description', ''),
-                    'disabled': row.get('disabled', False),
-                }
-                for row in params
-                if row.get('key')
-                and row['key'].casefold() not in path_variable_keys
-                and row['key'] not in existing_query_keys
-            )
-            postman_url = {
-                'raw': raw_url,
-                'host': host,
-                'path': path_segments,
-                'query': query_rows,
-            }
-            if variable_rows:
-                postman_url['variable'] = variable_rows
-            if protocol:
-                postman_url['protocol'] = protocol
-            if port:
-                postman_url['port'] = str(port)
-
-            request_data = {
-                'method': api_request.method,
-                'header': headers,
-                'url': postman_url,
-            }
-            body = api_request.body or {}
-            body_type = body.get('type') if isinstance(body, dict) else None
-            body_data = body.get('data') if isinstance(body, dict) else None
-            if body_type == 'json':
-                request_data['body'] = {
-                    'mode': 'raw',
-                    'raw': json.dumps(body_data, ensure_ascii=False, indent=2),
-                    'options': {'raw': {'language': 'json'}},
-                }
-            elif body_type == 'raw':
-                request_data['body'] = {'mode': 'raw', 'raw': body_data or ''}
-            elif body_type == 'form-data':
-                request_data['body'] = {'mode': 'formdata', 'formdata': body_data or []}
-            elif body_type == 'x-www-form-urlencoded':
-                request_data['body'] = {'mode': 'urlencoded', 'urlencoded': body_data or []}
-
-            # WebSocket 接口也保留在导出结果中，并在描述中记录 TestHub 接口类型。
-            if api_request.request_type != 'HTTP':
-                request_data['description'] = f'[TestHub request type: {api_request.request_type}]'
-            return {'name': api_request.name, 'request': request_data}
-
-        def collection_item(current):
-            items = [postman_request(api_request) for api_request in current.requests.all()]
-            items.extend(collection_item(child) for child in current.children.all())
-            return {'name': current.name, 'description': current.description, 'item': items}
-
-        payload = {
-            'info': {
-                'name': collection.name,
-                'description': collection.description,
-                'schema': 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
-            },
-            'item': collection_item(collection)['item'],
-        }
-        # 文件名沿用所选根集合名称，同时去除会破坏响应头的字符。
-        safe_collection_name = ''.join(
-            char for char in collection.name if char not in {'"', '\r', '\n'}
-        ).strip() or 'collection'
-        filename = quote(f'{safe_collection_name}.postman_collection.json', safe='')
+        # 使用 RFC 5987 保留中文集合名称，并隔离路径和响应头控制字符。
+        name = re.sub(r'[\x00-\x1f\x7f"\\/]', '', collection.name).strip() or 'collection'
+        filename = quote(f'{name}.openapi.json', safe='')
         response = HttpResponse(
             json.dumps(payload, ensure_ascii=False, indent=2),
             content_type='application/json; charset=utf-8',
         )
-        # 同时提供普通和 RFC 5987 文件名，确保不同浏览器都保留所选根集合名称。
-        response['Content-Disposition'] = (
-            f'attachment; filename="{safe_collection_name}.postman_collection.json"; '
-            f"filename*=UTF-8''{filename}"
-        )
+        response['Content-Disposition'] = f"attachment; filename=collection.openapi.json; filename*=UTF-8''{filename}"
         return response
+
 
 class ApiRequestViewSet(viewsets.ModelViewSet):
     queryset = ApiRequest.objects.all()
@@ -616,22 +469,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         user = self.request.user
-        # 获取用户有权限的项目
-        accessible_projects = ApiProject.objects.filter(
-            models.Q(owner=user) | models.Q(members=user)
-        )
-
-        # 查询两种接口：
-        # 1. 关联到集合的接口（集合所属项目是用户有权限的）
-        # 2. 或者是用户创建的且没有关联集合的接口
-        queryset = ApiRequest.objects.filter(
-            models.Q(
-                collection__project__in=accessible_projects
-            ) | models.Q(
-                collection__isnull=True,
-                created_by=user
-            )
-        ).distinct()
+        queryset = accessible_requests(user)
 
         project_id = self.request.query_params.get('project')
         if project_id:
@@ -693,21 +531,20 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
 
         collection = None
         if collection_id is not None:
-            accessible_projects = ApiProject.objects.filter(
-                models.Q(owner=request.user) | models.Q(members=request.user)
-            )
             try:
                 collection = ApiCollection.objects.filter(
-                    pk=collection_id, project__in=accessible_projects).first()
+                    pk=collection_id, project__in=accessible_projects(request.user)).first()
             except (TypeError, ValueError):
                 collection = None
             if collection is None:
                 return Response({'collection': '目标目录不存在或无权访问'},
                                 status=status.HTTP_400_BAD_REQUEST)
 
-        old_collection_id = api_request.collection_id
-        new_collection_id = collection.pk if collection else None
-        with transaction.atomic():
+        attrs = {'collection': collection}
+        with locked_ownership_write(api_request, attrs) as api_request:
+            check_request_ownership(request.user, api_request, attrs)
+            old_collection_id = api_request.collection_id
+            new_collection_id = collection.pk if collection else None
             sibling_filter = {'collection': collection}
             if collection is None:
                 # 根级接口只展示当前用户创建的，排序范围也必须保持一致。
@@ -760,13 +597,13 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             raise ValueError('请选择要导入的文件')
         if uploaded.size > 10 * 1024 * 1024:
             raise ValueError('文件不能超过 10 MB')
-        return parse_collection(uploaded.read(), uploaded.name)
+        return parse_collection(uploaded.read(), uploaded.name, with_format=True)
 
     @action(detail=False, methods=['post'], url_path='import-preview')
     def import_preview(self, request):
-        """Parse an OpenAPI or Postman file and return selectable grouped interfaces."""
+        """Return the detected format and selectable grouped interfaces."""
         try:
-            items = self._parse_import_file(request)
+            detected_format, items = self._parse_import_file(request)
         except ValueError as exc:
             logger.warning('API接口导入预览解析失败: %s', exc)
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -777,6 +614,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             groups.setdefault(group_name, []).append(item)
 
         return Response({
+            'format': detected_format,
             'total': len(items),
             'groups': [{'name': name, 'items': group_items} for name, group_items in groups.items()],
         })
@@ -785,7 +623,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
     def import_batch(self, request):
         """将选中的导入接口按源文件分组创建。"""
         try:
-            items = self._parse_import_file(request)
+            _, items = self._parse_import_file(request)
         except ValueError as exc:
             logger.warning('API接口批量导入解析失败: %s', exc)
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -794,10 +632,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             selected_ids = {int(value) for value in request.data.getlist('selected_ids')}
         except (TypeError, ValueError):
             return Response({'error': '项目或接口选择无效'}, status=status.HTTP_400_BAD_REQUEST)
-        project = ApiProject.objects.filter(
-            models.Q(owner=request.user) | models.Q(members=request.user),
-            id=project_id,
-        ).distinct().first()
+        project = accessible_projects(request.user).filter(pk=project_id).first()
         if not project:
             return Response({'error': '无权访问目标项目'}, status=status.HTTP_403_FORBIDDEN)
         target_collection = None
@@ -824,7 +659,12 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            with transaction.atomic():
+            with project_locks(project.pk):
+                project_access(request.user, project.pk)
+                if target_collection:
+                    target_collection.refresh_from_db()
+                    if target_collection.project_id != project.pk:
+                        raise ValidationError({'collection': '目标集合归属已变化'})
                 collection_by_name = {}
                 created = 0
                 for index, item in selected:
@@ -857,19 +697,22 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
                     dto = normalize_request({
                         field: item[field] for field in REQUEST_FIELDS if field in item
                     })
-                    ApiRequest.objects.create(
+                    imported = ApiRequest.objects.create(
                         collection=collection,
                         name=item['name'][:200], description=item.get('description', ''),
                         method=dto['method'], url=dto['url'], request_type=dto['request_type'],
                         headers=dto['headers'], params=dto['params'], path_params=dto['path_params'],
                         body=dto['body'], auth=dto['auth'],
-                        pre_request_script=dto['scripts']['pre_request'],
-                        post_request_script=dto['scripts']['post_request'],
+                        script_language=dto['script_language'],
+                        scripts=dto['scripts'],
                         assertions=dto['assertions'], extractors=dto['extractors'],
                         settings=dto['settings'], created_by=request.user,
                         order=index,
                     )
+                    audit_scripts(request.user, imported, dto)
                     created += 1
+        except PermissionDenied:
+            raise
         except serializers.ValidationError as exc:
             return Response({'error': '导入的接口配置不合法', 'detail': exc.detail},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -884,15 +727,6 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
     def _resolve_draft(self, request, api_request):
         """Merge submitted overrides into the canonical DTO without persisting them."""
         overrides = {field: request.data[field] for field in REQUEST_FIELDS if field in request.data}
-        scripts = overrides.get('scripts')
-        if 'pre_request_script' in request.data or 'post_request_script' in request.data:
-            base = scripts if isinstance(scripts, dict) else {}
-            overrides['scripts'] = {
-                'pre_request': request.data.get(
-                    'pre_request_script', base.get('pre_request', api_request.pre_request_script)),
-                'post_request': request.data.get(
-                    'post_request_script', base.get('post_request', api_request.post_request_script)),
-            }
         return request_from_model(api_request, overrides)
 
     def _environment_snapshot(self, request, api_request):
@@ -912,82 +746,35 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
         base_url, path = resolve_request_base(
             draft.get('url'), default_base_url=snapshot['base_url'],
             base_urls=snapshot.get('base_urls'))
+        if draft['scripts']['pre_request'].strip():
+            return Response({'requires_execution': True, 'url': None})
         transport = build_transport({**draft, 'url': path}, base_url=base_url,
                                     variables=snapshot['variables'])
         return Response({'url': transport['url'], 'environment_id': snapshot['id']})
 
+    @action(detail=True, methods=['get'], url_path='script-capabilities')
+    def script_capabilities(self, request, pk=None):
+        self.get_object()
+        return Response({**language_capabilities(),
+                         'stages': list(STAGES), 'api_version': 'v1'})
+
     @action(detail=True, methods=['post'])
     def execute(self, request, pk=None):
-        """Execute one request through the shared environment, DTO and transport contract."""
-        api_request = self.get_object()
-        # Preflight failures (missing environment, no permission, invalid address)
-        # are raised as API exceptions so nothing is sent and no history is written.
-        snapshot = self._environment_snapshot(request, api_request)
-        dto, base_url = resolve_scoped_request(
-            self._resolve_draft(request, api_request), base_url=snapshot['base_url'],
-            base_urls=snapshot.get('base_urls'), variables=snapshot['variables'])
-        transport = build_transport(dto, base_url=base_url)
-        try:
-            result = execute_request(dto, base_url=base_url)
-            response = result['response']
-            response_time = result['response_time']
-
-            assertions = dto['assertions']
-            for assertion in assertions:
-                if assertion.get('type') == 'response_time':
-                    assertion['actual_time'] = response_time
-            assertions_results = execute_assertions(response, assertions)
-            # Extraction results stay local to this execution; they never write back
-            # to the environment.
-            extraction_results, extracted_variables = extract_response_variables(
-                response, dto['extractors'])
-
-            history = RequestHistory.objects.create(
-                request=api_request,
-                environment_id=snapshot['id'],
-                request_data=result['request'],
-                response_data={
-                    'headers': dict(response.headers),
-                    'body': response.text,
-                    'json': response.json() if response.headers.get(
-                        'content-type', '').startswith('application/json') else None
-                },
-                status_code=response.status_code,
-                response_time=response_time,
-                assertions_results=assertions_results,
-                executed_by=request.user
-            )
-
-            log_operation(
-                operation_type='execute',
-                resource_type='request',
-                resource_id=api_request.id,
-                resource_name=api_request.name,
-                user=request.user
-            )
-
-            history_data = RequestHistorySerializer(history).data
-            history_data['assertions_results'] = assertions_results
-            history_data['extraction_results'] = extraction_results
-            history_data['extracted_variables'] = extracted_variables
-            return Response(history_data)
-
-        except Exception as e:
-            logger.warning('API请求执行失败 request_id=%s: %s', api_request.id, e)
-            history = RequestHistory.objects.create(
-                request=api_request,
-                environment_id=snapshot['id'],
-                request_data={
-                    'url': transport['url'],
-                    'method': transport['method'],
-                    'headers': transport['headers'],
-                    'params': transport['params'],
-                    'body': response_body_preview(transport),
-                },
-                error_message=str(e),
-                executed_by=request.user
-            )
-            return Response(RequestHistorySerializer(history).data, status=status.HTTP_400_BAD_REQUEST)
+        """Authorize the draft and persist all failures after pipeline entry."""
+        obj = self.get_object()
+        snapshot = self._environment_snapshot(request, obj)
+        dto = self._resolve_draft(request, obj)
+        authorize = execution_authorizer(request.user, self._project_id(obj), resource=obj)
+        result = run_request_pipeline(dto, environment=snapshot, authorize_script=authorize,
+                                      metadata={'request_id': str(obj.pk), 'request_name': obj.name})
+        if result.get('preflight_error'):
+            raise result['preflight_error']
+        if result.get('validation_errors') and not any(source.strip() for source in dto['scripts'].values()):
+            raise ValidationError(result['validation_errors'])
+        history = save_request_history(obj, snapshot, request.user, result)
+        payload = RequestHistorySerializer(history).data
+        payload.update(extraction_results=result['display']['extraction_results'], extracted_variables=result['display']['extracted_variables'])
+        return Response(payload, status=execution_http_status(result['execution_details']))
 
 
 class EnvironmentViewSet(viewsets.ModelViewSet):
@@ -1004,9 +791,7 @@ class EnvironmentViewSet(viewsets.ModelViewSet):
             models.Q(scope='GLOBAL') | 
             models.Q(
                 scope='LOCAL',
-                project__in=ApiProject.objects.filter(
-                    models.Q(owner=user) | models.Q(members=user)
-                )
+                project__in=accessible_projects(user)
             )
         ).distinct().order_by('-created_at')
     
@@ -1076,9 +861,7 @@ class RequestHistoryViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return RequestHistory.objects.filter(
-            request__collection__project__in=ApiProject.objects.filter(
-                models.Q(owner=user) | models.Q(members=user)
-            )
+            request__collection__project__in=accessible_projects(user)
         ).select_related(
             'request', 'environment', 'executed_by',
             'request__created_by', 'environment__created_by', 'environment__project'
@@ -1111,16 +894,14 @@ class ScenarioCaseFolderViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         queryset = ScenarioCaseFolder.objects.filter(
-            project__in=ApiProject.objects.filter(models.Q(owner=user) | models.Q(members=user))
+            project__in=accessible_projects(user)
         ).distinct()
         project_id = self.request.query_params.get('project')
         return queryset.filter(project_id=project_id) if project_id else queryset
 
     def perform_create(self, serializer):
         project = serializer.validated_data['project']
-        if not ApiProject.objects.filter(
-            pk=project.pk,
-        ).filter(models.Q(owner=self.request.user) | models.Q(members=self.request.user)).exists():
+        if not accessible_projects(self.request.user).filter(pk=project.pk).exists():
             raise Http404
         serializer.save()
 
@@ -1167,9 +948,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         queryset = ScenarioCase.objects.filter(
-            project__in=ApiProject.objects.filter(
-                models.Q(owner=user) | models.Q(members=user)
-            )
+            project__in=accessible_projects(user)
         ).distinct()
         if self.action in ('list', 'retrieve'):
             # 列表和详情都会序列化创建人，联表取出避免逐行查询用户。
@@ -1186,9 +965,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
         """一次返回场景树所需的轻量文件夹和场景数据。"""
         scenario_queryset = self.filter_queryset(self.get_queryset())
         # 以可访问项目为边界加载文件夹，确保没有场景用例时仍能显示空文件夹。
-        project_queryset = ApiProject.objects.filter(
-            models.Q(owner=request.user) | models.Q(members=request.user)
-        ).distinct()
+        project_queryset = accessible_projects(request.user).distinct()
         project_id = request.query_params.get('project')
         if project_id:
             project_queryset = project_queryset.filter(pk=project_id)
@@ -1217,7 +994,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
         environment_id = request.data.get('environment_id')
         if environment_id:
             environment = EnvironmentResolver.resolve(
-                environment_id, user=request.user, project_id=scenario_case.project_id)
+                environment_id, user=request.user, project_id=scenario_case.project_id, require_base_url=False)
         else:
             environment = scenario_case.environment
             # A step-tree scenario cannot be executed without a base URL, so the
@@ -1248,16 +1025,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
 
     def _submit_async(self, scenario_case, environment, user):
         """Queue a tree execution and return ``202`` with the record id."""
-        from .tasks import run_scenario_execution
-
-        execution = TestExecution.objects.create(
-            scenario_case=scenario_case, status='PENDING', executed_by=user,
-            environment_snapshot={'id': environment.pk if environment else None,
-                                  'base_url': environment.base_url if environment else ''},
-        )
-        environment_id = environment.pk if environment else None
-        transaction.on_commit(
-            lambda: enqueue_task(run_scenario_execution, execution.id, environment_id))
+        execution = submit_scenario_execution(scenario_case, environment, user)
         log_operation(
             operation_type='execute',
             resource_type='scenario_case',
@@ -1344,7 +1112,9 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
                             status=status.HTTP_400_BAD_REQUEST)
         duplicate_name = (name or f'{scenario_case.name} - 副本').strip()[:200]
 
-        with transaction.atomic():
+        with project_locks(scenario_case.project_id):
+            scenario_case.refresh_from_db()
+            project_access(request.user, scenario_case.project_id)
             clone = ScenarioCase.objects.create(
                 project=scenario_case.project,
                 name=duplicate_name,
@@ -1394,7 +1164,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
                                 status=status.HTTP_400_BAD_REQUEST)
             updates['config'] = config
 
-        with transaction.atomic():
+        with project_locks(scenario_case.project_id):
             scenario_case = ScenarioCase.objects.select_for_update().get(pk=scenario_case.pk)
             definition = load_definition(scenario_case)
             if not any(str(node['id']) == str(step_id) for node in definition):
@@ -1407,7 +1177,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
                 if str(node['id']) == str(step_id):
                     node.update(updates)
                 merged.append(node)
-            nodes = validate_only(scenario_case, merged, user=request.user)
+            nodes = save_definition(scenario_case, merged, user=request.user)
             saved = next(node for node in nodes if str(node['id']) == str(step_id))
 
             step = ScenarioStep.objects.get(pk=step_id)
@@ -1462,6 +1232,12 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
         """Type capabilities for the editor; unknown types stay unrenderable."""
         return Response({'types': step_capabilities()})
 
+    @action(detail=True, methods=['get'], url_path='script-capabilities')
+    def scenario_script_capabilities(self, request, pk=None):
+        self.get_object()
+        return Response({**language_capabilities(),
+                         'api_version': 'v1'})
+
     @action(detail=True, methods=['post'], url_path='debug-step')
     def debug_step(self, request, pk=None):
         """Execute one step request draft for debugging without saving it.
@@ -1473,51 +1249,39 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
         scenario_case = self.get_object()
         if request.data.get('type') == 'database':
             return self._debug_database_step(request, scenario_case)
-        payload = request.data.get('request')
-        if not isinstance(payload, dict):
-            return Response({'errors': {'request': ['请求配置必须是对象']}},
-                            status=status.HTTP_400_BAD_REQUEST)
-        try:
-            environment = EnvironmentResolver.resolve(
-                request.data.get('environment_id') or scenario_case.environment_id,
-                user=request.user, project_id=scenario_case.project_id)
-            snapshot = EnvironmentResolver.snapshot(
-                environment, user=request.user, project_id=scenario_case.project_id)
-            # Same scope as a real run minus earlier step outputs, so assertions
-            # and extractors see resolved values too.
-            dto, base_url = resolve_scoped_request(
-                normalize_request(payload), base_url=snapshot['base_url'],
-                base_urls=snapshot.get('base_urls'), variables=VariableScope(
-                    environment=snapshot.get('variables') or {},
-                    variables=scenario_case.variables or {}))
-            result = execute_request(dto, base_url=base_url)
-            response = result['response']
-            for assertion in dto['assertions']:
-                if assertion.get('type') == 'response_time':
-                    assertion['actual_time'] = result['response_time']
-            assertion_results = execute_assertions(response, dto['assertions'])
-            extraction_results, extracted_variables = extract_response_variables(
-                response, dto['extractors'])
-            content_type = (response.headers.get('content-type') or '').lower()
-            return Response({
-                'status_code': response.status_code,
-                'response_time': result['response_time'],
-                'request_data': result['request'],
-                'response_data': {
-                    'headers': dict(response.headers),
-                    'body': response.text,
-                    'json': response.json() if 'json' in content_type else None,
-                },
-                'assertions_results': assertion_results,
-                'extraction_results': extraction_results,
-                'extracted_variables': extracted_variables,
-            })
-        except ValidationError as exc:
-            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as exc:  # noqa: BLE001 - debug failure must not 500
-            logger.warning('场景步骤调试失败 scenario_id=%s: %s', scenario_case.id, exc)
-            return Response({'errors': {'request': [str(exc)]}},
-                            status=status.HTTP_400_BAD_REQUEST)
+        from .scripting import run_script_step
+        from .step_registry import STEP_REGISTRY, StepValidationError
+        import time
+        kind = request.data.get('type', 'http')
+        environment = EnvironmentResolver.resolve(
+            request.data.get('environment_id') or scenario_case.environment_id,
+            user=request.user, project_id=scenario_case.project_id, require_base_url=kind != 'script')
+        snapshot = EnvironmentResolver.snapshot(environment, user=request.user,
+            project_id=scenario_case.project_id, require_base_url=kind != 'script')
+        scope = VariableScope(environment=snapshot['variables'], variables=scenario_case.variables or {})
+        authorize = execution_authorizer(request.user, scenario_case.project_id, resource=scenario_case)
+        if kind == 'script':
+            try:
+                config = STEP_REGISTRY['script'].validate_config(request.data.get('config') or {})
+            except StepValidationError as exc:
+                # 草稿校验失败返回字段错误，保留脚本语法校验的错误码和行号。
+                if isinstance(exc.__cause__, ValidationError):
+                    raise ValidationError(exc.__cause__.detail) from exc
+                raise ValidationError({'errors': {'config': [str(exc)]}}) from exc
+            outcome = run_script_step(config, scope=scope, authorize_script=authorize,
+                deadline=time.monotonic() + DEFAULT_REQUEST_TIMEOUT_SECONDS,
+                reserved_names=snapshot['base_urls'])
+            details = outcome.get('display') or outcome
+            return Response({'execution_details': details, 'output': details.get('output', {})},
+                            status=execution_http_status(details))
+        dto = normalize_request(request.data.get('request') or {})
+        result = run_request_pipeline(dto, environment=snapshot, scope=scope, authorize_script=authorize)
+        if result.get('preflight_error'):
+            raise result['preflight_error']
+        response = result['response']
+        status_code = response.status_code if response is not None else result['execution_details'].get('status_code')
+        return Response({**result['display'], 'status_code': status_code,
+                         'response_time': result['response_time']}, status=execution_http_status(result['execution_details']))
 
     def _debug_database_step(self, request, scenario_case):
         """Run one SQL draft; earlier step outputs are unavailable, as for HTTP."""
@@ -1582,9 +1346,7 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         queryset = TestSuite.objects.filter(
-            project__in=ApiProject.objects.filter(
-                models.Q(owner=user) | models.Q(members=user)
-            )
+            project__in=accessible_projects(user)
         ).distinct()
         if self.action in ('list', 'retrieve'):
             # 套件会嵌套序列化环境、创建人和全部场景用例（含各自的创建人），
@@ -1632,9 +1394,7 @@ class TestExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewS
     def get_queryset(self):
         user = self.request.user
         queryset = TestExecution.objects.filter(
-            scenario_case__project__in=ApiProject.objects.filter(
-                models.Q(owner=user) | models.Q(members=user)
-            )
+            scenario_case__project__in=accessible_projects(user)
         ).distinct()
         scenario_case_id = self.request.query_params.get('scenario_case')
         if scenario_case_id:
@@ -1689,6 +1449,8 @@ class TestExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewS
             'skipped': execution.skipped_steps,
             'total': execution.total_requests,
             'cancel_requested': execution.cancel_requested,
+            # 包含执行前失败原因及脚本等非 HTTP 步骤的计数。
+            'summary': execution.results if isinstance(execution.results, dict) else {},
             'steps': StepExecutionSerializer(queryset, many=True).data,
         })
 
@@ -2285,9 +2047,7 @@ class ApiSuiteExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelV
     def get_queryset(self):
         user = self.request.user
         return ApiSuiteExecution.objects.filter(
-            test_suite__project__in=ApiProject.objects.filter(
-                models.Q(owner=user) | models.Q(members=user)
-            )
+            test_suite__project__in=accessible_projects(user)
         ).select_related(
             'test_suite__project', 'test_suite__environment', 'executed_by', 'scheduled_task',
         ).only(
@@ -2351,46 +2111,16 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def run_now(self, request, pk=None):
         """立即执行定时任务"""
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.info("=== run_now 方法被调用 ===")
-        
         task = self.get_object()
-        logger.info(f"获取任务对象: {task.id} - {task.name}")
-        
-        # 检查权限
-        if not request.user.is_staff and task.created_by != request.user:
-            logger.info("权限检查失败")
-            return Response(
-                {'error': '无权执行此任务'}, 
-                status=status.HTTP_403_FORBIDDEN
-            )
-        
         try:
-            # 创建执行日志
-            execution_log = TaskExecutionLog.objects.create(
-                task=task,
-                status='PENDING',
-                executed_by=request.user
-            )
-            logger.info(f"创建执行日志: {execution_log.id}")
-            
-            # 异步执行任务
-            logger.info("调用 _execute_task_async 方法")
-            self._execute_task_async(task, execution_log)
-            
-            logger.info("任务开始执行")
-            return Response(
-                {'message': '任务已开始执行', 'execution_id': execution_log.id},
-                status=status.HTTP_200_OK
-            )
-            
-        except Exception as e:
-            return Response(
-                {'error': f'执行任务失败: {str(e)}'},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-    
+            execution_log = submit_scheduled_task(task, request.user)
+        except Exception as exc:
+            logger.exception('定时任务提交失败 task_id=%s', task.pk)
+            return Response({'error': f'执行任务失败: {exc}'},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        return Response({'message': '任务已开始执行', 'execution_id': execution_log.pk})
+
     @action(detail=True, methods=['post'])
     def activate(self, request, pk=None):
         """激活定时任务"""
@@ -2453,609 +2183,6 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
         serializer = TaskExecutionLogSerializer(logs, many=True)
         return Response(serializer.data)
     
-    def _execute_task_async(self, task, execution_log):
-        """异步执行任务"""
-        import threading
-        from datetime import datetime
-        
-        # 添加测试日志
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.info("=== _execute_task_async 方法被调用 ===")
-        
-        def execute():
-            try:
-                # 更新执行状态
-                execution_log.status = 'RUNNING'
-                execution_log.start_time = timezone.now()
-                execution_log.save()
-                
-                # 统一通过任务类型分发，确保调度器和立即执行共用同一入口。
-                result = self._execute_task(task)
-                
-                # 更新执行结果：任务是否成功以执行结论为准，不能只看"没抛异常"。
-                succeeded = bool(isinstance(result, dict) and result.get('success'))
-                execution_log.status = 'COMPLETED' if succeeded else 'FAILED'
-                execution_log.end_time = timezone.now()
-                execution_log.result = result
-                if not succeeded:
-                    execution_log.error_message = str(
-                        (result or {}).get('error') or '任务执行未通过')
-                execution_log.save()
-
-                # 更新任务统计
-                task.update_run_stats(success=succeeded)
-                task.last_result = result
-                if not succeeded:
-                    task.error_message = execution_log.error_message
-                task.save()
-                
-                logger.info("=== 开始检查发送成功通知 ===")
-                # 发送通知（如果配置了）
-                # 检查任务是否有通知设置
-                notification_setting = None
-                if hasattr(task, 'notification_settings'):
-                    try:
-                        notification_setting = task.notification_settings.first()
-                        logger.info(f"获取到通知设置: {notification_setting}")
-                        if notification_setting:
-                            logger.info(f"通知设置详情 - ID: {notification_setting.id}, 是否启用: {notification_setting.is_enabled}, 成功通知: {notification_setting.notify_on_success}")
-                        else:
-                            logger.info("没有找到通知设置")
-                    except Exception as e:
-                        logger.error(f"获取任务通知设置时出错: {e}")
-                        import traceback
-                        traceback.print_exc()
-                else:
-                    logger.info("任务没有notification_settings属性")
-                
-                if notification_setting and notification_setting.is_enabled:
-                    # 结论失败时走失败通知规则，不能把失败发成"成功"。
-                    should_notify = (notification_setting.notify_on_success if succeeded
-                                     else notification_setting.notify_on_failure)
-                    logger.info("通知设置已启用，准备发送%s通知",
-                                "成功" if succeeded else "失败")
-                    if should_notify:
-                        self._send_notification(task, execution_log, success=succeeded)
-                    else:
-                        logger.info("通知设置中未启用%s通知",
-                                    "成功" if succeeded else "失败")
-                else:
-                    logger.info("通知设置未启用或不存在，跳过通知")
-                logger.info("=== 结束检查发送成功通知 ===")
-                
-            except Exception as e:
-                # 记录执行失败
-                execution_log.status = 'FAILED'
-                execution_log.end_time = timezone.now()
-                execution_log.error_message = str(e)
-                execution_log.save()
-                
-                # 更新任务统计
-                task.update_run_stats(success=False)
-                task.error_message = str(e)
-                task.save()
-                
-                logger.info("=== 开始检查发送失败通知 ===")
-                # 发送失败通知（如果配置了）
-                # 检查任务是否有通知设置
-                notification_setting = None
-                if hasattr(task, 'notification_settings'):
-                    try:
-                        notification_setting = task.notification_settings.first()
-                        logger.info(f"获取到通知设置（失败情况）: {notification_setting}")
-                        if notification_setting:
-                            logger.info(f"通知设置详情（失败情况） - ID: {notification_setting.id}, 是否启用: {notification_setting.is_enabled}, 失败通知: {notification_setting.notify_on_failure}")
-                        else:
-                            logger.info("没有找到通知设置（失败情况）")
-                    except Exception as e:
-                        logger.error(f"获取任务通知设置时出错（失败情况）: {e}")
-                        import traceback
-                        traceback.print_exc()
-                else:
-                    logger.info("任务没有notification_settings属性（失败情况）")
-                
-                if notification_setting and notification_setting.is_enabled:
-                    logger.info("通知设置已启用，准备发送失败通知")
-                    if notification_setting.notify_on_failure:
-                        logger.info("调用 _send_notification 方法发送失败通知")
-                        self._send_notification(task, execution_log, success=False)
-                    else:
-                        logger.info("通知设置中未启用失败通知")
-                else:
-                    logger.info("通知设置未启用或不存在，跳过失败通知")
-                logger.info("=== 结束检查发送失败通知 ===")
-        
-        # 在新线程中执行
-        thread = threading.Thread(target=execute)
-        thread.daemon = True
-        thread.start()
-
-    def _execute_task(self, task):
-        """按任务类型执行目标，供定时调度和手动执行共用。"""
-        handlers = {
-            'TEST_SUITE': self._execute_test_suite,
-            'API_REQUEST': self._execute_api_request,
-            'SCENARIO_CASE': self._execute_scenario_case,
-        }
-        try:
-            handler = handlers[task.task_type]
-        except KeyError as exc:
-            raise ValueError(f"未知的任务类型: {task.task_type}") from exc
-        return handler(task)
-    
-    def _execute_test_suite(self, task):
-        """执行测试套件"""
-        from .utils import execute_test_suite
-        
-        result = execute_test_suite(
-            task.test_suite,
-            task.environment, 
-            task.created_by,
-            scheduled_task=task,
-        )
-        return result
-    
-    def _execute_api_request(self, task):
-        """执行API请求"""
-        from .utils import execute_api_request
-        request_ids = list(dict.fromkeys(task.api_requests or []))
-        requests = list(ApiRequest.objects.filter(id__in=request_ids))
-        request_map = {item.id: item for item in requests}
-        if len(request_map) != len(request_ids):
-            raise ValueError('配置的API请求不存在')
-        results = [
-            execute_api_request(request_map[request_id], task.environment, task.created_by,
-                                scheduled_task=task)
-            for request_id in request_ids
-        ]
-        return {
-            'success': bool(results) and all(item.get('success') for item in results),
-            'request_count': len(results),
-            'passed_count': sum(1 for item in results if item.get('success')),
-            'failed_count': sum(1 for item in results if not item.get('success')),
-            'history_ids': [item.get('history_id') for item in results if item.get('history_id')],
-            'results': results,
-        }
-
-    def _execute_scenario_case(self, task):
-        """按配置顺序执行定时任务绑定的多个场景用例。"""
-        scenario_ids = list(dict.fromkeys(task.scenario_cases or []))
-        scenarios = list(ScenarioCase.objects.filter(id__in=scenario_ids))
-        scenario_map = {scenario.id: scenario for scenario in scenarios}
-        if len(scenario_map) != len(scenario_ids):
-            raise ValueError('配置的场景用例不存在')
-
-        results = []
-        for scenario_id in scenario_ids:
-            result = execute_scenario_case(
-                scenario_map[scenario_id], task.environment, task.created_by,
-                scheduled_task=task,
-            )
-            results.append(result)
-
-        return {
-            'success': bool(results) and all(item.get('success') for item in results),
-            'scenario_count': len(results),
-            'passed_count': sum(1 for item in results if item.get('success')),
-            'failed_count': sum(1 for item in results if not item.get('success')),
-            'execution_ids': [item.get('execution_id') for item in results if item.get('execution_id')],
-            'results': results,
-        }
-    
-    def _send_notification(self, task, execution_log, success=True):
-        """发送通知邮件"""
-        try:
-            import logging
-            logger = logging.getLogger(__name__)
-            from django.core.mail import send_mail
-            from django.conf import settings
-
-            logger.info("=== _send_notification 方法被调用 ===")
-            logger.info(f"任务ID: {task.id}, 任务名称: {task.name}, 执行状态: {success}")
-
-            # 检查任务是否有通知设置
-            notification_setting = None
-            if hasattr(task, 'notification_settings'):
-                try:
-                    notification_setting = task.notification_settings.first()
-                    logger.info(f"获取到通知设置: {notification_setting}")
-                except Exception as e:
-                    logger.error(f"获取任务通知设置时出错: {e}")
-                    import traceback
-                    traceback.print_exc()
-
-            if not notification_setting:
-                logger.warning(f"任务 {task.id} 没有通知设置")
-                return
-
-            logger.info(f"通知设置详情 - ID: {notification_setting.id}, 是否启用: {notification_setting.is_enabled}")
-
-            if not notification_setting.is_enabled:
-                logger.info(f"任务 {task.id} 的通知设置未启用")
-                return
-
-            # 检查是否应该发送通知
-            execution_status = 'success' if success else 'failed'
-            should_notify = notification_setting.should_notify(execution_status)
-            logger.info(f"执行状态: {execution_status}, should_notify结果: {should_notify}")
-            if not should_notify:
-                logger.info(f"根据执行状态 {execution_status}，不应该发送通知")
-                return
-
-            logger.info("通过了通知条件检查")
-
-            # 获取通知配置
-            notification_config = notification_setting.get_notification_config()
-            
-            # 检查是否有通知配置或自定义配置
-            has_config = notification_config is not None
-            has_custom_bots = bool(notification_setting.custom_webhook_bots)
-            has_custom_recipients = notification_setting.custom_recipients.exists()
-            
-            if not (has_config or has_custom_bots or has_custom_recipients):
-                logger.warning("没有找到通知配置且无自定义设置")
-                return
-
-            if notification_config:
-                logger.info(f"找到了通知配置: {notification_config.name}")
-            else:
-                logger.info("使用自定义通知设置")
-
-            # 根据通知类型发送不同类型的通知
-            logger.info(f"通知类型: {notification_setting.notification_type}")
-
-            if notification_setting.notification_type in ['email', 'both']:
-                logger.info("发送邮件通知")
-                self._send_email_notification(task, execution_log, notification_setting, notification_config, success)
-
-            if notification_setting.notification_type in ['webhook', 'both']:
-                logger.info("发送Webhook通知")
-                self._send_webhook_notification(task, execution_log, notification_setting, notification_config, success)
-
-        except Exception as e:
-            logger.error(f"发送通知失败: {str(e)}", exc_info=True)
-
-    def _render_task_notification(self, task, execution_log, success, **extra):
-        """渲染定时任务通知文案，模板见 apps/core/notification_templates.py"""
-        return render_notification(
-            'api_testing.scheduled_task',
-            task_name=task.name,
-            status_text=status_text(success),
-            # 转换执行时间到本地时区
-            run_time=timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S'),
-            task_type=task.get_task_type_display(),
-            **extra,
-        )
-
-    def _send_email_notification(self, task, execution_log, notification_setting, notification_config, success):
-        """发送邮件通知"""
-        try:
-            import logging
-            logger = logging.getLogger(__name__)
-            from django.core.mail import send_mail
-            from django.conf import settings
-
-            logger.info("=== 开始发送邮件通知 ===")
-
-            # 过滤掉详细的测试结果数据，只保留概要信息
-            summary_info = ''
-            if execution_log.result:
-                result_data = execution_log.result
-                # 只保留高级概要字段,过滤掉详细的'results'数组
-                summary_fields = {
-                    'success': result_data.get('success'),
-                    'execution_id': result_data.get('execution_id'),
-                    'passed_count': result_data.get('passed_count'),
-                    'failed_count': result_data.get('failed_count'),
-                    'total_count': result_data.get('total_count')
-                }
-                # 只保留有值的字段
-                summary_info = '\n'.join([f'{k}: {v}' for k, v in summary_fields.items() if v is not None])
-
-            # 准备邮件内容
-            notification = self._render_task_notification(
-                task, execution_log, success,
-                summary=summary_info,
-                error_message=execution_log.error_message,
-            )
-            subject = notification.email_subject
-            message = notification.email_body()
-
-            # 获取收件人列表
-            recipients = []
-            # 首先检查自定义收件人
-            if notification_setting.custom_recipients.exists():
-                recipients = [user.email for user in notification_setting.custom_recipients.all() if user.email]
-                logger.info(f"使用自定义收件人: {recipients}")
-
-            # 如果定时任务表单中指定了通知邮箱，也添加到收件人列表
-            if hasattr(task, 'notify_emails') and task.notify_emails:
-                if isinstance(task.notify_emails, list):
-                    recipients.extend(task.notify_emails)
-                else:
-                    recipients.append(task.notify_emails)
-                logger.info(f"添加任务表单中的通知邮箱: {task.notify_emails}")
-
-            # 去重收件人
-            recipients = list(set(recipients))
-            logger.info(f"最终收件人列表: {recipients}")
-
-            if not recipients:
-                logger.warning("没有找到任何邮件收件人")
-                return
-
-            # 发送邮件
-            from_email = settings.DEFAULT_FROM_EMAIL
-            logger.info(f"准备发送邮件，发件人: {from_email}, 收件人: {recipients}")
-            send_mail(
-                subject=subject,
-                message=message,
-                from_email=from_email,
-                recipient_list=recipients,
-                fail_silently=False,
-            )
-            logger.info("邮件发送成功")
-
-            # 记录通知日志
-            from .models import NotificationLog
-            NotificationLog.objects.create(
-                task=task,
-                task_name=task.name,
-                task_type=task.task_type,
-                notification_type='task_execution',
-                sender_name='系统邮件通知',
-                sender_email=from_email,
-                recipient_info=[{'email': email} for email in recipients],
-                notification_content=message,
-                status='success',
-                sent_at=timezone.now()
-            )
-
-        except Exception as e:
-            logger.error(f"发送邮件通知失败: {str(e)}", exc_info=True)
-            # 记录通知发送失败的日志
-            try:
-                from .models import NotificationLog
-                NotificationLog.objects.create(
-                    task=task,
-                    task_name=task.name,
-                    task_type=task.task_type,
-                    notification_type='task_execution',
-                    sender_name='系统邮件通知',
-                    sender_email=settings.DEFAULT_FROM_EMAIL,
-                    recipient_info=[{'email': email} for email in recipients] if 'recipients' in locals() else [],
-                    notification_content=f"发送邮件通知失败: {str(e)}",
-                    status='failed',
-                    error_message=str(e)
-                )
-            except:
-                pass
-
-    def _send_webhook_notification(self, task, execution_log, notification_setting, notification_config, success):
-        """发送Webhook通知"""
-        try:
-            import logging
-            import requests
-            import json
-            logger = logging.getLogger(__name__)
-
-            logger.info("=== 开始发送Webhook通知 ===")
-
-            all_webhook_bots = []
-
-            # 使用统一的通知配置
-            try:
-                from apps.core.models import UnifiedNotificationConfig
-                all_webhook_configs = UnifiedNotificationConfig.objects.filter(
-                    config_type__in=['webhook_wechat', 'webhook_feishu', 'webhook_dingtalk', 'webhook_slack'],
-                    is_active=True
-                )
-                logger.info("使用统一通知配置 (UnifiedNotificationConfig)")
-
-                for config in all_webhook_configs:
-                    bots = config.get_webhook_bots()
-                    for bot in bots:
-                        # 只添加启用了"接口测试"的机器人
-                        if bot.get('enabled', True) and bot.get('enable_api_testing', True):
-                            all_webhook_bots.append(bot)
-                            logger.info(f"从统一配置获取机器人: {bot.get('name')} (接口测试已启用)")
-                        elif bot.get('enabled', True):
-                            logger.info(f"统一配置机器人 {bot.get('name')} 未启用接口测试，跳过")
-
-            except ImportError:
-                logger.warning("无法导入统一配置，尝试使用 API 测试模块配置")
-                # 回退到旧的逻辑
-                if notification_config:
-                    bots = notification_config.get_webhook_bots()
-                    for bot in bots:
-                        if bot.get('enabled', True):
-                            all_webhook_bots.append(bot)
-                            logger.info(f"从 API 测试配置获取机器人: {bot.get('name')}")
-            except Exception as e:
-                logger.error(f"获取统一配置时出错: {e}")
-
-            # 获取自定义机器人配置 (覆盖同名/同类型或者是累加，这里选择累加)
-            if notification_setting.custom_webhook_bots:
-                logger.info(f"发现自定义Webhook机器人配置: {len(notification_setting.custom_webhook_bots)}个")
-                for bot_type, bot_config in notification_setting.custom_webhook_bots.items():
-                    # 构造统一的bot结构
-                    bot_data = {
-                        'type': bot_type,
-                        'name': bot_config.get('name', f'自定义{bot_type}机器人'),
-                        'webhook_url': bot_config.get('webhook_url'),
-                        'enabled': bot_config.get('enabled', True)
-                    }
-                    if bot_type == 'dingtalk' and bot_config.get('secret'):
-                        bot_data['secret'] = bot_config.get('secret')
-
-                    if bot_data.get('enabled', True) and bot_data.get('webhook_url'):
-                        all_webhook_bots.append(bot_data)
-
-            if not all_webhook_bots:
-                logger.warning("没有找到任何启用的webhook机器人配置")
-                return
-
-            logger.info(f"总共找到 {len(all_webhook_bots)} 个待发送的webhook机器人")
-
-            # 准备通知内容
-            notification = self._render_task_notification(task, execution_log, success)
-            title = notification.title
-            # 企业微信、钉钉行间空一行，其余平台单换行
-            markdown_body = notification.body('\n\n')
-            plain_body = notification.body('\n')
-
-            # 为不同的机器人平台准备消息格式
-            for bot in all_webhook_bots:
-                if not bot.get('enabled', True) or not bot.get('webhook_url'):
-                    logger.info(f"跳过未启用或无URL的机器人: {bot.get('name', 'Unknown')}")
-                    continue
-
-                bot_type = bot.get('type', 'unknown')
-                webhook_url = bot['webhook_url']
-                logger.info(f"发送通知到 {bot_type} 机器人: {bot.get('name', 'Unknown')}")
-
-                # 根据机器人类型构造消息格式
-                if bot_type == 'wechat':  # 企业微信
-                    message_data = {
-                        "msgtype": "markdown",
-                        "markdown": {
-                            "content": f"**{title}**\n\n{markdown_body}"
-                        }
-                    }
-                elif bot_type == 'feishu':  # 飞书
-                    message_data = {
-                        "msg_type": "interactive",
-                        "card": {
-                            "elements": [{
-                                "tag": "div",
-                                "text": {
-                                    "content": f"**{title}**\n{plain_body}",
-                                    "tag": "lark_md"
-                                }
-                            }],
-                            "header": {
-                                "title": {
-                                    "content": title,
-                                    "tag": "plain_text"
-                                },
-                                "template": "green" if success else "red"
-                            }
-                        }
-                    }
-                elif bot_type == 'dingtalk':  # 钉钉
-                    message_data = {
-                        "msgtype": "markdown",
-                        "markdown": {
-                            "title": title,
-                            "text": f"**{title}**\n\n{markdown_body}"
-                        }
-                    }
-
-                    # 钉钉机器人签名验证
-                    secret = bot.get('secret')
-                    if secret:
-                        import time
-                        import hmac
-                        import hashlib
-                        import base64
-                        import urllib.parse
-
-                        timestamp = str(round(time.time() * 1000))
-                        string_to_sign = f'{timestamp}\n{secret}'
-                        string_to_sign_enc = string_to_sign.encode('utf-8')
-                        secret_enc = secret.encode('utf-8')
-                        hmac_code = hmac.new(secret_enc, string_to_sign_enc, digestmod=hashlib.sha256).digest()
-                        sign = urllib.parse.quote_plus(base64.b64encode(hmac_code))
-
-                        # 在URL中添加签名参数
-                        if '?' in webhook_url:
-                            webhook_url += f'&timestamp={timestamp}&sign={sign}'
-                        else:
-                            webhook_url += f'?timestamp={timestamp}&sign={sign}'
-
-                        logger.info(f"钉钉机器人签名验证 - 时间戳: {timestamp}")
-                        logger.info(f"签名字符串: {string_to_sign}")
-                        logger.info(f"生成的签名: {sign}")
-                        logger.info(f"最终URL: {webhook_url}")
-                    else:
-                        logger.info("钉钉机器人未配置签名密钥，使用无签名模式")
-                elif bot_type == 'slack':  # Slack Incoming Webhook
-                    # Slack Incoming Webhook 接收简单的 text 载荷。
-                    message_data = {
-                        "text": f"{title}\n{plain_body}"
-                    }
-                else:  # 通用格式
-                    message_data = {
-                        "text": f"{title}\n{plain_body}"
-                    }
-
-                # 发送webhook请求
-                try:
-                    response = requests.post(
-                        webhook_url,
-                        json=message_data,
-                        headers={'Content-Type': 'application/json'},
-                        timeout=10
-                    )
-                    response.raise_for_status()
-                    logger.info(f"Webhook通知发送成功 - {bot_type}: {response.status_code}")
-
-                    # 记录成功的通知日志
-                    from .models import NotificationLog
-                    NotificationLog.objects.create(
-                        task=task,
-                        task_name=task.name,
-                        task_type=task.task_type,
-                        notification_type='task_execution',
-                        sender_name=f'系统Webhook通知-{bot_type}',
-                        sender_email='',
-                        recipient_info=[],
-                        webhook_bot_info={
-                            'bot_type': bot_type,
-                            'bot_name': bot.get('name', 'Unknown'),
-                            'webhook_url': webhook_url[:50] + '...' if len(webhook_url) > 50 else webhook_url
-                        },
-                        notification_content=json.dumps(message_data, ensure_ascii=False),
-                        status='success',
-                        sent_at=timezone.now(),
-                        response_info={
-                            'status_code': response.status_code,
-                            'response_text': response.text[:500]
-                        }
-                    )
-
-                except requests.exceptions.RequestException as e:
-                    logger.error(f"Webhook通知发送失败 - {bot_type}: {str(e)}")
-
-                    # 记录失败的通知日志
-                    try:
-                        from .models import NotificationLog
-                        NotificationLog.objects.create(
-                            task=task,
-                            task_name=task.name,
-                            task_type=task.task_type,
-                            notification_type='task_execution',
-                            sender_name=f'系统Webhook通知-{bot_type}',
-                            sender_email='',
-                            recipient_info=[],
-                            webhook_bot_info={
-                                'bot_type': bot_type,
-                                'bot_name': bot.get('name', 'Unknown'),
-                                'webhook_url': webhook_url[:50] + '...' if len(webhook_url) > 50 else webhook_url
-                            },
-                            notification_content=json.dumps(message_data, ensure_ascii=False),
-                            status='failed',
-                            error_message=str(e),
-                            sent_at=timezone.now()
-                        )
-                    except:
-                        pass
-
-            logger.info("=== 结束发送Webhook通知 ===")
-
-        except Exception as e:
-            logger.error(f"发送Webhook通知失败: {str(e)}", exc_info=True)
 
 
 class TaskExecutionLogViewSet(viewsets.ReadOnlyModelViewSet):
@@ -3093,9 +2220,7 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
         # 修复查询逻辑：通过任务的创建者或相关项目过滤通知日志
         return NotificationLog.objects.filter(
             models.Q(
-                task__test_suite__project__in=ApiProject.objects.filter(
-                    models.Q(owner=user) | models.Q(members=user)
-                )
+                task__test_suite__project__in=accessible_projects(user)
             ) | models.Q(
                 task__created_by=user
             )
@@ -3122,9 +2247,7 @@ class TaskNotificationSettingViewSet(viewsets.ModelViewSet):
         user = self.request.user
         return TaskNotificationSetting.objects.filter(
             models.Q(
-                task__test_suite__project__in=ApiProject.objects.filter(
-                    models.Q(owner=user) | models.Q(members=user)
-                )
+                task__test_suite__project__in=accessible_projects(user)
             ) | models.Q(
                 task__created_by=user
             )
@@ -3172,13 +2295,11 @@ class ApiDashboardViewSet(viewsets.ViewSet):
         user = request.user
         
         # 获取用户可访问的项目ID列表
-        accessible_projects = ApiProject.objects.filter(
-            models.Q(owner=user) | models.Q(members=user)
-        ).distinct()
-        project_ids = accessible_projects.values_list('id', flat=True)
+        projects = accessible_projects(user).distinct()
+        project_ids = projects.values_list('id', flat=True)
 
         # 统计数据
-        project_count = accessible_projects.count()
+        project_count = projects.count()
         
         # 接口数量 (通过项目关联)
         interface_count = ApiRequest.objects.filter(
@@ -3264,6 +2385,43 @@ class AIServiceConfigViewSet(viewsets.ModelViewSet):
         except Exception as e:
             return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+    def _complete_with_ai(self, role, missing_config, prompt, result_key, *, json_default=None):
+        config = self.get_queryset().filter(role=role, is_active=True).first()
+        if not config:
+            return Response({'error': missing_config}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            response = requests.post(
+                f"{config.base_url}/chat/completions",
+                headers={'Authorization': f'Bearer {config.api_key}', 'Content-Type': 'application/json'},
+                json={
+                    'model': config.model_name,
+                    'messages': [{'role': 'user', 'content': prompt}],
+                    'max_tokens': config.max_tokens,
+                    'temperature': config.temperature,
+                },
+                timeout=30,
+            )
+            if response.status_code != 200:
+                return Response({
+                    'error': f'AI服务调用失败: {response.status_code}',
+                    'details': response.text,
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            content = response.json()['choices'][0]['message']['content']
+            if json_default is None:
+                return Response({result_key: content})
+            try:
+                return Response({result_key: json.loads(content)})
+            except json.JSONDecodeError:
+                return Response({result_key: json_default, 'raw_content': content})
+        except requests.exceptions.Timeout:
+            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException as exc:
+            return Response({'error': f'AI服务调用失败: {exc}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except (ValueError, IndexError, KeyError, TypeError) as exc:
+            return Response({'error': f'未知错误: {exc}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
     @action(detail=False, methods=['post'])
     def complete_parameter_descriptions(self, request):
         """使用AI自动补全参数描述"""
@@ -3272,35 +2430,21 @@ class AIServiceConfigViewSet(viewsets.ModelViewSet):
             return Response({'error': '请提供请求ID'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            api_request = ApiRequest.objects.get(id=request_id)
-        except ApiRequest.DoesNotExist:
+            api_request = accessible_requests(request.user).get(pk=request_id)
+        except (ApiRequest.DoesNotExist, TypeError, ValueError):
             return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
 
-        try:
-            config = AIServiceConfig.objects.filter(
-                role='description',
-                is_active=True
-            ).first()
+        request_info = {
+            'name': api_request.name,
+            'description': api_request.description,
+            'method': api_request.method,
+            'url': api_request.url,
+            'headers': api_request.headers,
+            'params': api_request.params,
+            'body': api_request.body
+        }
 
-            if not config:
-                return Response({'error': '未找到可用的参数描述补全AI配置'}, status=status.HTTP_400_BAD_REQUEST)
-
-            headers = {
-                'Authorization': f'Bearer {config.api_key}',
-                'Content-Type': 'application/json'
-            }
-
-            request_info = {
-                'name': api_request.name,
-                'description': api_request.description,
-                'method': api_request.method,
-                'url': api_request.url,
-                'headers': api_request.headers,
-                'params': api_request.params,
-                'body': api_request.body
-            }
-
-            prompt = f"""请为以下API请求的参数生成详细的描述说明：
+        prompt = f"""请为以下API请求的参数生成详细的描述说明：
 
 接口名称: {request_info['name']}
 接口描述: {request_info['description']}
@@ -3335,41 +2479,8 @@ URL参数:
     "参数名": "参数描述"
   }}
 }}"""
-
-            ai_data = {
-                'model': config.model_name,
-                'messages': [{'role': 'user', 'content': prompt}],
-                'max_tokens': config.max_tokens,
-                'temperature': config.temperature
-            }
-
-            response = requests.post(
-                f"{config.base_url}/chat/completions",
-                headers=headers,
-                json=ai_data,
-                timeout=30
-            )
-
-            if response.status_code == 200:
-                result = response.json()
-                content = result['choices'][0]['message']['content']
-                try:
-                    descriptions = json.loads(content)
-                    return Response({'descriptions': descriptions})
-                except json.JSONDecodeError:
-                    return Response({'descriptions': {}, 'raw_content': content})
-            else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-        except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return self._complete_with_ai(
+            'description', '未找到可用的参数描述补全AI配置', prompt, 'descriptions', json_default={})
 
     @action(detail=False, methods=['post'])
     def generate_mock_data(self, request):
@@ -3379,21 +2490,7 @@ URL参数:
         if not schema:
             return Response({'error': '请提供数据结构定义'}, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            config = AIServiceConfig.objects.filter(
-                role='mock_data',
-                is_active=True
-            ).first()
-
-            if not config:
-                return Response({'error': '未找到可用的模拟数据生成AI配置'}, status=status.HTTP_400_BAD_REQUEST)
-
-            headers = {
-                'Authorization': f'Bearer {config.api_key}',
-                'Content-Type': 'application/json'
-            }
-
-            prompt = f"""请根据以下数据结构定义，生成{count}条符合该结构的模拟数据：
+        prompt = f"""请根据以下数据结构定义，生成{count}条符合该结构的模拟数据：
 
 数据结构定义：
 {json.dumps(schema, ensure_ascii=False, indent=2)}
@@ -3407,41 +2504,8 @@ URL参数:
 6. 数组字段生成适当数量的元素
 
 请返回JSON数组格式的结果。"""
-
-            ai_data = {
-                'model': config.model_name,
-                'messages': [{'role': 'user', 'content': prompt}],
-                'max_tokens': config.max_tokens,
-                'temperature': config.temperature
-            }
-
-            response = requests.post(
-                f"{config.base_url}/chat/completions",
-                headers=headers,
-                json=ai_data,
-                timeout=30
-            )
-
-            if response.status_code == 200:
-                result = response.json()
-                content = result['choices'][0]['message']['content']
-                try:
-                    mock_data = json.loads(content)
-                    return Response({'data': mock_data})
-                except json.JSONDecodeError:
-                    return Response({'data': [], 'raw_content': content})
-            else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-        except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return self._complete_with_ai(
+            'mock_data', '未找到可用的模拟数据生成AI配置', prompt, 'data', json_default=[])
 
     @action(detail=False, methods=['post'])
     def normalize_parameter_names(self, request):
@@ -3450,23 +2514,9 @@ URL参数:
         if not parameters:
             return Response({'error': '请提供参数列表'}, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            config = AIServiceConfig.objects.filter(
-                role='naming',
-                is_active=True
-            ).first()
+        params_info = '\n'.join([f"- {param.get('key', '')}: {param.get('value', '')}" for param in parameters])
 
-            if not config:
-                return Response({'error': '未找到可用的参数命名规范化AI配置'}, status=status.HTTP_400_BAD_REQUEST)
-
-            headers = {
-                'Authorization': f'Bearer {config.api_key}',
-                'Content-Type': 'application/json'
-            }
-
-            params_info = '\n'.join([f"- {param.get('key', '')}: {param.get('value', '')}" for param in parameters])
-
-            prompt = f"""请对以下API参数名称进行规范化处理，使其符合RESTful API命名规范：
+        prompt = f"""请对以下API参数名称进行规范化处理，使其符合RESTful API命名规范：
 
 {params_info}
 
@@ -3483,41 +2533,8 @@ URL参数:
     "reason": "使用下划线分隔单词，符合Python命名规范"
   }}
 ]"""
-
-            ai_data = {
-                'model': config.model_name,
-                'messages': [{'role': 'user', 'content': prompt}],
-                'max_tokens': config.max_tokens,
-                'temperature': config.temperature
-            }
-
-            response = requests.post(
-                f"{config.base_url}/chat/completions",
-                headers=headers,
-                json=ai_data,
-                timeout=30
-            )
-
-            if response.status_code == 200:
-                result = response.json()
-                content = result['choices'][0]['message']['content']
-                try:
-                    suggestions = json.loads(content)
-                    return Response({'suggestions': suggestions})
-                except json.JSONDecodeError:
-                    return Response({'suggestions': [], 'raw_content': content})
-            else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-        except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return self._complete_with_ai(
+            'naming', '未找到可用的参数命名规范化AI配置', prompt, 'suggestions', json_default=[])
 
     @action(detail=False, methods=['post'])
     def extract_documentation(self, request):
@@ -3527,34 +2544,20 @@ URL参数:
             return Response({'error': '请提供请求ID'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            api_request = ApiRequest.objects.get(id=request_id)
-        except ApiRequest.DoesNotExist:
+            api_request = accessible_requests(request.user).get(pk=request_id)
+        except (ApiRequest.DoesNotExist, TypeError, ValueError):
             return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
 
-        try:
-            config = AIServiceConfig.objects.filter(
-                role='doc_extractor',
-                is_active=True
-            ).first()
+        request_data = {
+            'method': api_request.method,
+            'url': api_request.url,
+            'headers': api_request.headers,
+            'params': api_request.params,
+            'body': api_request.body,
+            'description': api_request.description
+        }
 
-            if not config:
-                return Response({'error': '未找到可用的API文档提取AI配置'}, status=status.HTTP_400_BAD_REQUEST)
-
-            request_data = {
-                'method': api_request.method,
-                'url': api_request.url,
-                'headers': api_request.headers,
-                'params': api_request.params,
-                'body': api_request.body,
-                'description': api_request.description
-            }
-
-            headers = {
-                'Authorization': f'Bearer {config.api_key}',
-                'Content-Type': 'application/json'
-            }
-
-            prompt = f"""请根据以下API请求信息，生成详细的API文档：
+        prompt = f"""请根据以下API请求信息，生成详细的API文档：
 
 请求方法: {request_data['method']}
 请求URL: {request_data['url']}
@@ -3570,34 +2573,5 @@ URL参数: {json.dumps(request_data['params'], ensure_ascii=False)}
 4. 错误码说明
 
 请以Markdown格式返回文档内容。"""
-
-            ai_data = {
-                'model': config.model_name,
-                'messages': [{'role': 'user', 'content': prompt}],
-                'max_tokens': config.max_tokens,
-                'temperature': config.temperature
-            }
-
-            response = requests.post(
-                f"{config.base_url}/chat/completions",
-                headers=headers,
-                json=ai_data,
-                timeout=30
-            )
-
-            if response.status_code == 200:
-                result = response.json()
-                documentation = result['choices'][0]['message']['content']
-                return Response({'documentation': documentation})
-            else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-        except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return self._complete_with_ai(
+            'doc_extractor', '未找到可用的API文档提取AI配置', prompt, 'documentation')

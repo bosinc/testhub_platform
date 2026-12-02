@@ -7,6 +7,7 @@
 
 运行: python manage.py test apps.api_testing.test_execute_views
 """
+from .http_fakes import patch_http_request
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -112,16 +113,15 @@ class TestSuiteExecuteViewTest(ExecuteViewFixture):
 
     def test_scheduled_scenario_task_uses_scenario_handler(self):
         """场景用例定时任务必须进入场景执行分支并返回其结果。"""
-        from ..views import ScheduledTaskViewSet
+        from ..scheduled_tasks import execute_scheduled_task
 
-        view = ScheduledTaskViewSet()
         task = SimpleNamespace(task_type='SCENARIO_CASE')
         expected = {'success': True, 'execution_ids': [1]}
-        with patch.object(view, '_execute_scenario_case', return_value=expected) as handler:
-            result = view._execute_task(task)
+        with patch('apps.api_testing.scheduled_tasks._execute_scenario_case', return_value=expected) as handler:
+            result = execute_scheduled_task(task, self.user)
 
         self.assertEqual(result, expected)
-        handler.assert_called_once_with(task)
+        handler.assert_called_once_with(task, self.user)
 
 
 class ScheduledExecutionAssociationTests(TestCase):
@@ -153,7 +153,7 @@ class ScheduledExecutionAssociationTests(TestCase):
         self.assertEqual(validated_data['api_requests'], [self.request.id])
         self.assertEqual(validated_data['scenario_cases'], [])
 
-    @patch('requests.Session.request')
+    @patch_http_request()
     def test_scheduled_request_supports_key_value_rows_and_saves_history(self, send):
         from ..utils import execute_api_request
 
@@ -173,7 +173,7 @@ class ScheduledExecutionAssociationTests(TestCase):
         self.assertEqual(send.call_args.kwargs['url'], 'https://example.com/health')
         self.assertEqual(send.call_args.kwargs['params'], [('check', 'true')])
 
-    @patch('requests.Session.request')
+    @patch_http_request()
     def test_scheduled_request_is_sent_the_way_the_interface_page_sends_it(self, send):
         """定时执行与单接口页「发送」共用一套规则：环境变量和认证配置都要生效。"""
         from ..utils import execute_api_request
@@ -193,7 +193,7 @@ class ScheduledExecutionAssociationTests(TestCase):
         self.assertEqual(send.call_args.kwargs['url'], 'https://example.com/users/42')
         self.assertEqual(send.call_args.kwargs['headers'], {'Authorization': 'Bearer abc'})
 
-    @patch('requests.Session.request')
+    @patch_http_request()
     def test_scheduled_request_reports_a_readable_reason_without_sending(self, send):
         from ..utils import execute_api_request
 
@@ -207,7 +207,7 @@ class ScheduledExecutionAssociationTests(TestCase):
         send.assert_not_called()
         self.assertFalse(RequestHistory.objects.exists())
 
-    @patch('requests.Session.request')
+    @patch_http_request()
     def test_scheduled_request_uses_a_named_base_url_prefix(self, send):
         from ..utils import execute_api_request
 
@@ -222,10 +222,10 @@ class ScheduledExecutionAssociationTests(TestCase):
         self.assertTrue(result['success'])
         self.assertEqual(send.call_args.kwargs['url'], 'https://pay.example.com/v1/orders')
 
-    @patch('requests.Session.request')
+    @patch_http_request()
     def test_scheduled_request_task_fails_when_an_assertion_does_not_pass(self, send):
         """请求发出去不等于通过：任一断言未通过，该请求和整个任务都算失败。"""
-        from ..views import ScheduledTaskViewSet
+        from ..scheduled_tasks import execute_scheduled_task
 
         send.return_value = SimpleNamespace(status_code=200, headers={}, text='ok', request=None)
         self.request.assertions = [{'name': '状态码', 'type': 'status_code', 'expected': 200}]
@@ -239,7 +239,7 @@ class ScheduledExecutionAssociationTests(TestCase):
             cron_expression='0 * * * *', api_requests=[self.request.id, failing.id],
             environment=self.environment, created_by=self.user)
 
-        result = ScheduledTaskViewSet()._execute_api_request(task)
+        result = execute_scheduled_task(task, self.user)
 
         self.assertFalse(result['success'])
         self.assertEqual((result['passed_count'], result['failed_count']), (1, 1))

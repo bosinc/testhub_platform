@@ -192,7 +192,7 @@ _TOOLS = [
         description='获取单个接口请求的完整配置，用于判断能否直接复用到场景用例。'
                     'list_api_requests 只返回摘要，无法据此判断断言、变量提取、认证与脚本'
                     '是否可复用；返回 headers/params/body/auth/assertions/extractors/'
-                    'pre_request_script/post_request_script、集合路径（collection_path）'
+                    'scripts、集合路径（collection_path）'
                     '与 project_id，以及 is_write（方法为 POST/PUT/PATCH/DELETE，'
                     '执行会产生副作用）与 referenced_by_scenarios（被多少个场景引用）。'
                     '需对该 API 项目有访问权限。',
@@ -633,8 +633,8 @@ _TOOLS = [
                     '（顶层名称，不存在时自动新建该集合）, '
                     'create_missing?（collection_path 末级不存在时是否自动创建，默认 false）, '
                     'description?, request_type?, headers?, '
-                    'params?, body?, auth?, assertions?, extractors?, pre_request_script?, '
-                    'post_request_script?, order?}。集合是请求的归属目录，场景用例与 '
+                    'params?, body?, auth?, assertions?, extractors?, scripts?, '
+                    'script_language?, path_params?, settings?, order?}。集合是请求的归属目录，场景用例与 '
                     'list_api_requests 都按集合所属项目过滤，所以必须落到集合下。'
                     '组装场景用例前先用 list_api_requests 查已有接口，缺失时再调用本工具。',
         read_only=False, idempotent=False, paired_with='confirm_create_api_request',

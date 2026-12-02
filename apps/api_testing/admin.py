@@ -1,9 +1,33 @@
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.shortcuts import get_object_or_404
+from rest_framework.exceptions import APIException
 from .models import (
     ApiProject, ApiCollection, ApiRequest, Environment, RequestHistory,
     ScenarioCase, TestExecution, ApiSuiteExecution, ScheduledTask,
     TaskExecutionLog, AIServiceConfig
 )
+from .script_authorization import (
+    check_collection_ownership, check_request_ownership, check_scenario_ownership,
+    locked_ownership_write,
+)
+
+
+class ProjectOwnershipAdminMixin:
+    """Admin saves use the same project ownership checks as API writes."""
+
+    def save_model(self, request, obj, form, change):
+        # The admin form has already populated obj with the submitted values.
+        previous = get_object_or_404(self.model, pk=obj.pk) if change else None
+        attrs = {field: getattr(obj, field) for field in self.ownership_fields}
+        try:
+            with locked_ownership_write(previous, attrs) as locked:
+                self.check_ownership(request.user, locked, attrs)
+                if isinstance(obj, ApiRequest):
+                    obj.created_by_id = locked.created_by_id if locked else request.user.pk
+                super().save_model(request, obj, form, change)
+        except APIException as exc:
+            raise DjangoPermissionDenied(str(exc.detail)) from exc
 
 
 @admin.register(ApiProject)
@@ -15,14 +39,19 @@ class ApiProjectAdmin(admin.ModelAdmin):
 
 
 @admin.register(ApiCollection)
-class ApiCollectionAdmin(admin.ModelAdmin):
+class ApiCollectionAdmin(ProjectOwnershipAdminMixin, admin.ModelAdmin):
+    ownership_fields = ('project', 'parent')
+    check_ownership = staticmethod(check_collection_ownership)
     list_display = ['name', 'project', 'parent', 'order', 'created_at']
     list_filter = ['project', 'created_at']
     search_fields = ['name', 'description']
 
 
 @admin.register(ApiRequest)
-class ApiRequestAdmin(admin.ModelAdmin):
+class ApiRequestAdmin(ProjectOwnershipAdminMixin, admin.ModelAdmin):
+    ownership_fields = ('collection',)
+    check_ownership = staticmethod(check_request_ownership)
+    readonly_fields = ['created_by']
     list_display = ['name', 'method', 'request_type', 'collection', 'created_by', 'created_at']
     list_filter = ['method', 'request_type', 'created_at']
     search_fields = ['name', 'url']
@@ -43,7 +72,9 @@ class RequestHistoryAdmin(admin.ModelAdmin):
 
 
 @admin.register(ScenarioCase)
-class ScenarioCaseAdmin(admin.ModelAdmin):
+class ScenarioCaseAdmin(ProjectOwnershipAdminMixin, admin.ModelAdmin):
+    ownership_fields = ('project', 'folder', 'environment')
+    check_ownership = staticmethod(check_scenario_ownership)
     list_display = ['name', 'project', 'environment', 'created_by', 'created_at']
     list_filter = ['project', 'created_at']
     search_fields = ['name', 'description']

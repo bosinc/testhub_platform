@@ -34,6 +34,7 @@ import { useI18n } from 'vue-i18n'
 import RequestResponsePanel from '@/components/api-testing/RequestResponsePanel.vue'
 import EditableStepTitle from './EditableStepTitle.vue'
 import { createRequestDraft, serializeStepRequest } from '@/utils/requestDraft'
+import { executionResponseError } from '@/utils/scriptPresentation'
 import { debugScenarioStep } from '@/api/api-testing'
 
 const props = defineProps({
@@ -61,7 +62,7 @@ async function debugRequest() {
   try {
     const payload = await serializeStepRequest(request.value)
     const { data } = await debugScenarioStep(props.scenarioId, {
-      request: payload,
+      request: payload, step_id: props.node.id,
       environment_id: props.environmentId || null
     })
     emit('runtime-update', {
@@ -74,6 +75,7 @@ async function debugRequest() {
       sentAt: new Date().toISOString()
     })
   } catch (error) {
+    if (error.response?.data?.execution_details) emit('runtime-update', { response: error.response.data, sentAt: new Date().toISOString() })
     ElMessage.error(errorMessage(error))
   } finally {
     debugging.value = false
@@ -82,6 +84,8 @@ async function debugRequest() {
 
 function errorMessage(error) {
   const data = error?.response?.data
+  const summary = executionResponseError(t, data)
+  if (summary) return summary
   const raw = data?.errors ? flatten(data.errors) : data?.error || data?.detail || error?.message || ''
   if (!raw) return t('apiTesting.common.failed')
   return te(raw) ? t(raw) : String(raw)

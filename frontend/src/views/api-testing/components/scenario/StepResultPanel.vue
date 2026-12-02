@@ -5,8 +5,8 @@
       <template v-if="execution">
         <span class="result-stat">
           {{ $t('apiTesting.scenarioEditor.resultStat', {
-            passed: execution.passed ?? 0,
-            failed: execution.failed ?? 0,
+            passed: execution.summary?.passed_steps ?? execution.passed ?? 0,
+            failed: execution.summary?.failed_steps ?? execution.failed ?? 0,
             skipped: execution.skipped ?? 0,
             total: execution.total ?? 0
           }) }}
@@ -14,6 +14,8 @@
       </template>
       <span v-else class="result-empty">{{ $t('apiTesting.scenarioEditor.noExecution') }}</span>
     </div>
+
+    <el-alert v-if="execution?.summary?.error" :title="execution.summary.error" type="error" :closable="false" class="execution-error" />
 
     <div v-if="resultTree.length" class="result-filter-bar">
       <button
@@ -65,7 +67,7 @@
             <span class="result-duration">{{ formatDuration(item.row) }}</span>
           </div>
         </div>
-        <el-empty v-else :image-size="60" :description="$t('apiTesting.scenarioEditor.noExecution')" />
+        <el-empty v-else :image-size="60" :description="$t(execution ? 'apiTesting.scenarioEditor.noStepResults' : 'apiTesting.scenarioEditor.noExecution')" />
       </el-scrollbar>
 
       <el-drawer
@@ -83,7 +85,7 @@
               </span>
               <template v-if="selectedStep">
                 <span class="status-dot" :class="statusDotClass(selectedStep.status)" />
-                <span class="result-drawer-status">{{ selectedStep.status }}</span>
+                <span class="result-drawer-status">{{ executionStatusLabel(t, selectedStep.output?.status || selectedStep.status) }}</span>
               </template>
             </div>
             <div v-if="selectedStep" class="result-drawer-navigation">
@@ -146,8 +148,15 @@
               fill-height
             />
             <div v-else class="control-detail">
-              <div class="control-detail-title">{{ controlTitle(selectedStep) }}</div>
-              <div v-if="selectedStep.error" class="result-error">{{ selectedStep.error }}</div>
+              <div v-if="controlTitle(selectedStep)" class="control-detail-title">{{ controlTitle(selectedStep) }}</div>
+              <div v-if="selectedStep.error && (selectedStep.type_snapshot !== 'script' || !selectedStep.output?.error)" class="result-error">{{ selectedStep.error }}</div>
+              <!-- 脚本状态已在抽屉标题显示，执行内容统一放入信息面板。 -->
+              <ScriptExecutionDetails
+                v-if="selectedStep.type_snapshot === 'script' && selectedStep.output?.stage"
+                class="script-result-content"
+                :details="selectedStep.output"
+                stage="script"
+              />
               <div
                 v-for="item in controlDetails(selectedStep)"
                 :key="item.label"
@@ -168,11 +177,13 @@
 </template>
 
 <script setup>
+import ScriptExecutionDetails from '@/components/api-testing/ScriptExecutionDetails.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowDown, ArrowUp, BottomLeft, BottomRight, Coin, Connection, Document, Folder, Link, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import ResponseViewer from '@/components/api-testing/ResponseViewer.vue'
 import DatabaseStepDebugResult from '@/components/api-testing/DatabaseStepDebugResult.vue'
+import { executionStatusLabel } from '@/utils/scriptPresentation'
 
 const props = defineProps({
   execution: { type: Object, default: null },
@@ -517,7 +528,7 @@ function controlTitle(row) {
   if (row.type_snapshot === 'foreach') return 'ForEach 执行信息'
   if (row.type_snapshot === 'for') return '循环执行信息'
   if (row.type_snapshot === 'condition') return '条件判断信息'
-  return '步骤执行信息'
+  return ''
 }
 
 function controlDetails(row) {
@@ -565,6 +576,7 @@ function databaseRecord(row) {
 function responseFor(row) {
   return {
     ...row,
+    execution_details: row.output,
     assertions_results: row.assertion_results || [],
     extraction_results: row.extraction_results || []
   }
@@ -646,6 +658,7 @@ function formatDuration(step) {
 .result-title { font-size: 13px; font-weight: 600; color: #303133; }
 .result-stat { font-size: 12px; color: #909399; }
 .result-empty { font-size: 12px; color: #c0c4cc; }
+.execution-error { margin-bottom: 10px; flex-shrink: 0; }
 .result-filter-bar { display: flex; align-items: center; gap: 6px; min-height: 42px; border-bottom: 1px solid #ebeef5; }
 .result-filter { padding: 7px 14px; border: 0; border-radius: 8px; background: transparent; color: #606266; cursor: pointer; font-size: 13px; }
 .result-filter:hover { color: var(--el-color-primary); }
@@ -698,6 +711,7 @@ function formatDuration(step) {
   padding: 12px; overflow: hidden; border: 1px solid #ebeef5; border-radius: 8px; background: #fafbfd;
 }
 .control-detail-title { margin-bottom: 12px; font-weight: 600; color: #303133; }
+.script-result-content { flex: 1 1 auto; min-height: 0; padding: 0; overflow: auto; }
 .control-detail-row { display: flex; gap: 16px; padding: 8px 0; border-bottom: 1px solid #ebeef5; font-size: 13px; }
 .control-detail-row:last-child { border-bottom: none; }
 .control-detail-label { flex: 0 0 100px; color: #909399; }

@@ -30,7 +30,7 @@ class FakeResponse:
 
 
 def transport(response=None, *, fail=False):
-    def _execute(dto, *, base_url, variables=None, session=None):
+    def _execute(dto, *, base_url, variables=None, session=None, **kwargs):
         _execute.calls.append(dto)
         return {
             'response': response or FakeResponse({}),
@@ -77,12 +77,15 @@ class ExecutionRecordTests(TestCase):
                  'source_type': None, 'source_id': None}
         child = http_node(parent=group['id'])
         self._save([first, group, child])
-        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport()):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
 
         rows = list(StepExecution.objects.filter(execution_id=result['execution_id']))
         self.assertEqual([row.sequence for row in rows], [1, 2, 3])
         self.assertEqual({row.status for row in rows}, {'PASSED'})
+        execution = TestExecution.objects.get(pk=result['execution_id'])
+        # A successful group is persisted as a row but is excluded from passed leaf steps.
+        self.assertEqual(execution.results['passed_steps'], 2)
         # Nested steps record their parent invocation so the tree can be rebuilt.
         nested = StepExecution.objects.get(step_id_snapshot=child['id'])
         self.assertEqual(nested.parent_invocation_id, group['id'])
@@ -96,7 +99,7 @@ class ExecutionRecordTests(TestCase):
                 'source_type': None, 'source_id': None}
         body = http_node(parent=loop['id'])
         self._save([loop, body])
-        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport()):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
         rows = StepExecution.objects.filter(
             execution_id=result['execution_id'], step_id_snapshot=body['id']).order_by('sequence')
@@ -146,7 +149,7 @@ class ExecutionRecordTests(TestCase):
 
     def test_execution_snapshot_records_environment_base_url(self):
         self._save([http_node()])
-        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport()):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
         execution = TestExecution.objects.get(pk=result['execution_id'])
         self.assertEqual(execution.environment_snapshot['base_url'], 'https://api.example.com')
@@ -158,7 +161,7 @@ class ExecutionRecordTests(TestCase):
         self.environment.extra_base_urls = [{'name': 'pay_host', 'url': 'https://pay.example.com'}]
         self.environment.save(update_fields=['extra_base_urls'])
         self._save([http_node()])
-        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport()):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
         execution = TestExecution.objects.get(pk=result['execution_id'])
         self.assertEqual(execution.environment_snapshot['base_urls'],
@@ -167,13 +170,14 @@ class ExecutionRecordTests(TestCase):
 
     def test_steps_endpoint_supports_incremental_polling(self):
         self._save([http_node(), http_node(position=1)])
-        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport()):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
         url = f'/api/api-testing/executions/{result["execution_id"]}/steps/'
         full = self.client.get(url)
         self.assertEqual(full.status_code, 200)
         self.assertEqual(len(full.data['steps']), 2)
         self.assertEqual(full.data['conclusion'], 'PASSED')
+        self.assertEqual(full.data['summary']['passed_steps'], 2)
 
         incremental = self.client.get(url, {'after_sequence': 1})
         self.assertEqual(len(incremental.data['steps']), 1)
@@ -181,6 +185,15 @@ class ExecutionRecordTests(TestCase):
 
         invalid = self.client.get(url, {'after_sequence': 'x'})
         self.assertEqual(invalid.status_code, 400)
+
+    def test_steps_endpoint_reports_failure_before_any_step_runs(self):
+        execution = TestExecution.objects.create(
+            scenario_case=self.scenario, status='FAILED', conclusion='FAILED', executed_by=self.user,
+            results={'error': '脚本运行器不可用', 'passed_steps': 0, 'failed_steps': 0})
+        response = self.client.get(f'/api/api-testing/executions/{execution.pk}/steps/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['steps'], [])
+        self.assertEqual(response.data['summary']['error'], '脚本运行器不可用')
 
     def test_cancel_endpoint_marks_a_queued_run(self):
         execution = TestExecution.objects.create(
@@ -204,7 +217,7 @@ class ExecutionRecordTests(TestCase):
         execution = TestExecution.objects.create(
             scenario_case=self.scenario, status='PENDING', executed_by=self.user,
             cancel_requested=True)
-        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport()):
             result = execute_scenario_tree(
                 self.scenario, self.environment, self.user, execution=execution)
         self.assertFalse(result['success'])
@@ -214,7 +227,7 @@ class ExecutionRecordTests(TestCase):
     def test_async_submit_queues_a_pending_record(self):
         self._save([http_node()])
         url = f'/api/api-testing/scenario-cases/{self.scenario.id}/execute/'
-        with patch('apps.api_testing.views.enqueue_task') as enqueue:
+        with patch('apps.api_testing.tasks.enqueue_task') as enqueue:
             with self.captureOnCommitCallbacks(execute=True):
                 response = self.client.post(
                     url, {'environment_id': self.environment.pk, 'async': True}, format='json')
@@ -228,7 +241,7 @@ class ExecutionRecordTests(TestCase):
         self._save([http_node()])
         execution = TestExecution.objects.create(
             scenario_case=self.scenario, status='PENDING', executed_by=self.user)
-        with patch('apps.api_testing.scenario_executor.execute_request', transport()):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport()):
             outcome = run_scenario_execution(execution.pk, self.environment.pk)
         self.assertTrue(outcome['success'])
         execution.refresh_from_db()

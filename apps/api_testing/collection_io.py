@@ -1,5 +1,10 @@
-"""Convert collections into request DTOs with separate, non-executable preview metadata."""
+"""Convert collections to request DTOs, and export them back as OpenAPI.
 
+Both directions share the same path rules and the same script extension, so a
+round trip cannot disagree with itself about what is importable.
+"""
+
+from collections import defaultdict
 from copy import deepcopy
 import json
 import re
@@ -7,14 +12,14 @@ from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 from rest_framework.exceptions import ValidationError
 
-from .environment_resolver import validate_request_path
+from .request_spec import DEFAULT_SETTINGS, validate_request_path
+from .scripting import DEFAULT_SCRIPT_LANGUAGE, STAGES, normalize_scripts
 
 
 HTTP_METHODS = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'}
 PATH_PARAMETER_RE = re.compile(r'(?<!\{)\{([^{}]+)\}(?!\})')
 VARIABLE_RE = re.compile(r'\{\{([^{}]+)\}\}')
 ENTRY_TYPES = {'string', 'text', 'integer', 'number', 'boolean', 'json', 'file'}
-DEFAULT_SETTINGS = {'timeout': 30, 'connect_timeout': 5, 'verify_ssl': True, 'follow_redirects': True}
 
 
 def _resolve(document, value, depth=0):
@@ -297,11 +302,13 @@ def _openapi_body(document, operation, parameters, headers, warnings):
                     'data': entries}
             if media.get('encoding'):
                 warnings.append('OpenAPI 表单 encoding 配置未映射，需要手工核对字段编码。')
+        elif schema.get('format') == 'binary' or (content_type == 'application/octet-stream' and not media):
+            body = {'type': 'binary'}
         else:
             if 'json' not in content_type and not isinstance(data, str):
                 data = json.dumps(data) if data is not None else ''
             body = {'type': 'json' if 'json' in content_type else 'raw',
-                    'data': data if data is not None else ''}
+                    'data': data}
         break
     if body['type'] != 'none' and not any(h['key'].lower() == 'content-type' for h in headers):
         headers.append(_entry('Content-Type', content_type))
@@ -313,6 +320,19 @@ def _openapi_body(document, operation, parameters, headers, warnings):
     return body
 
 
+def _openapi_script_fields(operation, method, path, blocking_errors):
+    try:
+        return read_scripts(operation)
+    except ValidationError as exc:
+        errors = exc.detail.get('errors', {})
+        reason = '、'.join(str(message) for messages in errors.values() for message in messages)
+    except ValueError as exc:
+        reason = str(exc)
+    # Keep the operation visible in preview but prevent importing it without its scripts.
+    blocking_errors.append(f'{method} {path} 的脚本扩展无效：{reason}')
+    return read_scripts({})
+
+
 def _openapi(document):
     if not isinstance(document.get('paths'), dict):
         raise ValueError('OpenAPI/Swagger 文档缺少 paths')
@@ -320,6 +340,8 @@ def _openapi(document):
     info = document.get('info')
     document_name = str(info.get('title') or '').strip() if isinstance(info, dict) else ''
     for path, path_item in document['paths'].items():
+        if not isinstance(path, str) or not path.startswith('/'):
+            continue
         path_item = _resolve(document, path_item)
         if not isinstance(path_item, dict):
             continue
@@ -338,11 +360,18 @@ def _openapi(document):
             params, headers, path_params = _query_entries(path), [], []
             for parameter in parameters:
                 schema = _resolve(document, parameter.get('schema', parameter))
-                entry = _entry(parameter['name'], parameter.get('example', _example(schema)),
+                value = parameter.get('example', _example(schema))
+                location = parameter.get('in')
+                if (location == 'query' and schema.get('type') == 'array' and isinstance(value, list)
+                        and parameter.get('style') == 'form' and parameter.get('explode') is True):
+                    # Explicit form/explode settings represent repeated query rows.
+                    params.extend(_entry(parameter['name'], item, description=parameter.get('description', ''))
+                                  for item in value)
+                    continue
+                entry = _entry(parameter['name'], value,
                                kind=schema.get('type', 'string'), description=parameter.get('description', ''))
                 if entry['value'] is None:
                     entry['value'] = ''
-                location = parameter.get('in')
                 if location in ('query', 'path', 'header'):
                     {'query': params, 'path': path_params, 'header': headers}[location].append(entry)
                     if parameter.get('style') or parameter.get('explode') is not None or parameter.get('collectionFormat'):
@@ -356,15 +385,21 @@ def _openapi(document):
             body = _openapi_body(document, operation, parameters, headers, warnings)
             if body['type'] in ('form-data', 'x-www-form-urlencoded') and any(p['type'] == 'file' for p in body['data']):
                 blocking_errors.append('OpenAPI 文件字段缺少文件内容，需要上传文件后才能导入。')
+            if body['type'] == 'binary':
+                blocking_errors.append('OpenAPI 二进制请求体缺少文件内容，需要上传文件后才能导入。')
             suggestions = _openapi_environments(document, path_item, operation, warnings)
             auth = _openapi_auth(document, operation, warnings, source_meta)
             tags = operation.get('tags') or ['Imported APIs']
-            group_parts = ([document_name] if document_name else []) + [str(tags[0])]
+            tag = str(tags[0])
+            group_parts = [document_name] if document_name else []
+            if tag != document_name:
+                group_parts.append(tag)
+            script_fields = _openapi_script_fields(operation, method, path, blocking_errors)
             requests.append(_preflight({
                 'name': operation.get('summary') or operation.get('operationId') or f'{method} {path}',
                 'description': _description(operation.get('description', '')), 'method': method,
                 'url': url, 'headers': headers, 'params': params, 'path_params': path_params, 'body': body,
-                'request_type': 'HTTP', 'auth': auth, 'scripts': {'pre_request': '', 'post_request': ''},
+                'request_type': 'HTTP', 'auth': auth, **script_fields,
                 'assertions': [], 'extractors': [], 'settings': deepcopy(DEFAULT_SETTINGS),
                 'group': ' / '.join(group_parts), 'group_path': group_parts, 'path': url,
                 'environment_suggestions': suggestions, 'warnings': warnings, 'blocking_errors': blocking_errors,
@@ -480,18 +515,26 @@ def _postman_scripts(events, warnings, source_meta):
         if not isinstance(event, dict) or event.get('disabled'):
             continue
         kind = event.get('listen')
-        script = event.get('script', {})
-        if kind not in scripts or script.get('type', 'text/javascript') != 'text/javascript':
+        script = event.get('script')
+        if (not isinstance(kind, str) or kind not in scripts or not isinstance(script, dict)
+                or script.get('type', 'text/javascript') != 'text/javascript'):
             warnings.append(f'不支持 Postman 事件 {kind} 或脚本语言，原配置保留在 source_meta.events。')
             continue
-        code = script.get('exec', [])
-        code = '\n'.join(code) if isinstance(code, list) else code
         if script.get('src'):
             warnings.append('Postman 外部脚本不会读取或下载，需要手工配置；来源保留在 source_meta.events。')
-        if code:
+        code = script.get('exec')
+        if code is None:
+            continue
+        # Preserve valid source verbatim and keep malformed events visible in preview metadata.
+        if isinstance(code, list) and all(isinstance(line, str) for line in code):
+            code = '\n'.join(code)
+        if not isinstance(code, str):
+            warnings.append(f'Postman 事件 {kind} 的脚本源码格式无效，原配置保留在 source_meta.events。')
+            continue
+        if code.strip():
             scripts[kind].append(code)
     if any(scripts.values()):
-        warnings.append('Postman 脚本按集合、文件夹、请求顺序保留；pm/postman API、断言和提取语义需要核对运行时兼容性。')
+        warnings.append('Postman JavaScript 源码已按请求前、请求后两个阶段合并保留。')
     return '\n'.join(scripts['prerequest']), '\n'.join(scripts['test'])
 
 
@@ -526,7 +569,9 @@ def _postman(document):
             if not isinstance(node, dict):
                 continue
             auth = node.get('auth') if node.get('auth') is not None else inherited_auth
-            node_events = events + node.get('event', [])
+            node_events = events + [{**event, '_scope': 'folder' if 'item' in node else 'request',
+                                      '_path': folders + [node.get('name', '')], '_name': node.get('name', '')}
+                                     for event in node.get('event', []) if isinstance(event, dict)]
             node_profile = {**profile, **node.get('protocolProfileBehavior', {})}
             node_variables = {**variables, **{p['key']: p.get('value', '') for p in node.get('variable', [])
                                              if isinstance(p, dict) and p.get('key') and not p.get('disabled')}}
@@ -566,6 +611,7 @@ def _postman(document):
                 'url': request_path, 'headers': headers, 'params': params, 'path_params': path_params,
                 'body': body, 'request_type': 'HTTP', 'auth': dto_auth,
                 'scripts': {'pre_request': pre_script, 'post_request': post_script},
+                'script_language': 'javascript' if pre_script or post_script else DEFAULT_SCRIPT_LANGUAGE,
                 'assertions': [], 'extractors': [], 'settings': settings,
                 'group': ' / '.join(group_path) if group_path else 'Imported APIs',
                 'group_path': group_path or ['Imported APIs'], 'path': request_path,
@@ -575,14 +621,15 @@ def _postman(document):
 
     variables = {p['key']: p.get('value', '') for p in document.get('variable', [])
                  if isinstance(p, dict) and p.get('key') and not p.get('disabled')}
-    visit(items, [], document.get('auth'), document.get('event', []),
+    visit(items, [], document.get('auth'), [{**event, '_scope': 'collection', '_path': [collection_name], '_name': collection_name}
+          for event in document.get('event', []) if isinstance(event, dict)],
           document.get('protocolProfileBehavior', {}), variables)
     if not requests:
         raise ValueError('Postman Collection 中没有可导入的 HTTP 接口')
     return requests
 
 
-def parse_collection(raw, file_name):
+def parse_collection(raw, file_name, *, with_format=False):
     """Return a list of request DTOs plus warnings, suggestions and blocking_errors.
 
     Preview metadata (source_meta, environment_suggestions, warnings, blocking_errors)
@@ -606,7 +653,205 @@ def parse_collection(raw, file_name):
     if not isinstance(document, dict):
         raise ValueError('文件内容必须是对象')
     if 'openapi' in document or 'swagger' in document:
-        return _openapi(document)
-    if 'info' in document and 'item' in document:
-        return _postman(document)
-    raise ValueError(f'不支持的接口定义格式：{file_name}')
+        detected_format, items = 'openapi', _openapi(document)
+    elif 'info' in document and 'item' in document:
+        detected_format, items = 'postman', _postman(document)
+    else:
+        raise ValueError(f'不支持的接口定义格式：{file_name}')
+    # The preview displays the detected format, independent of filename or UI hints.
+    return (detected_format, items) if with_format else items
+
+
+SCRIPT_EXTENSION = 'x-testhub-scripts'
+
+
+def read_scripts(operation):
+    """Validate only our extension. Other OpenAPI extensions are left alone."""
+    if SCRIPT_EXTENSION not in operation:
+        return normalize_scripts({})
+    extension = operation[SCRIPT_EXTENSION]
+    if (not isinstance(extension, dict) or not isinstance(extension.get('language'), str)
+            or extension.keys() - {'language', *STAGES}):
+        raise ValueError(f'{SCRIPT_EXTENSION} 必须包含 language，只接受三个脚本阶段')
+    return normalize_scripts({
+        'script_language': extension['language'],
+        'scripts': {stage: extension[stage] for stage in STAGES if stage in extension},
+    })
+
+
+def _rows(entries):
+    # Older saved requests can still have a mapping instead of ordered rows.
+    if isinstance(entries, dict):
+        return [{'key': key, 'value': value} for key, value in entries.items()]
+    return [entry for entry in entries if isinstance(entry, dict) and entry.get('key')]
+
+
+def _schema(value):
+    if value is None:
+        return {'type': 'null'}
+    if isinstance(value, dict):
+        return {'type': 'object', 'additionalProperties': True}
+    if isinstance(value, list):
+        return {'type': 'array', 'items': {}}
+    return {'type': {bool: 'boolean', int: 'integer', float: 'number'}.get(type(value), 'string')}
+
+
+def _parameter(name, location, value, description='', *, include_example=True):
+    parameter = {'name': name, 'in': location, 'schema': _schema(value)}
+    if location == 'path':
+        parameter['required'] = True
+    if include_example and value is not None:
+        parameter['example'] = value
+    if description:
+        parameter['description'] = description
+    return parameter
+
+
+def _parameters(request, path, query):
+    path_names = list(dict.fromkeys(PATH_PARAMETER_RE.findall(path)))
+    path_rows = {row['key']: row for row in _rows(request.path_params)}
+    parameters = []
+    for name in path_names:
+        row = path_rows.get(name, {})
+        # OpenAPI requires every path placeholder to be declared as required.
+        value = row.get('value', '') if row.get('enabled', True) else ''
+        parameters.append(_parameter(name, 'path', value, row.get('description', '')))
+
+    query_rows = defaultdict(list)
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        query_rows[key].append({'value': value})
+    for row in _rows(request.params):
+        if row.get('enabled', True):
+            query_rows[row['key']].append(row)
+    for key, rows in query_rows.items():
+        if not key:
+            continue
+        value = rows[0].get('value', '') if len(rows) == 1 else [row.get('value', '') for row in rows]
+        parameter = _parameter(key, 'query', value, rows[0].get('description', ''))
+        if len(rows) > 1:
+            # An exploded array represents repeated query keys in one OpenAPI parameter.
+            parameter.update(style='form', explode=True)
+        parameters.append(parameter)
+
+    seen = set()
+    for row in _rows(request.headers):
+        key = row['key'].lower()
+        # Content-Type belongs to requestBody. OpenAPI ignores Authorization and Accept here.
+        if not row.get('enabled', True) or key in seen | {'content-type', 'authorization', 'accept'}:
+            continue
+        seen.add(key)
+        parameters.append(_parameter(row['key'], 'header', row.get('value', ''), row.get('description', ''),
+                                     include_example=key not in {'cookie', 'proxy-authorization', 'x-api-key'}))
+    return parameters
+
+
+def _request_body(request):
+    body = request.body or {}
+    kind, data = body.get('type'), body.get('data')
+    if kind == 'json':
+        media = 'application/json'
+        content = {'schema': _schema(data), 'example': data}
+    elif kind == 'raw':
+        content_type = next((str(row.get('value', '')).split(';', 1)[0].strip()
+                             for row in _rows(request.headers)
+                             if row['key'].lower() == 'content-type' and row.get('enabled', True)), '')
+        media = content_type if re.fullmatch(r'[\w.+-]+/[\w.+-]+', content_type) else 'text/plain'
+        content = {'schema': {'type': 'string'}, 'example': data or ''}
+    elif kind in ('form-data', 'x-www-form-urlencoded'):
+        media = 'multipart/form-data' if kind == 'form-data' else 'application/x-www-form-urlencoded'
+        properties, examples = {}, {}
+        for row in _rows(data or []):
+            if not row.get('enabled', True):
+                continue
+            key, value = row['key'], row.get('value', '')
+            if row.get('type') == 'file':
+                properties[key] = {'type': 'string', 'format': 'binary'}
+            else:
+                properties[key] = _schema(value)
+                examples[key] = value
+        content = {'schema': {'type': 'object', 'properties': properties}, 'example': examples}
+    elif kind == 'binary':
+        media = 'application/octet-stream'
+        # OpenAPI 3.1 represents a raw binary stream by its media type.
+        content = {}
+    else:
+        return None
+    return {'content': {media: content}}
+
+
+def _security(operation, auth, schemes):
+    kind = auth.get('type')
+    if kind in ('basic', 'bearer'):
+        scheme = {'type': 'http', 'scheme': kind}
+    elif kind == 'api_key' and auth.get('key') and auth.get('in') in ('header', 'query'):
+        scheme = {'type': 'apiKey', 'name': auth['key'], 'in': auth['in']}
+        # An API key configured as a parameter must not leak through its example.
+        for parameter in operation.get('parameters', []):
+            if parameter['name'].lower() == auth['key'].lower() and parameter['in'] == auth['in']:
+                parameter.pop('example', None)
+    else:
+        return
+    identifier = next((name for name, value in schemes.items() if value == scheme), None)
+    if identifier is None:
+        identifier = f'auth{len(schemes) + 1}'
+        schemes[identifier] = scheme
+    operation['security'] = [{identifier: []}]
+
+
+def export_openapi(root):
+    paths, schemes, seen, path_shapes = {}, {}, {}, {}
+    errors = []
+
+    def visit(collection, ancestors):
+        tag = ' / '.join(ancestors) or root.name
+        for request in collection.requests.all():
+            method = request.method
+            if request.request_type != 'HTTP' or method not in HTTP_METHODS:
+                errors.append(f'「{request.name}」不是可导出的 OpenAPI HTTP 操作')
+                continue
+            try:
+                url = urlsplit(request.url.strip())
+                if url.fragment or (url.scheme or url.netloc) and (
+                        url.scheme not in ('http', 'https') or not url.hostname or url.username is not None):
+                    raise ValueError
+                path = '/' + url.path.lstrip('/')
+                validate_request_path(path)
+            except (ValueError, ValidationError):
+                errors.append(f'「{request.name}」的路径无法表示为 OpenAPI 路径')
+                continue
+            shape = PATH_PARAMETER_RE.sub('{}', path)
+            previous_path, first_request = path_shapes.get(shape, (path, None))
+            previous_request = seen.get((method, shape))
+            if previous_request is not None or previous_path != path:
+                first = previous_request if previous_request is not None else first_request
+                errors.append(f'「{first}」与「{request.name}」的 OpenAPI 操作冲突（{method} {path}）')
+                continue
+            path_shapes.setdefault(shape, (path, request.name))
+            seen[method, shape] = request.name
+            operation = {'summary': request.name, 'tags': [tag],
+                         'responses': {'default': {'description': '响应未在集合中定义'}}}
+            if request.description:
+                operation['description'] = request.description
+            if url.scheme:
+                operation['servers'] = [{'url': urlunsplit((url.scheme, url.netloc, '', '', ''))}]
+            if parameters := _parameters(request, path, url.query):
+                operation['parameters'] = parameters
+            if body := _request_body(request):
+                operation['requestBody'] = body
+            _security(operation, request.auth or {}, schemes)
+            scripts = request.scripts
+            if any(source.strip() for source in scripts.values()):
+                operation[SCRIPT_EXTENSION] = {'language': request.script_language, **scripts}
+            paths.setdefault(path, {})[method.lower()] = operation
+        for child in collection.children.all():
+            visit(child, [*ancestors, child.name])
+
+    visit(root, [])
+    if errors:
+        raise ValueError('\n'.join(errors))
+    document = {'openapi': '3.1.2', 'info': {'title': root.name, 'version': '1.0.0'}, 'paths': paths}
+    if root.description:
+        document['info']['description'] = root.description
+    if schemes:
+        document['components'] = {'securitySchemes': schemes}
+    return document

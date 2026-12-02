@@ -308,7 +308,7 @@ class CreateApiScenarioCaseToolTest(BaseFixture):
         preview = mcp_tools.preview_create_api_scenario_case(
             self.ctx, project_id=self.api_project.id,
             data={'name': '下单主流程',
-                  'steps': [{'id': '11111111-1111-4111-8111-111111111111', 'position': 0, 'type': 'http', 'name': self.request.name, 'enabled': True, 'config': {'request': {'method': self.request.method, 'url': self.request.url, 'request_type': self.request.request_type, 'headers': [], 'params': [], 'path_params': [], 'body': {'type': 'none'}, 'auth': {'type': 'none'}, 'scripts': {'pre_request': '', 'post_request': ''}, 'assertions': [], 'extractors': [], 'settings': {'timeout': 30, 'connect_timeout': 5, 'verify_ssl': True, 'follow_redirects': True}}}, 'source_type': 'api_request', 'source_id': str(self.request.id)}]},
+                  'steps': [{'id': '11111111-1111-4111-8111-111111111111', 'position': 0, 'type': 'http', 'name': self.request.name, 'enabled': True, 'config': {'request': {'method': self.request.method, 'url': self.request.url, 'request_type': self.request.request_type, 'headers': [], 'params': [], 'path_params': [], 'body': {'type': 'none'}, 'auth': {'type': 'none'}, 'scripts': {'pre_request': '', 'post_request': ''}, 'assertions': [{'type': 'status_code', 'expected': 200}], 'extractors': [], 'settings': {'timeout': 30, 'connect_timeout': 5, 'verify_ssl': True, 'follow_redirects': True}}}, 'source_type': 'api_request', 'source_id': str(self.request.id)}]},
             test_case_id=self.formal_case.id)
         result = mcp_tools.confirm_create_api_scenario_case(
             self.ctx, preview['confirm_token'])
@@ -330,6 +330,7 @@ class CreateApiScenarioCaseToolTest(BaseFixture):
 
 
 
+class CreateTestcaseModuleToolTest(BaseFixture):
     def setUp(self):
         super().setUp()
         from apps.testcases.models import TestCaseModule
@@ -707,15 +708,13 @@ class RunToolWiringTest(BaseFixture):
             mcp_tools.confirm_run_api_scenario(self.ctx, preview['confirm_token'])
 
     def _dispatch_tools(self):
-        """构造四种真实线程执行入口，线程本身在测试中替换。"""
+        """构造使用线程的执行入口，线程本身在测试中替换。"""
         TestSuiteItem.objects.create(test_suite=self.api_suite, scenario_case=self.scenario)
         case = UiCase.objects.create(name='登录', project=self.ui_project, created_by=self.user)
         TestCaseStep.objects.create(
             test_case=case, step_number=1, action_type='navigate', action_params={'url': '/'})
         TestSuiteTestCase.objects.create(test_suite=self.ui_suite, test_case=case)
         return (
-            (mcp_tools.preview_run_api_scenario, mcp_tools.confirm_run_api_scenario,
-             {'scenario_case_id': self.scenario.id}, 'apps.api_testing.mcp_runner.threading.Thread'),
             (mcp_tools.preview_run_api_suite, mcp_tools.confirm_run_api_suite,
              {'suite_id': self.api_suite.id}, 'apps.api_testing.mcp_runner.threading.Thread'),
             (mcp_tools.preview_run_ui_case, mcp_tools.confirm_run_ui_case,
@@ -723,6 +722,30 @@ class RunToolWiringTest(BaseFixture):
             (mcp_tools.preview_run_ui_suite, mcp_tools.confirm_run_ui_suite,
              {'suite_id': self.ui_suite.id}, 'apps.ui_automation.mcp_runner.threading.Thread'),
         )
+
+    def test_api_scenario_dispatch_follows_the_confirmation_transaction(self):
+        before = ApiExecution.objects.count()
+        for commit in (True, False):
+            with self.subTest(commit=commit), patch('apps.api_testing.tasks.enqueue_task') as enqueue:
+                preview = mcp_tools.preview_run_api_scenario(self.ctx, scenario_case_id=self.scenario.pk)
+                with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                    if commit:
+                        result = mcp_tools.confirm_run_api_scenario(self.ctx, preview['confirm_token'])
+                    else:
+                        with patch.object(McpPendingConfirm, 'save', side_effect=RuntimeError('写入失败')):
+                            with self.assertRaises(ToolError):
+                                mcp_tools.confirm_run_api_scenario(self.ctx, preview['confirm_token'])
+                    enqueue.assert_not_called()
+                if commit:
+                    self.assertEqual(len(callbacks), 1)
+                    execution = ApiExecution.objects.get(pk=result['execution_id'])
+                    self.assertEqual(execution.status, 'PENDING')
+                    self.assertEqual(enqueue.call_args.args[1], execution.pk)
+                    before += 1
+                else:
+                    self.assertEqual(callbacks, [])
+                    enqueue.assert_not_called()
+                self.assertEqual(ApiExecution.objects.count(), before)
 
     def test_execution_threads_start_after_confirm_commit(self):
         with patch('apps.ui_automation.test_executor.check_engine_environment', return_value=(True, '')):
@@ -1015,11 +1038,11 @@ class ApiSuiteRunnerTest(BaseFixture):
 
         self.assertFalse(result['success'])
         self.assertEqual(result['total_count'], 0)
-        self.assertIn('未包含启用的请求', result['error'])
+        self.assertIn('未包含启用的步骤', result['error'])
         execution = ApiExecution.objects.get(id=result['execution_id'])
         self.assertEqual(execution.status, 'FAILED')
         self.assertEqual(execution.failed_requests, 0)
-        self.assertEqual(execution.results[0]['error'], '场景用例未包含启用的请求，无法执行')
+        self.assertEqual(execution.results['error'], '场景未包含启用的步骤，无法执行')
 
     def test_suite_with_only_empty_scenario_fails(self):
         """整条套件都是空场景时，套件执行结果为 FAILED。"""
@@ -1259,16 +1282,15 @@ class CreateApiRequestToolTest(BaseFixture):
         self.assertFalse(result['collection_created'])
         self.assertEqual(result['method'], 'POST')
         api_request = ApiRequest.objects.get(id=result['request_id'])
-        self.assertEqual(api_request.body, {'username': 'admin'})
+        self.assertEqual(api_request.body, {'type': 'json', 'data': {'username': 'admin'}})
         self.assertEqual(api_request.created_by_id, self.user.id)
 
     def test_validates_request_paths(self):
         for url in ('https://example.com/path', '/path?query=1'):
-            preview = mcp_tools.preview_create_api_request(
-                self.ctx, project_id=self.api_project.id,
-                data={'name': '接口', 'url': url, 'collection_id': self.collection.id})
             with self.assertRaises(ToolError):
-                mcp_tools.confirm_create_api_request(self.ctx, preview['confirm_token'])
+                mcp_tools.preview_create_api_request(
+                    self.ctx, project_id=self.api_project.id,
+                    data={'name': '接口', 'url': url, 'collection_id': self.collection.id})
         preview = mcp_tools.preview_create_api_request(
             self.ctx, project_id=self.api_project.id,
             data={'name': '接口', 'url': '{{pay_host}}/orders', 'collection_id': self.collection.id})
@@ -1316,12 +1338,11 @@ class CreateApiRequestToolTest(BaseFixture):
         self.assertTrue(result['collection_created'])
 
     def test_rejects_invalid_method_and_reports_similar(self):
-        preview = mcp_tools.preview_create_api_request(
-            self.ctx, project_id=self.api_project.id,
-            data={'name': '登录', 'method': 'FETCH', 'url': '/api/login',
-                  'collection_id': self.collection.id})
         with self.assertRaises(ToolError) as ctx:
-            mcp_tools.confirm_create_api_request(self.ctx, preview['confirm_token'])
+            mcp_tools.preview_create_api_request(
+                self.ctx, project_id=self.api_project.id,
+                data={'name': '登录', 'method': 'FETCH', 'url': '/api/login',
+                      'collection_id': self.collection.id})
         self.assertIn('method', str(ctx.exception))
 
         ApiRequest.objects.create(collection=self.collection, name='登录', method='POST',
@@ -1612,7 +1633,7 @@ class GetApiRequestToolTest(BaseFixture):
             auth={'type': 'bearer', 'token': '{{token}}'},
             assertions=[{'type': 'status_code', 'expected': 200}],
             extractors=[{'name': 'order_id', 'json_path': '$.id'}],
-            pre_request_script='pm.environment.set("t", 1)')
+            scripts={'pre_request': 'pm.environment.set("t", 1)', 'post_request': ''})
         self.scenario = ScenarioCase.objects.create(
             project=self.api_project, name='下单主流程', created_by=self.user)
         _create_http_step(self.scenario, self.request)
@@ -1629,7 +1650,7 @@ class GetApiRequestToolTest(BaseFixture):
         self.assertEqual(result['auth']['type'], 'bearer')
         self.assertEqual(result['assertions'][0]['type'], 'status_code')
         self.assertEqual(result['extractors'][0]['name'], 'order_id')
-        self.assertTrue(result['pre_request_script'])
+        self.assertTrue(result['scripts']['pre_request'])
         self.assertTrue(result['has_assertions'])
         self.assertTrue(result['has_extractors'])
 

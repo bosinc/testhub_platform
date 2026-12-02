@@ -92,6 +92,7 @@
       :top="'5vh'"
     >
       <div v-if="selectedHistory" class="history-detail">
+        <ScriptExecutionDetails :details="selectedHistory.execution_details" />
         <el-descriptions :title="$t('apiTesting.history.basicInfo')" :column="2" border>
           <el-descriptions-item :label="$t('apiTesting.interface.requestName')">
             {{ selectedHistory.request.name }}
@@ -182,6 +183,7 @@
       </div>
 
       <template #footer>
+        <span>{{ $t('apiTesting.history.retryNotice') }}</span>
         <el-button @click="showDetailDialog = false">{{ $t('apiTesting.common.close') }}</el-button>
         <el-button type="primary" @click="retryRequest(selectedHistory)">
           {{ $t('apiTesting.history.retryRequest') }}
@@ -192,6 +194,7 @@
 </template>
 
 <script setup>
+import ScriptExecutionDetails from '@/components/api-testing/ScriptExecutionDetails.vue'
 import { ref, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'

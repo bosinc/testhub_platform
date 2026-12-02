@@ -7,7 +7,6 @@ from ..scenario_variables import (
     VariableResolutionError,
     VariableScope,
     navigate,
-    resolve_value,
 )
 
 
@@ -61,7 +60,7 @@ class ScopeLookupTests(SimpleTestCase):
     def test_resolve_value_walks_nested_structures(self):
         draft = {'url': '/{{ env.tenant }}/users', 'headers': [{'value': '{{ vars.token }}'}],
                  'body': {'type': 'json', 'data': {'keep': 1, 'name': '{{ vars.token }}'}}}
-        resolved = resolve_value(draft, self.scope)
+        resolved = self.scope.resolve_value(draft)
         self.assertEqual(resolved['url'], '/acme/users')
         self.assertEqual(resolved['headers'][0]['value'], 'abc')
         self.assertEqual(resolved['body']['data'], {'keep': 1, 'name': 'abc'})

@@ -371,7 +371,7 @@ class PerfScenarioViewSet(viewsets.ModelViewSet):
             base_url_mode = 'keep'
         base_url = (request.data.get('base_url') or '').strip()
 
-        from apps.api_testing.environment_resolver import (
+        from apps.api_testing.request_spec import (
             BASE_URL_PREFIX_RE, EnvironmentResolver, resolve_request_base,
         )
         from apps.api_testing.models import ApiRequest

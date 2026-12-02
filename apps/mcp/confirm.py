@@ -82,6 +82,9 @@ def notify_pending_approval(pending: McpPendingConfirm):
 
 def create_preview(tool_name: str, arguments: dict, user) -> dict:
     """创建待确认记录并返回 preview 结果（供 preview_* 工具使用）。"""
+    if tool_name == 'confirm_create_api_request':
+        from .actions import validate_api_request_preview
+        validate_api_request_preview(arguments, user)
     preview_text = build_preview(tool_name, arguments, user)
     pending = McpPendingConfirm.objects.create(
         user=user,

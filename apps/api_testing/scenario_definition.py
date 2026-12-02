@@ -221,7 +221,8 @@ def _rewrite_references(value, id_map, external, reference_map=None):
     if isinstance(value, dict):
         return {
             _rewrite_references(key, id_map, external, reference_map):
-                _rewrite_references(item, id_map, external, reference_map)
+                (deepcopy(item) if key in ('code', 'scripts', 'source_meta')
+                 else _rewrite_references(item, id_map, external, reference_map))
             for key, item in value.items()
         }
     return value

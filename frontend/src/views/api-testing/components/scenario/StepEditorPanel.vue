@@ -1,6 +1,6 @@
 <template>
   <div class="step-editor-panel">
-    <div v-if="!['http', 'database'].includes(node.type)" class="panel-header">
+    <div v-if="!['http', 'database', 'script'].includes(node.type)" class="panel-header">
       <span class="panel-reference">#{{ node.reference_id }}</span>
       <span class="panel-type" :class="node.type">{{ typeLabel }}</span>
       <span v-if="node.type === 'condition'" class="panel-title">{{ $t('apiTesting.scenarioEditor.conditionTitle') }}</span>
@@ -62,7 +62,10 @@
     />
     <ScriptStepEditor
       v-else-if="node.type === 'script'"
-      :node="node"
+      :key="node.id"
+      :node="node" :scenario-id="scenarioId" :environment-id="environmentId"
+      :saving="saving"
+      @save="emit('save')"
       @patch="emit('patch', $event)"
     />
     <ScenarioRefStepEditor

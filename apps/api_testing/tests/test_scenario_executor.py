@@ -5,6 +5,7 @@ flow, variable scoping and result recording.
 """
 
 import json
+from .http_fakes import patch_http_request
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -41,7 +42,7 @@ class FakeResponse:
 def fake_transport(response):
     """Return a stand-in for ``execute_request`` that records its calls."""
 
-    def _execute(dto, *, base_url, variables=None, session=None):
+    def _execute(dto, *, base_url, variables=None, session=None, **kwargs):
         _execute.calls.append({'dto': dto, 'base_url': base_url})
         return {
             'response': response,
@@ -95,7 +96,7 @@ def run(nodes, *, variables=None, environment=None, execution_config=None):
 class HttpStepTests(SimpleTestCase):
     def test_records_request_and_response_output(self):
         transport = fake_transport(FakeResponse({'data': {'id': 5}}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([http_node()])
         self.assertEqual(outcome['passed'], 1)
         self.assertEqual(outcome['failed'], 0)
@@ -108,7 +109,7 @@ class HttpStepTests(SimpleTestCase):
     def test_failed_assertion_fails_the_step_and_stops_by_default(self):
         transport = fake_transport(FakeResponse({'data': {'id': 5}}))
         assertions = [{'name': '状态码', 'type': 'status_code', 'expected': 201}]
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([http_node(assertions=assertions), http_node(position=1)])
         self.assertEqual(outcome['failed'], 1)
         self.assertIn('断言未通过', outcome['results'][0]['error'])
@@ -120,7 +121,7 @@ class HttpStepTests(SimpleTestCase):
     def test_continue_policy_keeps_running_after_a_failure(self):
         transport = fake_transport(FakeResponse({'data': {'id': 5}}))
         assertions = [{'name': '状态码', 'type': 'status_code', 'expected': 201}]
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([http_node(assertions=assertions), http_node(position=1)],
                              execution_config={'on_error': 'continue'})
         self.assertEqual(outcome['failed'], 1)
@@ -130,7 +131,7 @@ class HttpStepTests(SimpleTestCase):
     def test_extracted_values_become_run_variables(self):
         transport = fake_transport(FakeResponse({'data': {'id': 5}}))
         extractors = [{'name': 'user_id', 'expression': '$.data.id'}]
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             executor, _ = run([http_node(extractors=extractors)])
         self.assertEqual(executor.scope.require('vars.user_id'), 5)
 
@@ -139,14 +140,14 @@ class HttpStepTests(SimpleTestCase):
         second = http_node(url='/users/{{ steps.' + first['id'] + '.response.body.data.id }}',
                            position=1)
         transport = fake_transport(FakeResponse({'data': {'id': 5}}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([first, second])
         self.assertEqual(outcome['passed'], 2)
         self.assertEqual(transport.calls[1]['dto']['url'], '/users/5')
 
     def test_missing_variable_fails_the_step_with_a_clear_message(self):
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([http_node(url='/{{ vars.absent }}')])
         self.assertEqual(outcome['failed'], 1)
         self.assertIn('vars.absent', outcome['results'][0]['error'])
@@ -159,7 +160,7 @@ class HttpStepTests(SimpleTestCase):
             'variables': {'pay_host': 'https://pay.example.com/v1'},
         }
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([
                 http_node(url='/login', position=0),
                 http_node(url='{{pay_host}}/orders', position=1),
@@ -173,7 +174,7 @@ class HttpStepTests(SimpleTestCase):
     def test_prefix_to_a_name_the_environment_lacks_fails_before_sending(self):
         environment = {'base_url': 'https://api.example.com', 'base_urls': {}, 'variables': {}}
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([http_node(url='{{pay_host}}/orders')], environment=environment)
         self.assertEqual(outcome['failed'], 1)
         self.assertIn('pay_host', outcome['results'][0]['error'])
@@ -184,24 +185,24 @@ class HttpStepTests(SimpleTestCase):
         for variables, expected in (({'tenant': 'from-vars'}, '/from-vars/users'), ({}, '/from-env/users')):
             with self.subTest(variables=variables):
                 transport = fake_transport(FakeResponse({}))
-                with patch('apps.api_testing.scenario_executor.execute_request', transport):
+                with patch('apps.api_testing.request_pipeline.execute_request', transport):
                     run([http_node(url='/{{ vars.tenant }}/users')],
                         variables=variables, environment=environment)
                 self.assertEqual(transport.calls[0]['dto']['url'], expected)
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([http_node(url='/{{ vars.absent }}/users')], environment=environment)
         self.assertIn('vars.absent', outcome['results'][0]['error'])
         self.assertEqual(transport.calls, [])
 
     def test_scripts_and_escaped_braces_do_not_count_as_variables(self):
         step = node('http', {'request': {
-            'method': 'POST', 'url': '/users', 'scripts': {'pre_request': 'const t = "{{ title }}"'},
+            'method': 'POST', 'url': '/users', 'scripts': {'pre_request': ''},
             'body': {'type': 'raw', 'data': r'\{{ name }} for {{ vars.who }}'},
         }})
         response = FakeResponse({})
         response.request = None
-        with patch('requests.Session.request', return_value=response) as sender:
+        with patch_http_request(return_value=response) as sender:
             _, outcome = run([step], variables={'who': 'Ann'})
         self.assertEqual(outcome['passed'], 1)
         self.assertEqual(sender.call_args.kwargs['data'], '{{ name }} for Ann')
@@ -212,7 +213,7 @@ class HttpStepTests(SimpleTestCase):
             step = node('http', {'request': {
                 'method': 'DELETE', 'url': '/users/{id}', 'path_params': [{'key': 'id', 'value': value}],
             }})
-            with self.subTest(value=value), patch('requests.Session.request') as sender:
+            with self.subTest(value=value), patch_http_request() as sender:
                 _, outcome = run([step], variables=variables)
                 self.assertEqual(outcome['failed'], 1)
                 self.assertEqual(outcome['results'][0]['error'], '启用路径参数必须提供非空值: id')
@@ -225,7 +226,7 @@ class HttpStepTests(SimpleTestCase):
         }})
         response = FakeResponse({})
         response.request = None
-        with patch('requests.Session.request', return_value=response) as sender:
+        with patch_http_request(return_value=response) as sender:
             _, outcome = run([step], variables={'template': 'Hello {{vars.name}}'})
         self.assertEqual(outcome['passed'], 1)
         self.assertEqual(sender.call_args.kwargs['headers'], {'X-Template': 'Hello {{vars.name}}'})
@@ -237,7 +238,7 @@ class ControlFlowTests(SimpleTestCase):
         first = http_node(parent=group['id'], position=0)
         second = http_node(parent=group['id'], position=1)
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([group, first, second])
         names = [item['step_id'] for item in outcome['results']]
         self.assertEqual(names, [group['id'], first['id'], second['id']])
@@ -249,7 +250,7 @@ class ControlFlowTests(SimpleTestCase):
         else_node = node('else', {'if_step_id': condition['id']}, position=1)
         else_step = http_node(parent=else_node['id'])
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([condition, then_step, else_node, else_step])
         statuses = {item['step_id']: item['status'] for item in outcome['results']}
         self.assertEqual(statuses[then_step['id']], PASSED)
@@ -264,7 +265,7 @@ class ControlFlowTests(SimpleTestCase):
         else_node = node('else', {'if_step_id': condition['id']}, position=1)
         else_step = http_node(parent=else_node['id'])
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([condition, then_step, else_node, else_step])
         statuses = {item['step_id']: item['status'] for item in outcome['results']}
         self.assertEqual(statuses[then_step['id']], SKIPPED)
@@ -275,7 +276,7 @@ class ControlFlowTests(SimpleTestCase):
                                        'right_type': 'number'})
         child = http_node(parent=condition['id'])
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([condition, child])
         result = next(item for item in outcome['results'] if item['step_id'] == child['id'])
         self.assertEqual(result['parent_invocation_id'], condition['id'])
@@ -301,7 +302,7 @@ class ControlFlowTests(SimpleTestCase):
         loop = node('for', {'count': 3})
         body = http_node(parent=loop['id'])
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([loop, body])
         self.assertEqual(len(transport.calls), 3)
         # The loop container aggregates its body; only leaf steps count as passes.
@@ -312,7 +313,7 @@ class ControlFlowTests(SimpleTestCase):
         loop = node('foreach', {'array_expression': '{{ vars.items }}'})
         body = http_node(parent=loop['id'], url='/users/{{ loop.item.id }}')
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([loop, body], variables={'items': [{'id': 1}, {'id': 2}]})
         self.assertEqual([call['dto']['url'] for call in transport.calls],
                          ['/users/1', '/users/2'])
@@ -322,7 +323,7 @@ class ControlFlowTests(SimpleTestCase):
         loop = node('foreach', {'array_expression': '{{post_list}}'})
         body = http_node(parent=loop['id'], url='/users/{{ loop.item.id }}')
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([loop, body], variables={'post_list': [{'id': 1}, {'id': 2}]})
         self.assertEqual([call['dto']['url'] for call in transport.calls],
                          ['/users/1', '/users/2'])
@@ -330,7 +331,7 @@ class ControlFlowTests(SimpleTestCase):
 
     def test_foreach_rejects_non_array_expression(self):
         loop = node('foreach', {'array_expression': '{{ vars.items }}'})
-        with patch('apps.api_testing.scenario_executor.execute_request',
+        with patch('apps.api_testing.request_pipeline.execute_request',
                    fake_transport(FakeResponse({}))):
             _, outcome = run([loop], variables={'items': 'not-a-list'})
         self.assertEqual(outcome['failed'], 1)
@@ -343,7 +344,7 @@ class ControlFlowTests(SimpleTestCase):
             'left': '{{ loop.index }}', 'operator': 'gte', 'right': 2, 'right_type': 'number'
         }, parent=loop['id'], position=1)
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([loop, body, break_if])
         self.assertEqual(len(transport.calls), 3)
         loop_result = next(result for result in outcome['results'] if result['type'] == 'for')
@@ -358,7 +359,7 @@ class ControlFlowTests(SimpleTestCase):
         }, parent=loop['id'], position=0)
         body = http_node(parent=loop['id'], position=1)
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([loop, break_if, body])
         self.assertEqual(len(transport.calls), 0)
         loop_result = next(result for result in outcome['results'] if result['type'] == 'for')
@@ -390,7 +391,7 @@ class ControlFlowTests(SimpleTestCase):
         }, parent=loop['id'], position=1)
         following = http_node(parent=loop['id'], position=2)
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             with patch('apps.api_testing.scenario_executor.time.sleep'):
                 _, outcome = run([loop, wait, break_if, following])
 
@@ -425,7 +426,7 @@ class ControlFlowTests(SimpleTestCase):
                 failing = http_node(parent=loop['id'], position=0, assertions=assertion)
                 following = http_node(parent=loop['id'], position=1)
                 transport = fake_transport(FakeResponse({}))
-                with patch('apps.api_testing.scenario_executor.execute_request', transport):
+                with patch('apps.api_testing.request_pipeline.execute_request', transport):
                     _, outcome = run([loop, failing, following])
                 self.assertEqual(len(transport.calls), calls)
                 if policy == 'abort_scenario':
@@ -435,7 +436,7 @@ class ControlFlowTests(SimpleTestCase):
         group = node('group', enabled=False)
         child = http_node(parent=group['id'])
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([group, child])
         self.assertEqual({item['status'] for item in outcome['results']}, {SKIPPED})
         self.assertEqual(transport.calls, [])
@@ -444,13 +445,15 @@ class ControlFlowTests(SimpleTestCase):
         _, outcome = run([node('wait', {'duration_ms': 0})])
         self.assertEqual(outcome['results'][0]['status'], PASSED)
 
-    def test_unsupported_step_type_aborts_before_running_anything(self):
+    def test_unsupported_script_language_reports_an_actionable_error(self):
         script = node('script', {'language': 'javascript', 'code': 'return 1;'})
         transport = fake_transport(FakeResponse({}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             _, outcome = run([script])
         self.assertEqual(outcome['failed'], 1)
-        self.assertIn('无法执行', outcome['error'])
+        self.assertIn('当前不支持执行 JavaScript 脚本', outcome['error'])
+        self.assertEqual(outcome['results'][0]['output']['error']['code'], 'SCRIPT_LANGUAGE_UNSUPPORTED')
+        self.assertEqual(transport.calls, [])
 
     def test_cancel_check_stops_the_run(self):
         executor = ScenarioExecutor(
@@ -484,7 +487,7 @@ class ScenarioTreeTests(TestCase):
     def test_execute_scenario_tree_persists_a_completed_execution(self):
         self._save([http_node()])
         transport = fake_transport(FakeResponse({'ok': True}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
         self.assertTrue(result['success'])
         self.assertEqual(result['passed_count'], 1)
@@ -502,7 +505,7 @@ class ScenarioTreeTests(TestCase):
                 self.environment.variables = {'tenant': stored}
                 self.environment.save(update_fields=['variables'])
                 transport = fake_transport(FakeResponse({}))
-                with patch('apps.api_testing.scenario_executor.execute_request', transport):
+                with patch('apps.api_testing.request_pipeline.execute_request', transport):
                     execute_scenario_tree(self.scenario, self.environment, self.user)
                 self.assertEqual(transport.calls[0]['dto']['url'], '/acme/users')
 
@@ -531,7 +534,7 @@ class ScenarioTreeTests(TestCase):
         }, source_type='scenario_case', source_id=str(target.pk))
         self._save([ref])
         transport = fake_transport(FakeResponse({'data': {'id': 9}}))
-        with patch('apps.api_testing.scenario_executor.execute_request', transport):
+        with patch('apps.api_testing.request_pipeline.execute_request', transport):
             result = execute_scenario_tree(self.scenario, self.environment, self.user)
         self.assertTrue(result['success'], result)
         # The caller exported the nested value through output_mapping.

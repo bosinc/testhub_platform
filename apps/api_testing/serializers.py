@@ -1,10 +1,18 @@
 from rest_framework import serializers
+from django.db import transaction
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from datetime import datetime
 
-from .environment_resolver import validate_base_url, validate_extra_base_urls
-from .request_dto import REQUEST_FIELDS, normalize_request, request_from_model
+from .request_spec import (
+    REQUEST_FIELDS, normalize_request, request_from_model,
+    validate_base_url, validate_extra_base_urls,
+)
+from .task_notifications import save_task_notification_settings
+from .script_authorization import (
+    audit_scripts, check_collection_ownership, check_request_ownership,
+    check_scenario_ownership, locked_ownership_write,
+)
 
 
 class NullableDateField(serializers.DateField):
@@ -79,7 +87,28 @@ class ApiProjectSerializer(serializers.ModelSerializer):
         return project
 
 
-class ApiCollectionSerializer(serializers.ModelSerializer):
+class OwnershipWriteMixin:
+    """Revalidate ownership inside the shared project locks before persistence."""
+
+    def create(self, validated_data):
+        with locked_ownership_write(None, validated_data):
+            data = self.validate(dict(validated_data))
+            instance = super().create(data)
+            if isinstance(instance, ApiRequest):
+                audit_scripts(self.context['request'].user, instance, request_from_model(instance))
+            return instance
+
+    def update(self, instance, validated_data):
+        with locked_ownership_write(instance, validated_data) as locked:
+            self.instance = locked
+            data = self.validate(dict(validated_data))
+            updated = super().update(locked, data)
+            if isinstance(updated, ApiRequest):
+                audit_scripts(self.context['request'].user, updated, request_from_model(updated))
+            return updated
+
+
+class ApiCollectionSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
     children = serializers.SerializerMethodField()
 
     class Meta:
@@ -94,20 +123,9 @@ class ApiCollectionSerializer(serializers.ModelSerializer):
         children = obj.children.all()
         return ApiCollectionSerializer(children, many=True).data
 
-    def validate_parent(self, value):
-        """拒绝把集合挂到自身或自己的子孙目录下，避免形成环。"""
-        if value is None or not self.instance:
-            return value
-        current = value
-        seen = set()
-        while current is not None:
-            if current.pk == self.instance.pk:
-                raise serializers.ValidationError('不能把集合移动到自身或其子目录下')
-            if current.pk in seen:
-                break
-            seen.add(current.pk)
-            current = current.parent
-        return value
+    def validate(self, attrs):
+        check_collection_ownership(self.context['request'].user, self.instance, attrs)
+        return attrs
 
 
 class ApiCollectionTreeSerializer(serializers.ModelSerializer):
@@ -125,7 +143,7 @@ class StrictStringField(serializers.CharField):
         return super().to_internal_value(data)
 
 
-class ApiRequestSerializer(serializers.ModelSerializer):
+class ApiRequestSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
     created_by = UserSerializer(read_only=True)
     url = StrictStringField(allow_blank=True, trim_whitespace=False)
     method = StrictStringField(required=False)
@@ -141,8 +159,8 @@ class ApiRequestSerializer(serializers.ModelSerializer):
         model = ApiRequest
         fields = [
             'id', 'name', 'description', 'request_type', 'method', 'url',
-            'headers', 'params', 'path_params', 'body', 'auth', 'scripts', 'settings', 'pre_request_script',
-            'post_request_script', 'assertions', 'extractors', 'collection', 'order', 'created_by',
+            'headers', 'params', 'path_params', 'body', 'auth', 'scripts', 'settings', 'script_language',
+            'assertions', 'extractors', 'collection', 'order', 'created_by',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at']
@@ -158,27 +176,11 @@ class ApiRequestSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         overrides = {field: attrs[field] for field in REQUEST_FIELDS if field in attrs}
-        scripts = overrides.get('scripts', {})
-        for column, key in (('pre_request_script', 'pre_request'), ('post_request_script', 'post_request')):
-            if column in attrs:
-                if not isinstance(scripts, dict):
-                    raise serializers.ValidationError({'errors': {'scripts': ['前后置脚本必须是对象']}})
-                if key in scripts and scripts[key] != attrs[column]:
-                    raise serializers.ValidationError({'errors': {'scripts': ['脚本字段与DTO配置冲突']}})
-                scripts = {**scripts, key: attrs[column]}
-        if scripts or 'scripts' in overrides:
-            if self.instance and isinstance(scripts, dict):
-                scripts = {'pre_request': self.instance.pre_request_script,
-                           'post_request': self.instance.post_request_script, **scripts}
-            overrides['scripts'] = scripts
         dto = request_from_model(self.instance, overrides) if self.instance else normalize_request(overrides)
+        check_request_ownership(self.context['request'].user, self.instance, attrs)
         for field in REQUEST_FIELDS:
-            if field != 'scripts' and (not self.instance or field in attrs):
+            if not self.instance or field in attrs:
                 attrs[field] = dto[field]
-        attrs.pop('scripts', None)
-        if not self.instance or 'scripts' in overrides:
-            attrs['pre_request_script'] = dto['scripts']['pre_request']
-            attrs['post_request_script'] = dto['scripts']['post_request']
         return attrs
 
     def to_representation(self, instance):
@@ -261,6 +263,7 @@ class RequestHistorySerializer(serializers.ModelSerializer):
         fields = [
             'id', 'request', 'environment', 'request_data', 'response_data',
             'status_code', 'response_time', 'error_message', 'assertions_results',
+            'execution_details',
             'scheduled_task', 'scheduled_task_name',
             'executed_by', 'executed_at'
         ]
@@ -304,7 +307,7 @@ class ScenarioCaseFolderTreeSerializer(serializers.ModelSerializer):
         fields = ['id', 'project', 'parent', 'name']
 
 
-class ScenarioCaseSerializer(serializers.ModelSerializer):
+class ScenarioCaseSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
     created_by = UserSerializer(read_only=True)
 
     class Meta:
@@ -320,10 +323,7 @@ class ScenarioCaseSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
     def validate(self, attrs):
-        project = attrs.get('project', getattr(self.instance, 'project', None))
-        folder = attrs.get('folder', getattr(self.instance, 'folder', None))
-        if folder and folder.project_id != project.id:
-            raise serializers.ValidationError({'folder': '文件夹必须属于场景用例所属项目'})
+        check_scenario_ownership(self.context['request'].user, self.instance, attrs)
         return attrs
 
 
@@ -679,146 +679,30 @@ class ScheduledTaskSerializer(serializers.ModelSerializer):
         names = {item.id: item.name for item in ApiRequest.objects.filter(id__in=ids)}
         return [names[item_id] for item_id in ids if item_id in names]
 
+    @transaction.atomic
     def create(self, validated_data):
-        """创建定时任务"""
-        # 提取通知相关数据
         notification_type = validated_data.pop('notification_type_input', 'email')
-
-        # 只保留当前任务类型对应的执行目标，避免无效关联影响后续维护。
         self._clear_unused_targets(validated_data)
-
         validated_data['created_by'] = self.context['request'].user
         task = super().create(validated_data)
-
-        # 计算下次运行时间
         task.next_run_time = task.calculate_next_run()
-        task.save()
-
-        # 创建对应的通知设置
-        from .models import TaskNotificationSetting
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.info(f"=== 开始创建通知设置 ===")
-        logger.info(
-            f"任务ID: {task.id}, 通知类型: {notification_type}, 成功通知: {task.notify_on_success}, 失败通知: {task.notify_on_failure}")
-
-        try:
-            # 根据通知类型选择合适的通知配置
-            from apps.core.models import UnifiedNotificationConfig
-            notification_config = None
-            if notification_type in ['webhook', 'both']:
-                # 如果需要Webhook通知，优先选择Webhook配置
-                notification_config = UnifiedNotificationConfig.objects.filter(
-                    config_type__in=['webhook_wechat', 'webhook_feishu', 'webhook_dingtalk', 'webhook_slack'],
-                    is_active=True
-                ).first()
-                if not notification_config:
-                    logger.warning("没有找到可用的Webhook通知配置，使用默认邮件配置")
-                    notification_config = UnifiedNotificationConfig.objects.filter(is_default=True, is_active=True).first()
-            else:
-                # 邮件通知使用默认配置
-                notification_config = UnifiedNotificationConfig.objects.filter(is_default=True, is_active=True).first()
-
-            logger.info(f"选择的通知配置: {notification_config.name if notification_config else 'None'}")
-
-            notification_setting, created = TaskNotificationSetting.objects.get_or_create(
-                task=task,
-                defaults={
-                    'notification_type': notification_type,
-                    'is_enabled': task.notify_on_success or task.notify_on_failure,
-                    'notify_on_success': task.notify_on_success,
-                    'notify_on_failure': task.notify_on_failure,
-                    'notification_config': notification_config,
-                }
-            )
-
-            logger.info(f"通知设置创建结果 - ID: {notification_setting.id}, 是否新创建: {created}")
-            logger.info(
-                f"通知设置详情 - 类型: {notification_setting.notification_type}, 启用: {notification_setting.is_enabled}")
-        except Exception as e:
-            logger.error(f"创建通知设置时出错: {e}")
-            import traceback
-            traceback.print_exc()
-
-        logger.info("=== 结束创建通知设置 ===")
-
+        task.save(update_fields=['next_run_time'])
+        save_task_notification_settings(task, notification_type)
         return task
 
+    @transaction.atomic
     def update(self, instance, validated_data):
-        """更新定时任务"""
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.info("=== 开始更新定时任务 ===")
-
-        # 提取通知相关数据
         notification_type = validated_data.pop('notification_type_input', None)
-        logger.info(f"任务ID: {instance.id}, 收到的通知类型: {notification_type}")
-
-        # 切换任务类型时清理旧目标关联，保证任务只指向一个实际执行对象。
         self._clear_unused_targets(
             validated_data,
             current_task_type=instance.task_type,
             clear_targets='task_type' in validated_data,
         )
-
-        # 更新任务基本信息
         task = super().update(instance, validated_data)
-
-        # 重新计算下次运行时间
         task.next_run_time = task.calculate_next_run()
-        task.save()
-
-        # 更新通知设置
+        task.save(update_fields=['next_run_time'])
         if notification_type is not None:
-            from .models import TaskNotificationSetting
-            from apps.core.models import UnifiedNotificationConfig
-            try:
-                # 根据通知类型选择合适的通知配置
-                notification_config = None
-                if notification_type in ['webhook', 'both']:
-                    # 如果需要Webhook通知，优先选择Webhook配置
-                    notification_config = UnifiedNotificationConfig.objects.filter(
-                        config_type__in=['webhook_wechat', 'webhook_feishu', 'webhook_dingtalk', 'webhook_slack'],
-                        is_active=True
-                    ).first()
-                    if not notification_config:
-                        logger.warning("没有找到可用的Webhook通知配置，使用默认邮件配置")
-                        notification_config = UnifiedNotificationConfig.objects.filter(is_default=True, is_active=True).first()
-                else:
-                    # 邮件通知使用默认配置
-                    notification_config = UnifiedNotificationConfig.objects.filter(is_default=True, is_active=True).first()
-
-                logger.info(f"选择的通知配置: {notification_config.name if notification_config else 'None'}")
-
-                notification_setting, created = TaskNotificationSetting.objects.get_or_create(
-                    task=task,
-                    defaults={
-                        'notification_type': notification_type,
-                        'is_enabled': task.notify_on_success or task.notify_on_failure,
-                        'notify_on_success': task.notify_on_success,
-                        'notify_on_failure': task.notify_on_failure,
-                        'notification_config': notification_config,
-                    }
-                )
-
-                # 如果通知设置已存在，更新它
-                if not created:
-                    notification_setting.notification_type = notification_type
-                    notification_setting.is_enabled = task.notify_on_success or task.notify_on_failure
-                    notification_setting.notify_on_success = task.notify_on_success
-                    notification_setting.notify_on_failure = task.notify_on_failure
-                    notification_setting.notification_config = notification_config
-                    notification_setting.save()
-                    logger.info(f"通知设置已更新 - 类型: {notification_setting.notification_type}, 配置: {notification_config.name}")
-                else:
-                    logger.info(f"通知设置已创建 - 类型: {notification_setting.notification_type}, 配置: {notification_config.name}")
-
-            except Exception as e:
-                logger.error(f"更新通知设置时出错: {e}")
-                import traceback
-                traceback.print_exc()
-
-        logger.info("=== 结束更新定时任务 ===")
+            save_task_notification_settings(task, notification_type)
         return task
 
     @staticmethod
@@ -857,29 +741,7 @@ class TaskExecutionLogSerializer(serializers.ModelSerializer):
 # ================ 通知管理序列化器 ================
 
 
-class NotificationLogSerializer(serializers.ModelSerializer):
-    """通知日志序列化器"""
-    recipient_names = serializers.SerializerMethodField()
-    status_display = serializers.SerializerMethodField()
-    notification_type_display = serializers.SerializerMethodField()
-    task_type_display = serializers.SerializerMethodField()
-    retry_status = serializers.SerializerMethodField()
-    notification_target_display = serializers.SerializerMethodField()
-
-    class Meta:
-        model = NotificationLog
-        fields = ['id', 'task_name', 'task_type_display', 'notification_type_display', 'sender_name',
-                  'recipient_names', 'notification_target_display', 'status_display', 'created_at', 'sent_at', 'retry_status']
-        read_only_fields = ['created_at', 'sent_at']
-
-    def get_recipient_names(self, obj):
-        """获取收件人姓名列表"""
-        return obj.get_recipient_names()
-
-    def get_status_display(self, obj):
-        """获取状态显示"""
-        return obj.get_status_display()
-
+class NotificationLogDisplayMixin:
     def get_notification_type_display(self, obj):
         """获取通知类型显示 - 从任务的通知设置中获取"""
         if obj.task:
@@ -903,6 +765,37 @@ class NotificationLogSerializer(serializers.ModelSerializer):
         # 如果 task_type 为空，返回未记录，不要从 task 对象获取（避免显示修改后的值）
         return "未记录"
 
+    BOT_LABELS = {
+        'wechat': '企微机器人',
+        'feishu': '飞书机器人',
+        'dingtalk': '钉钉机器人',
+        'slack': 'Slack 机器人',
+    }
+
+
+class NotificationLogSerializer(NotificationLogDisplayMixin, serializers.ModelSerializer):
+    """通知日志序列化器"""
+    recipient_names = serializers.SerializerMethodField()
+    status_display = serializers.SerializerMethodField()
+    notification_type_display = serializers.SerializerMethodField()
+    task_type_display = serializers.SerializerMethodField()
+    retry_status = serializers.SerializerMethodField()
+    notification_target_display = serializers.SerializerMethodField()
+
+    class Meta:
+        model = NotificationLog
+        fields = ['id', 'task_name', 'task_type_display', 'notification_type_display', 'sender_name',
+                  'recipient_names', 'notification_target_display', 'status_display', 'created_at', 'sent_at', 'retry_status']
+        read_only_fields = ['created_at', 'sent_at']
+
+    def get_recipient_names(self, obj):
+        """获取收件人姓名列表"""
+        return obj.get_recipient_names()
+
+    def get_status_display(self, obj):
+        """获取状态显示"""
+        return obj.get_status_display()
+
     def get_retry_status(self, obj):
         """获取重试状态"""
         return obj.get_retry_status()
@@ -916,14 +809,7 @@ class NotificationLogSerializer(serializers.ModelSerializer):
             bot_type = obj.webhook_bot_info.get('bot_type', '')
             bot_name = obj.webhook_bot_info.get('bot_name', '')
 
-            # 根据机器人类型返回友好名称
-            type_map = {
-                'wechat': '企微机器人',
-                'feishu': '飞书机器人',
-                'dingtalk': '钉钉机器人',
-                'slack': 'Slack 机器人'
-            }
-            bot_display = type_map.get(bot_type, 'Webhook机器人')
+            bot_display = self.BOT_LABELS.get(bot_type, 'Webhook机器人')
             if bot_name:
                 targets.append(f"{bot_display}（{bot_name}）")
             else:
@@ -972,7 +858,7 @@ class TaskNotificationSettingSerializer(serializers.ModelSerializer):
         return ', '.join(type_names) if type_names else "无"
 
 
-class NotificationLogDetailSerializer(serializers.ModelSerializer):
+class NotificationLogDetailSerializer(NotificationLogDisplayMixin, serializers.ModelSerializer):
     """通知日志详情序列化器"""
     notification_type_display = serializers.SerializerMethodField()
     status_display = serializers.SerializerMethodField()
@@ -988,33 +874,6 @@ class NotificationLogDetailSerializer(serializers.ModelSerializer):
                   'notification_content', 'status_display', 'error_message',
                   'created_at', 'sent_at', 'retry_count', 'is_retried']
         read_only_fields = ['created_at', 'sent_at']
-
-    def get_notification_type_display(self, obj):
-        """获取通知类型显示 - 从任务的通知设置中获取"""
-        if obj.task:
-            try:
-                notification_setting = obj.task.notification_settings.first()
-                if notification_setting:
-                    return notification_setting.get_notification_type_display()
-            except:
-                pass
-        # 回退到原始的通知类型显示
-        return obj.get_notification_type_display()
-
-    def get_status_display(self, obj):
-        """获取状态显示"""
-        return obj.get_status_display()
-
-    def get_task_type_display(self, obj):
-        """获取任务类型显示 - 使用保存的快照值"""
-        if obj.task_type:
-            # 使用保存的任务类型快照
-            for choice_value, choice_label in ScheduledTask.TASK_TYPE_CHOICES:
-                if choice_value == obj.task_type:
-                    return choice_label
-            return obj.task_type
-        # 如果 task_type 为空，返回未记录，不要从 task 对象获取（避免显示修改后的值）
-        return "未记录"
 
     def get_formatted_recipients(self, obj):
         """获取格式化的收件人信息"""
@@ -1085,14 +944,7 @@ class NotificationLogDetailSerializer(serializers.ModelSerializer):
             bot_type = obj.webhook_bot_info.get('bot_type', '')
             bot_name = obj.webhook_bot_info.get('bot_name', '')
 
-            # 根据机器人类型返回友好名称
-            type_map = {
-                'wechat': '企微机器人',
-                'feishu': '飞书机器人',
-                'dingtalk': '钉钉机器人',
-                'slack': 'Slack 机器人'
-            }
-            bot_display = type_map.get(bot_type, 'Webhook机器人')
+            bot_display = self.BOT_LABELS.get(bot_type, 'Webhook机器人')
             targets.append({
                 'type': bot_type,
                 'display': bot_display,

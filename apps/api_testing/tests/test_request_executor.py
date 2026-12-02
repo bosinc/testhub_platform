@@ -2,6 +2,7 @@
 
 import base64
 import json
+from .http_fakes import patch_http_request
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
@@ -9,11 +10,10 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
-from ..environment_resolver import build_request_url
+from ..request_spec import build_request_url, normalize_request
 from ..models import (
     ApiCollection, ApiProject, ApiRequest, Environment, RequestHistory, ScenarioCase)
-from ..request_dto import normalize_request
-from ..request_executor import LITERAL_HINT, build_transport, resolve_request
+from ..request_transport import LITERAL_HINT, build_transport, resolve_request
 
 User = get_user_model()
 
@@ -129,7 +129,7 @@ class TransportTests(SimpleTestCase):
 
     def test_scripts_are_not_templates_and_credentials_are_always_text(self):
         scripts = {'pre_request': 'const t = "{{ title }}"', 'post_request': ''}
-        request = dto(url='/x', path_params=[], scripts=scripts,
+        request = dto(url='/x', path_params=[], scripts=scripts, script_language='javascript',
                       auth={'type': 'bearer', 'token': '{{env.token}}'})
         self.assertEqual(resolve_request(request, {'token': 123})['scripts'], scripts)
         transport = build_transport(request, base_url='https://example.test', variables={'token': 123})
@@ -220,7 +220,7 @@ class RequestViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
 
         for action in ('execute', 'preview-url'):
-            with self.subTest(action=action), patch('apps.api_testing.views.execute_request') as sender:
+            with self.subTest(action=action), patch('apps.api_testing.request_pipeline.execute_request') as sender:
                 response = self.client.post(
                     f'/api/api-testing/requests/{self.api_request.id}/{action}/',
                     {'environment_id': self.environment.id}, format='json')
@@ -263,7 +263,7 @@ class RequestViewTests(TestCase):
         self.assertEqual(response.data['url'], address)
 
         answer = Mock(status_code=200, headers={}, text='ok', request=None)
-        with patch('requests.Session.request', return_value=answer) as sender:
+        with patch_http_request(return_value=answer) as sender:
             response = self.client.post(
                 f'{url}execute/', {'environment_id': self.environment.id}, format='json')
         self.assertEqual(response.status_code, 200)
@@ -278,7 +278,7 @@ class RequestViewTests(TestCase):
                                   ('Bearer {{ missing }}', 'missing')):
             self.api_request.headers = [entry('Authorization', value)]
             self.api_request.save(update_fields=['headers'])
-            with self.subTest(value=value), patch('requests.Session.request') as sender:
+            with self.subTest(value=value), patch_http_request() as sender:
                 response = self.client.post(
                     url, {'environment_id': self.environment.id}, format='json')
                 self.assertEqual(response.status_code, 400)
@@ -294,7 +294,7 @@ class RequestViewTests(TestCase):
             {'name': '状态码', 'type': 'status_code', 'expected': '{{env.code}}'}]
         self.api_request.save(update_fields=['assertions'])
         answer = Mock(status_code=200, headers={}, text='ok', request=None)
-        with patch('requests.Session.request', return_value=answer):
+        with patch_http_request(return_value=answer):
             response = self.client.post(
                 f'/api/api-testing/requests/{self.api_request.id}/execute/',
                 {'environment_id': self.environment.id}, format='json')
@@ -307,7 +307,7 @@ class RequestViewTests(TestCase):
         scenario = ScenarioCase.objects.create(
             project=self.project, name='场景', variables={'user_id': '42'}, created_by=self.user)
         answer = Mock(status_code=200, headers={}, text='ok', request=None)
-        with patch('requests.Session.request', return_value=answer) as sender:
+        with patch_http_request(return_value=answer) as sender:
             response = self.client.post(
                 f'/api/api-testing/scenario-cases/{scenario.id}/debug-step/',
                 {'environment_id': self.environment.id, 'request': {
@@ -341,7 +341,7 @@ class RequestViewTests(TestCase):
         self.assertEqual(response.data['url'], expected)
 
         answer = Mock(status_code=200, headers={}, text='ok', request=None)
-        with patch('requests.Session.request', return_value=answer) as sender:
+        with patch_http_request(return_value=answer) as sender:
             response = self.client.post(
                 f'{url}execute/', {'environment_id': self.environment.id}, format='json')
         self.assertEqual(response.status_code, 200)
@@ -350,7 +350,7 @@ class RequestViewTests(TestCase):
     def test_execute_prefix_to_unconfigured_name_returns_400_without_sending(self):
         self.api_request.url = '{{pay_host}}/orders'
         self.api_request.save(update_fields=['url'])
-        with patch('requests.Session.request') as sender:
+        with patch_http_request() as sender:
             response = self.client.post(
                 f'/api/api-testing/requests/{self.api_request.id}/execute/',
                 {'environment_id': self.environment.id}, format='json')
@@ -364,7 +364,7 @@ class RequestViewTests(TestCase):
         scenario = ScenarioCase.objects.create(
             project=self.project, name='场景', created_by=self.user)
         answer = Mock(status_code=200, headers={}, text='ok', request=None)
-        with patch('requests.Session.request', return_value=answer) as sender:
+        with patch_http_request(return_value=answer) as sender:
             response = self.client.post(
                 f'/api/api-testing/scenario-cases/{scenario.id}/debug-step/',
                 {'environment_id': self.environment.id,
@@ -389,7 +389,7 @@ class RequestViewTests(TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_execute_without_environment_does_not_send_or_store_history(self):
-        with patch('apps.api_testing.views.execute_request') as sender:
+        with patch('apps.api_testing.request_pipeline.execute_request') as sender:
             response = self.client.post(
                 f'/api/api-testing/requests/{self.api_request.id}/execute/', {}, format='json')
         self.assertEqual(response.status_code, 400)
@@ -400,7 +400,7 @@ class RequestViewTests(TestCase):
         fake_response = Mock(status_code=200, headers={'content-type': 'application/json'},
                              text='{"ok": true}')
         fake_response.json.return_value = {'ok': True}
-        with patch('apps.api_testing.views.execute_request', return_value={
+        with patch('apps.api_testing.request_pipeline.execute_request', return_value={
             'response': fake_response, 'response_time': 12.5,
             'request': {'url': 'https://test.example.com/api/v1/users/42', 'method': 'GET',
                         'headers': {}, 'params': {}, 'body': None},
@@ -420,23 +420,23 @@ class RequestViewTests(TestCase):
         fake_response.json.side_effect = ValueError
         captured = {}
 
-        def fake_execute(draft, *, base_url, variables=None, session=None):
+        def fake_execute(draft, *, base_url, variables=None, session=None, **kwargs):
             captured['draft'] = draft
             captured['base_url'] = base_url
             return {'response': fake_response, 'response_time': 1.0,
                     'request': {'url': base_url + draft['url'], 'method': draft['method'],
                                 'headers': {}, 'params': {}, 'body': None}}
 
-        with patch('apps.api_testing.views.execute_request', side_effect=fake_execute):
+        with patch('apps.api_testing.request_pipeline.execute_request', side_effect=fake_execute):
             response = self.client.post(
                 f'/api/api-testing/requests/{self.api_request.id}/execute/',
                 {'environment_id': self.environment.id, 'url': '/draft/{id}',
-                 'path_params': [entry('id', '7')], 'pre_request_script': 'pre()'},
+                 'path_params': [entry('id', '7')]},
                 format='json')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(captured['draft']['url'], '/draft/{id}')
-        self.assertEqual(captured['draft']['scripts']['pre_request'], 'pre()')
+        self.assertEqual(captured['draft']['scripts']['pre_request'], '')
         self.assertEqual(captured['base_url'], 'https://test.example.com/api/v1')
         self.api_request.refresh_from_db()
         self.assertEqual(self.api_request.url, '/users/{id}')
-        self.assertEqual(self.api_request.pre_request_script, '')
+        self.assertEqual(self.api_request.scripts['pre_request'], '')

@@ -9,7 +9,6 @@
 import base64
 import hashlib
 import hmac
-import json
 import time
 import urllib.parse
 
@@ -18,29 +17,41 @@ from django.conf import settings
 from django.core.mail import EmailMessage, get_connection
 
 
+def sign_dingtalk_webhook(webhook_url, secret):
+    """Append the DingTalk timestamp signature to a webhook URL."""
+    timestamp = str(round(time.time() * 1000))
+    string_to_sign = f'{timestamp}\n{secret or ""}'
+    signature = hmac.new(
+        (secret or '').encode('utf-8'),
+        string_to_sign.encode('utf-8'),
+        digestmod=hashlib.sha256,
+    ).digest()
+    sign = urllib.parse.quote_plus(base64.b64encode(signature))
+    separator = '&' if '?' in webhook_url else '?'
+    return f'{webhook_url}{separator}timestamp={timestamp}&sign={sign}'
+
+
+def post_json_webhook(webhook_url, payload, timeout=10):
+    """Send a JSON webhook payload and return the provider response."""
+    return requests.post(
+        webhook_url,
+        json=payload,
+        headers={'Content-Type': 'application/json'},
+        timeout=timeout,
+    )
+
+
 def send_dingtalk(webhook_url, secret, message, at_all=True, timeout=10):
     if not webhook_url:
         return False, "钉钉 webhook 未配置"
-    timestamp = str(round(time.time() * 1000))
-    secret_enc = (secret or "").encode("utf-8")
-    string_to_sign = "{}\n{}".format(timestamp, secret or "")
-    hmac_code = hmac.new(
-        secret_enc, string_to_sign.encode("utf-8"), digestmod=hashlib.sha256
-    ).digest()
-    sign = urllib.parse.quote_plus(base64.b64encode(hmac_code))
-    url = "{}&timestamp={}&sign={}".format(webhook_url, timestamp, sign)
+    url = sign_dingtalk_webhook(webhook_url, secret)
     payload = {
         "msgtype": "text",
         "text": {"content": message},
         "at": {"isAtAll": bool(at_all)},
     }
     try:
-        resp = requests.post(
-            url,
-            data=json.dumps(payload),
-            headers={"Content-Type": "application/json", "Charset": "utf-8"},
-            timeout=timeout,
-        )
+        resp = post_json_webhook(url, payload, timeout=timeout)
         if resp.status_code != 200:
             return False, "HTTP {}".format(resp.status_code)
         result = resp.json()
@@ -66,12 +77,7 @@ def send_wecom(webhook_url, message, mentioned_list=None, at_all=False, timeout=
         },
     }
     try:
-        resp = requests.post(
-            webhook_url,
-            data=json.dumps(payload),
-            headers={"Content-Type": "application/json", "Charset": "utf-8"},
-            timeout=timeout,
-        )
+        resp = post_json_webhook(webhook_url, payload, timeout=timeout)
         if resp.status_code != 200:
             return False, "HTTP {}".format(resp.status_code)
         result = resp.json()

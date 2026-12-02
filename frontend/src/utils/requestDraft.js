@@ -1,10 +1,11 @@
 import { normalizeAssertions, stripLegacyAssertionValue } from './assertions.js'
+import { DEFAULT_SCRIPT_LANGUAGE } from './scriptLanguages.js'
 
 // `none` is the backend default (no body at all); the editor must round-trip it.
 export const BODY_TYPES = ['none', 'json', 'raw', 'form-data', 'x-www-form-urlencoded', 'binary']
 export const REQUEST_FIELDS = [
   'method', 'url', 'request_type', 'headers', 'params', 'path_params', 'body', 'auth',
-  'pre_request_script', 'post_request_script', 'assertions', 'extractors', 'settings'
+  'scripts', 'script_language', 'assertions', 'extractors', 'settings'
 ]
 
 // Clone JSON configuration without sharing nested objects with the owning page.
@@ -47,16 +48,20 @@ function toAuthPayload(auth) {
 }
 
 export function createRequestDraft(source = {}) {
+  const scripts = {
+    pre_request: source.scripts?.pre_request ?? '',
+    post_request: source.scripts?.post_request ?? ''
+  }
+  const hasScript = Object.values(scripts).some(value => typeof value === 'string' && value.trim())
   return {
     method: source.method || 'GET', url: source.url || '', request_type: source.request_type || 'HTTP',
     headers: canonicalRows(source.headers ?? []), params: canonicalRows(source.params ?? []),
     path_params: canonicalRows(source.path_params ?? []),
     body: cloneDraft(source.body?.type ? source.body : { type: 'raw', data: '' }),
     auth: toAuthDraft(source.auth),
-    // Scenario steps store scripts in the DTO's `scripts` object; ApiRequest
-    // rows expose the same content as the two legacy columns.
-    pre_request_script: source.pre_request_script || source.scripts?.pre_request || '',
-    post_request_script: source.post_request_script || source.scripts?.post_request || '',
+    // Default empty drafts to Python and preserve the language of existing source.
+    script_language: hasScript ? source.script_language || DEFAULT_SCRIPT_LANGUAGE : DEFAULT_SCRIPT_LANGUAGE,
+    scripts,
     assertions: cloneDraft(normalizeAssertions(source.assertions)), extractors: cloneDraft(source.extractors || []),
     settings: cloneDraft(source.settings || {})
   }
@@ -264,10 +269,7 @@ export function toCodegenModel(draft, fullUrl) {
   }
 }
 
-// Scenario steps keep the whole request in `config.request`, which follows the
-// backend DTO: scripts live in a `scripts` object, not in the two legacy columns.
+// Scenario HTTP steps use the same request DTO as the single-request API.
 export async function serializeStepRequest(source) {
-  const draft = await serializeRequestDraft(source)
-  const { pre_request_script: pre, post_request_script: post, ...rest } = draft
-  return { ...rest, scripts: { pre_request: pre || '', post_request: post || '' } }
+  return serializeRequestDraft(source)
 }

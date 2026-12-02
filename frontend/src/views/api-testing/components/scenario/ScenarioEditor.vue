@@ -32,13 +32,12 @@
                 <el-tag size="small" :type="historyStatusType(item)">
                   {{ item.conclusion || item.status }}
                 </el-tag>
-                <span class="history-stat">
-                  {{ $t('apiTesting.scenarioEditor.historyStat', {
-                    passed: item.passed_requests || 0,
-                    failed: item.failed_requests || 0,
-                    total: item.total_requests || 0
-                  }) }}
+                <span class="history-stat" :title="historyStatText(item)">
+                  {{ historyStatText(item) }}
                 </span>
+              </div>
+              <div class="history-meta">
+                <span>{{ formatDate(item.created_at) }}</span>
                 <el-button
                   link
                   size="small"
@@ -47,9 +46,6 @@
                   :title="$t('apiTesting.scenarioEditor.deleteExecution')"
                   @click.stop="deleteExecution(item)"
                 />
-              </div>
-              <div class="history-meta">
-                <span>{{ formatDate(item.created_at) }}</span>
               </div>
             </div>
             <el-empty v-if="!executionHistory.length" :image-size="60" :description="$t('apiTesting.scenarioEditor.noExecution')" />
@@ -333,6 +329,7 @@
 </template>
 
 <script setup>
+import api from '@/utils/api'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -343,6 +340,7 @@ import LinkedTestCaseDrawer from '@/components/testcases/LinkedTestCaseDrawer.vu
 import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialog.vue'
 import { createTestCaseAutomationLink, deleteTestCaseAutomationLink } from '@/api/testcases'
 import { serializeStepRequest, cloneDraft, createRequestDraft } from '@/utils/requestDraft'
+import { DEFAULT_SCRIPT_LANGUAGE } from '@/utils/scriptLanguages'
 import {
   buildTree, childrenOf, cloneNode, createId, createNode, deleteNode, ensureElse,
   flattenTree, isContainer, moveNode, normalizePositions,
@@ -360,6 +358,7 @@ import ScenarioStepNode from './ScenarioStepNode.vue'
 import StepEditorPanel from './StepEditorPanel.vue'
 import StepResultPanel from './StepResultPanel.vue'
 
+const scriptCapability = ref(null)
 const props = defineProps({
   scenarioCase: { type: Object, required: true },
   // 当前项目的场景列表（场景树的轻量数据），由页面传入，编辑器不再重复请求
@@ -371,6 +370,16 @@ const props = defineProps({
   // 项目列表由页面加载，数据库连接弹窗的项目下拉直接复用
   projects: { type: Array, default: () => [] }
 })
+watch(() => props.scenarioCase?.id, async id => {
+  scriptCapability.value = null
+  if (id) {
+    try {
+      const { data } = await api.get(`/api-testing/scenario-cases/${id}/script-capabilities/`)
+      if (props.scenarioCase?.id === id) scriptCapability.value = data
+    } catch { /* Backend authorization is authoritative. */ }
+  }
+}, { immediate: true })
+
 const emit = defineEmits(['updated'])
 const { t, te } = useI18n()
 
@@ -888,7 +897,7 @@ function buildNode(type) {
     return createNode('wait', { config: { duration_ms: 1000 } })
   }
   if (type === 'script') {
-    return createNode('script', { config: { language: 'javascript', code: '' } })
+    return createNode('script', { config: { language: DEFAULT_SCRIPT_LANGUAGE, code: '', inputs: {} } })
   }
   if (type === 'scenario_ref') {
     return createNode('scenario_ref', {
@@ -1257,6 +1266,7 @@ async function pollExecution(executionId) {
         id: executionId,
         status: data.status,
         conclusion: data.conclusion,
+        summary: data.summary,
         passed: data.passed,
         failed: data.failed,
         skipped: data.skipped,
@@ -1378,6 +1388,7 @@ async function loadExecutionDetail(id) {
       id,
       status: data.status,
       conclusion: data.conclusion,
+      summary: data.summary,
       passed: data.passed,
       failed: data.failed,
       skipped: data.skipped,
@@ -1398,6 +1409,14 @@ function historyStatusType(item) {
   if (status === 'FAILED') return 'danger'
   if (status === 'CANCELLED' || status === 'PENDING') return 'info'
   return 'warning'
+}
+
+function historyStatText(item) {
+  return t('apiTesting.scenarioEditor.historyStat', {
+    passed: item.results?.passed_steps ?? item.passed_requests ?? 0,
+    failed: item.results?.failed_steps ?? item.failed_requests ?? 0,
+    total: item.total_requests || 0
+  })
 }
 
 function formatDate(value) {
@@ -1536,8 +1555,10 @@ onBeforeUnmount(() => {
 .execution-id { color: #909399; font-size: 13px; }
 .execution-view-body { display: flex; flex: 1; min-height: 0; gap: 16px; padding: 16px; }
 .execution-history-pane {
-  display: flex; flex: 0 0 280px; flex-direction: column;
-  border-right: 1px solid #f0f2f5; padding-right: 12px;
+  display: flex; flex: 0 0 304px; flex-direction: column;
+  border-right: 1px solid #f0f2f5; padding-right: 8px;
+  /* min-width: 0 让侧栏宽度只由这里的固定值决定，不会被内容（如 hover 才出现的删除按钮）撑宽 */
+  min-width: 0;
 }
 .execution-history-pane :deep(.el-scrollbar) { flex: 1; min-height: 0; }
 .history-header {
@@ -1546,17 +1567,20 @@ onBeforeUnmount(() => {
 }
 .history-item {
   padding: 8px 10px; border-radius: 8px; cursor: pointer;
-  border: 1px solid transparent; margin-bottom: 6px;
+  border: 1px solid transparent; margin-bottom: 6px; min-width: 0;
 }
 .history-item:hover { background: #f7f8fc; }
 .history-item.active { background: var(--el-fill-color-light); border-color: var(--el-border-color); }
 .history-main-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.history-main-line :deep(.el-button) { display: none; margin-left: auto; padding: 2px; flex: none; }
-.history-item:hover .history-main-line :deep(.el-button) { display: inline-flex; }
-.history-stat { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #909399; font-size: 12px; }
+.history-main-line :deep(.el-tag) { flex: none; }
+.history-stat { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #909399; font-size: 12px; }
 .history-meta {
-  display: flex; margin-top: 4px; font-size: 12px; color: #909399;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 4px; font-size: 12px; color: #909399;
 }
+/* 删除按钮放在时间行右侧的空白处：只占位不挤压主行，hover 时不再改变列表宽度 */
+.history-meta :deep(.el-button) { display: none; flex: none; width: 16px; height: 16px; padding: 0; }
+.history-item:hover .history-meta :deep(.el-button) { display: inline-flex; }
 .history-count { font-size: 12px; color: #909399; font-weight: 400; }
 .execution-detail-pane { flex: 1; min-width: 0; overflow: auto; }
 .execution-detail-pane :deep(.step-result-panel) { border-top: none; padding: 0; }

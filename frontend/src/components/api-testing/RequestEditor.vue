@@ -89,14 +89,13 @@
         </el-form>
       </el-tab-pane>
       <template v-if="draft.request_type !== 'WEBSOCKET'">
-        <el-tab-pane v-for="script in scripts" :key="script.field" :label="$t(script.label)" :name="script.field">
-          <div class="script-editor-container">
-            <el-input v-model="draft[script.field]" type="textarea" :rows="10" :placeholder="$t(script.placeholder)" />
-            <div class="script-buttons">
-              <el-button :icon="MagicStick" @click="emit('data-factory', { field: script.field })">{{ $t('apiTesting.interface.referDataFactory') }}</el-button>
-              <el-button :icon="MagicStick" @click="emit('variable-helper', { field: script.field })">{{ $t('apiTesting.interface.variableHelper') }}</el-button>
-            </div>
-          </div>
+        <el-tab-pane v-for="script in scripts" :key="script.stage" :label="scriptStageLabel(t, script.stage)" :name="script.stage">
+          <ScriptEditor v-model="draft.scripts[script.stage]" :language="draft.script_language">
+            <template #toolbar>
+              <el-button size="small" :icon="MagicStick" @click="emit('data-factory', { field: script.stage })">{{ $t('apiTesting.interface.referDataFactory') }}</el-button>
+              <el-button size="small" :icon="MagicStick" @click="emit('variable-helper', { field: script.stage })">{{ $t('apiTesting.interface.variableHelper') }}</el-button>
+            </template>
+          </ScriptEditor>
         </el-tab-pane>
         <el-tab-pane :label="$t('apiTesting.interface.assertions')" name="assertions">
           <AssertionEditor v-model="draft.assertions" :show-helpers="true" @data-factory="helper('data-factory', $event)" @variable-helper="helper('variable-helper', $event)" />
@@ -122,10 +121,12 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { MagicStick } from '@element-plus/icons-vue'
+import ScriptEditor from './ScriptEditor.vue'
 import KeyValueEditor from '@/views/api-testing/components/KeyValueEditor.vue'
 import AssertionEditor from './AssertionEditor.vue'
 import VariableExtractorEditor from './VariableExtractorEditor.vue'
 import { BODY_TYPES, cloneDraft, createRequestDraft, effectiveBaseUrl, rewriteBaseUrlPrefix, serializeFile, splitBaseUrlPrefix } from '@/utils/requestDraft'
+import { scriptStageLabel } from '@/utils/scriptPresentation'
 
 const props = defineProps({
   modelValue: { type: Object, required: true }, environment: { type: Object, default: null },
@@ -144,10 +145,7 @@ const activeTab = ref('params')
 const rawBodyInputRef = ref(null)
 // Keep the editor list identical to the backend DTO allow-list.
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
-const scripts = [
-  { field: 'pre_request_script', label: 'apiTesting.requestEditor.preCondition', placeholder: 'apiTesting.interface.scriptBeforePlaceholder' },
-  { field: 'post_request_script', label: 'apiTesting.requestEditor.postCondition', placeholder: 'apiTesting.interface.scriptAfterPlaceholder' }
-]
+const scripts = ['pre_request', 'post_request'].map(stage => ({ stage }))
 let syncing = false
 let unmounted = false
 onBeforeUnmount(() => { unmounted = true })
@@ -233,6 +231,10 @@ async function uploadBinary(upload) {
   }
 }
 function insertText(field, text) {
+  if (field === 'pre_request' || field === 'post_request') {
+    draft.value.scripts[field] = `${draft.value.scripts[field] || ''}${text}`
+    return
+  }
   if (field !== 'rawBody') { draft.value[field] = `${draft.value[field] || ''}${text}`; return }
   const textarea = rawBodyInputRef.value?.textarea || rawBodyInputRef.value?.$el?.querySelector('textarea')
   const value = bodyText.value || ''
@@ -246,7 +248,7 @@ defineExpose({ insertText })
 
 <style scoped>
 .request-editor { min-width: 0; }
-.request-line, .request-target, .raw-options, .script-buttons { display: flex; align-items: center; gap: 8px; }
+.request-line, .request-target, .raw-options { display: flex; align-items: center; gap: 8px; }
 .request-line { flex-wrap: wrap; margin-bottom: 10px; }
 .request-target { flex: 1; min-width: 240px; gap: 0; }
 .method-select { width: 110px; flex: 0 0 110px; }
@@ -273,11 +275,11 @@ defineExpose({ insertText })
 .method-select :deep(.el-select__selected-item), .method-select :deep(.el-input__inner) { color: var(--method-color); }
 .request-target .method-select :deep(.el-input__wrapper) { border-radius: 6px 0 0 6px; }
 .request-tabs :deep(.el-tabs__item) { height: 36px; font-size: 13px; }
-@media (max-width: 768px) { .request-target { min-width: 0; width: 100%; flex-basis: 100%; } .raw-options, .script-buttons { flex-wrap: wrap; } }
+@media (max-width: 768px) { .request-target { min-width: 0; width: 100%; flex-basis: 100%; } .raw-options { flex-wrap: wrap; } }
 .url-input { flex: 1; min-width: 0; }
 .path-parameters-panel { margin-top: 16px; border-top: 1px solid #ebeef5; padding-top: 12px; }
 .path-parameters-title { margin-bottom: 8px; font-weight: 600; }
-.body-content, .script-buttons { margin-top: 12px; }
+.body-content { margin-top: 12px; }
 .body-none { color: #909399; font-size: 13px; padding: 12px 0; }
 .raw-options { margin-bottom: 12px; }
 .auth-settings { max-width: 640px; padding-top: 12px; }
