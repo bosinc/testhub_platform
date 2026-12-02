@@ -530,6 +530,7 @@ class FoundationSerializerTests(TestCase):
         kwargs['context'] = {'request': SimpleNamespace(user=self.user)}
         if args and isinstance(args[0], ApiRequest):
             args[0].collection = self.collection
+            args[0].project = self.project
         if 'data' in kwargs:
             kwargs['data'] = dict(kwargs['data'])
             if not args:

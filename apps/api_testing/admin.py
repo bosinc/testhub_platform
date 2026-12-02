@@ -25,6 +25,8 @@ class ProjectOwnershipAdminMixin:
                 self.check_ownership(request.user, locked, attrs)
                 if isinstance(obj, ApiRequest):
                     obj.created_by_id = locked.created_by_id if locked else request.user.pk
+                    if not obj.project_id and locked:
+                        obj.project_id = locked.project_id
                 super().save_model(request, obj, form, change)
         except APIException as exc:
             raise DjangoPermissionDenied(str(exc.detail)) from exc

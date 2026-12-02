@@ -103,6 +103,8 @@ const total = ref(0)
 const stepSummary = computed(() => {
   if (!detailExecution.value) return null
   return {
+    // 步骤数（含脚本、循环等）来自 summary；下面的请求数只统计 HTTP 步骤。
+    summary: detailExecution.value.summary || detailExecution.value.results || {},
     passed: detailExecution.value.passed_requests,
     failed: detailExecution.value.failed_requests,
     skipped: detailExecution.value.skipped_steps,

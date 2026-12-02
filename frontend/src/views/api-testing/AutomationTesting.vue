@@ -45,8 +45,6 @@
               size="small"
               clearable
               style="flex: 1; min-width: 0;"
-              @input="filterScenarioTree"
-              @clear="filterScenarioTree"
             >
               <template #prefix>
                 <el-icon><Search /></el-icon>
@@ -63,33 +61,29 @@
               />
               <el-button
                 size="small"
-                type="success"
-                :icon="VideoPlay"
-                :disabled="selectedScenarioCaseIds.length === 0"
-                :title="$t('apiTesting.automation.batchRun', { count: selectedScenarioCaseIds.length })"
-                @click="runSelectedScenarioCases"
-              >{{ selectedScenarioCaseIds.length }}</el-button>
+                :icon="allExpanded ? Fold : Expand"
+                :disabled="!toggleKeys.length"
+                :aria-label="toggleLabel"
+                :title="toggleLabel"
+                @click="toggleAll"
+              />
             </div>
           </div>
         </div>
 
-        <div class="scenario-tree" v-loading="treeLoading">
-          <el-tree
-            ref="scenarioCaseTreeRef"
-            :data="scenarioCaseTree"
-            :props="{ label: 'name', children: 'children' }"
-            :default-expanded-keys="expandedFolderKeys"
-            :default-checked-keys="selectedScenarioCaseIds"
-            :auto-expand-parent="false"
-            node-key="id"
-            show-checkbox
-            :check-on-click-node="false"
-            :check-on-click-leaf="false"
-            :filter-node-method="filterScenarioNode"
+        <SortableResourceTree
+            :key="selectedProject"
+            panel-class="scenario-tree"
+            v-loading="treeLoading || moving"
+            :nodes="visibleScenarios"
+            :expanded-keys="expandedKeys"
+            :empty-text="scenarioKeyword.trim() ? $t('apiTesting.interface.noSearchResults') : $t('apiTesting.common.noData')"
+            :disabled="!selectedProject || treeLoading || moving || !!scenarioKeyword.trim() || !!loadingScenarioCaseId"
+            :move="move"
+            @drag-start="showFolderContextMenu = false"
             @node-contextmenu="onFolderNodeContextMenu"
-            @node-expand="onTreeNodeExpand"
-            @node-collapse="onTreeNodeCollapse"
-            @check="onScenarioCaseCheck"
+            @node-expand="node => expand(node.key)"
+            @node-collapse="node => collapse(node.key)"
           >
             <template #default="{ data }">
               <div
@@ -119,8 +113,7 @@
                 </span>
               </div>
             </template>
-          </el-tree>
-        </div>
+        </SortableResourceTree>
         <ul
           ref="folderContextMenuRef"
           v-show="showFolderContextMenu"
@@ -129,7 +122,7 @@
           @click.stop
         >
           <template v-if="contextTreeNode?.type === 'folder'">
-            <li @click="createFolder(contextTreeNode.folderId)">{{ $t('apiTesting.automation.folder.createSubfolder') }}</li>
+            <li @click="createFolder(contextTreeNode.id)">{{ $t('apiTesting.automation.folder.createSubfolder') }}</li>
             <li @click="renameFolder(contextTreeNode)">{{ $t('apiTesting.common.rename') }}</li>
             <li class="danger" @click="deleteFolder(contextTreeNode)">{{ $t('apiTesting.common.delete') }}</li>
           </template>
@@ -291,13 +284,15 @@
 </template>
 
 <script setup>
+import SortableResourceTree from '@/components/SortableResourceTree.vue'
+import { useApiResourceTree } from '@/utils/apiResourceTree'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
-import { ref, reactive, onMounted, computed, nextTick, watch } from 'vue'
+import { ref, reactive, onMounted, computed, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import {
-  Plus, VideoPlay, Search, Folder, FolderAdd, Document, Delete, CopyDocument
+  Plus, Expand, Fold, Search, Folder, FolderAdd, Document, Delete, CopyDocument
 } from '@element-plus/icons-vue'
 import ScenarioEditor from './components/scenario/ScenarioEditor.vue'
 import {
@@ -347,18 +342,17 @@ const environments = ref([])
 const treeLoading = ref(false)
 const pageEnvironment = ref(null)
 const running = ref(false)
-const scenarioCaseTreeRef = ref(null)
 const scenarioKeyword = ref('')
 
-// 与接口树一致的筛选交互：输入即过滤，清空即恢复。
-const filterScenarioNode = (value, data) => {
-  if (!value) return true
-  return String(data?.name || '').toLowerCase().includes(String(value).toLowerCase())
-}
+const { visible: visibleScenarios, expandedKeys, expand, collapse, toggleKeys, allExpanded, toggleAll, moving, move } = useApiResourceTree({
+  project: selectedProject, folders: scenarioCaseFolders, leaves: scenarioCases, keyword: scenarioKeyword,
+  leafType: 'scenarioCase', parentField: 'folder', reload: project => loadScenarioCases(project),
+  onMoved: ({ key, parent }) => {
+    if (key === `scenarioCase:${selectedScenarioCase.value?.id}`) selectedScenarioCase.value.folder = parent
+  }
+})
+const toggleLabel = computed(() => t(allExpanded.value ? 'apiTesting.automation.collapseAll' : 'apiTesting.automation.expandAll'))
 
-const filterScenarioTree = () => {
-  scenarioCaseTreeRef.value?.filter(scenarioKeyword.value)
-}
 const showCreateScenarioCaseDialog = ref(false)
 const showExecutionDialog = ref(false)
 const editingScenarioCase = ref(null)
@@ -511,14 +505,15 @@ const upsertScenarioCaseRow = (data) => {
     name: data.name,
     folder: data.folder,
     project: data.project,
-    environment: data.environment
+    environment: data.environment,
+    order: data.order
   }
   const index = scenarioCases.value.findIndex(item => item.id === row.id)
   if (index === -1) {
     scenarioCases.value = [...scenarioCases.value, row]
     return
   }
-  // 字段没变时不写回，避免每次点击用例都触发整棵树重建（会丢失展开/勾选状态）。
+  // 字段没变时不写回，避免每次点击用例都触发整棵树重建。
   const current = scenarioCases.value[index]
   if (Object.keys(row).some(key => current[key] !== row[key])) scenarioCases.value[index] = row
 }
@@ -530,8 +525,9 @@ const resetScenarioCaseSelection = () => {
   selectedScenarioCase.value = null
 }
 
-const loadScenarioCases = async () => {
-  const projectId = selectedProject.value
+let treeRequestId = 0
+const loadScenarioCases = async (projectId = selectedProject.value) => {
+  const requestId = ++treeRequestId
   if (!projectId) {
     scenarioCases.value = []
     scenarioCaseFolders.value = []
@@ -543,28 +539,19 @@ const loadScenarioCases = async () => {
   try {
     const response = await getScenarioCaseTree({ project: projectId })
     // 快速切换项目时先发出的请求可能后返回，不能用它覆盖当前项目的场景树。
-    if (projectId !== selectedProject.value) return
+    if (requestId !== treeRequestId || projectId !== selectedProject.value) return
     scenarioCases.value = response.data.scenario_cases || []
     scenarioCaseFolders.value = response.data.folders || []
-    // 进入项目时默认展开根文件夹，之后的展开/折叠以用户操作为准。
-    expandedFolderKeys.value = scenarioCaseFolders.value
-      .filter(folder => !folder.parent && !folder.name.startsWith('22'))
-      .map(folder => 'f-' + folder.id)
   } catch (error) {
-    if (projectId !== selectedProject.value) return
+    if (requestId !== treeRequestId || projectId !== selectedProject.value) return
     ElMessage.error(t('apiTesting.messages.error.loadScenarioCases'))
   } finally {
     // 快速切换项目时，避免旧请求关闭新项目的 loading
-    if (projectId === selectedProject.value) treeLoading.value = false
+    if (requestId === treeRequestId && projectId === selectedProject.value) treeLoading.value = false
   }
 }
 
-const refreshScenarioCaseTree = async () => {
-  await loadScenarioCases()
-}
-
 const onFolderNodeContextMenu = async (event, data) => {
-  if (data.type === 'folder' && !data.folderId) return
   event.preventDefault()
   contextTreeNode.value = data
   showFolderContextMenu.value = true
@@ -592,18 +579,10 @@ const moveScenarioCaseToFolder = async () => {
   if (!scenarioCase) return
   movingScenarioCase.value = true
   try {
-    const response = await patchScenarioCase(scenarioCase.id, { folder: moveTargetFolder.value })
-    const updatedScenarioCase = response.data || { ...scenarioCase, folder: moveTargetFolder.value }
-    scenarioCases.value = scenarioCases.value.map(item =>
-      item.id === scenarioCase.id ? { ...item, ...updatedScenarioCase } : item
-    )
-    ElMessage.success(t('apiTesting.automation.folder.scenarioCaseMoved'))
-    showMoveScenarioCaseDialog.value = false
-    if (selectedScenarioCase.value?.id === scenarioCase.id) {
-      selectedScenarioCase.value = { ...selectedScenarioCase.value, folder: updatedScenarioCase.folder }
+    const target = moveTargetFolder.value
+    if (await move(scenarioCase.key, target == null ? null : `folder:${target}`, 'inner')) {
+      showMoveScenarioCaseDialog.value = false
     }
-  } catch (error) {
-    ElMessage.error(error.response?.data?.folder?.[0] || t('apiTesting.automation.folder.moveFailed'))
   } finally {
     movingScenarioCase.value = false
   }
@@ -649,7 +628,7 @@ const createFolder = async (parentId = null) => {
     })
     if (response.data) scenarioCaseFolders.value = [...scenarioCaseFolders.value, response.data]
     // 展开父文件夹，新建的子文件夹才看得到。
-    if (parentId) onTreeNodeExpand({ id: 'f-' + parentId })
+    if (parentId) expand(`folder:${parentId}`)
     ElMessage.success(t('apiTesting.automation.folder.created'))
   } catch (error) {
     if (error !== 'cancel') ElMessage.error(error.response?.data?.name?.[0] || t('apiTesting.automation.folder.createFailed'))
@@ -667,10 +646,10 @@ const renameFolder = async (folder) => {
       confirmButtonText: t('apiTesting.common.save'),
       cancelButtonText: t('apiTesting.common.cancel')
     })
-    const response = await updateScenarioCaseFolder(folder.folderId, { name: name.trim() })
-    const updatedFolder = response.data || { ...scenarioCaseFolders.value.find(item => item.id === folder.folderId), name: name.trim() }
+    const response = await updateScenarioCaseFolder(folder.id, { name: name.trim() })
+    const updatedFolder = response.data || { ...scenarioCaseFolders.value.find(item => item.id === folder.id), name: name.trim() }
     scenarioCaseFolders.value = scenarioCaseFolders.value.map(item =>
-      item.id === folder.folderId ? { ...item, ...updatedFolder } : item
+      item.id === folder.id ? { ...item, ...updatedFolder } : item
     )
     ElMessage.success(t('apiTesting.automation.folder.renamed'))
   } catch (error) {
@@ -691,8 +670,8 @@ const deleteFolder = async (folder) => {
         type: 'warning'
       }
     )
-    await deleteScenarioCaseFolder(folder.folderId)
-    const folderIds = new Set([folder.folderId])
+    await deleteScenarioCaseFolder(folder.id)
+    const folderIds = new Set([folder.id])
     let changed = true
     while (changed) {
       changed = false
@@ -714,44 +693,6 @@ const deleteFolder = async (folder) => {
   } catch (error) {
     if (error !== 'cancel') ElMessage.error(t('apiTesting.automation.folder.deleteFailed'))
   }
-}
-
-// 按父子文件夹关系组织场景用例树，避免在前端保存或解析完整路径。
-const scenarioCaseTree = computed(() => {
-  const root = []
-  const map = new Map()
-  scenarioCaseFolders.value.forEach(folder => {
-    map.set(folder.id, { id: 'f-' + folder.id, name: folder.name, type: 'folder', folderId: folder.id, children: [] })
-  })
-  scenarioCaseFolders.value.forEach(folder => {
-    const node = map.get(folder.id)
-    const parent = folder.parent ? map.get(folder.parent) : null
-    ;(parent ? parent.children : root).push(node)
-  })
-  for (const s of scenarioCases.value) {
-    const parent = s.folder ? map.get(s.folder) : null
-    ;(parent ? parent.children : root).push({ ...s, type: 'scenarioCase' })
-  }
-  const sortTree = (nodes) => {
-    nodes.sort((a, b) => {
-      if (a.type !== b.type) return a.type === 'folder' ? -1 : 1
-      return a.name.localeCompare(b.name, 'zh', { numeric: true })
-    })
-    nodes.forEach(n => n.children && sortTree(n.children))
-  }
-  sortTree(root)
-  return root
-})
-// 树数据每次变化 el-tree 都会重建全部节点，不保留用户的展开/折叠，
-// 所以由页面记录已展开的文件夹，重建时通过 default-expanded-keys 还原。
-const expandedFolderKeys = ref([])
-const onTreeNodeExpand = (data) => {
-  if (!expandedFolderKeys.value.includes(data.id)) {
-    expandedFolderKeys.value = [...expandedFolderKeys.value, data.id]
-  }
-}
-const onTreeNodeCollapse = (data) => {
-  expandedFolderKeys.value = expandedFolderKeys.value.filter(key => key !== data.id)
 }
 
 const loadEnvironments = async () => {
@@ -795,7 +736,7 @@ const onProjectChange = async () => {
 
   resetScenarioCaseSelection()
   await Promise.all([
-    refreshScenarioCaseTree(),
+    loadScenarioCases(),
     loadEnvironments()
   ])
 }
@@ -867,33 +808,6 @@ const runScenarioCase = async (scenarioCase) => {
     }
   } catch (error) {
     ElMessage.error(t('apiTesting.messages.error.executeFailed'))
-  } finally {
-    running.value = false
-  }
-}
-
-// 多选场景用例批量运行
-const selectedScenarioCaseIds = ref([])
-const onScenarioCaseCheck = () => {
-  const nodes = scenarioCaseTreeRef.value?.getCheckedNodes() || []
-  selectedScenarioCaseIds.value = nodes.filter(n => n.type === 'scenarioCase').map(n => n.id)
-}
-// 树数据变化后节点已重建：勾选由 default-checked-keys 还原，这里再同步一次勾选结果
-// （去掉已删除或不属于当前项目的用例），并重新应用搜索关键字。
-watch(scenarioCaseTree, async () => {
-  await nextTick()
-  onScenarioCaseCheck()
-  if (scenarioKeyword.value) filterScenarioTree()
-})
-const runSelectedScenarioCases = async () => {
-  running.value = true
-  try {
-    for (const id of [...selectedScenarioCaseIds.value]) {
-      await executeScenarioCase(id)
-    }
-    ElMessage.success(t('apiTesting.automation.batchRunSuccess', { count: selectedScenarioCaseIds.value.length }))
-  } catch (e) {
-    ElMessage.error(t('apiTesting.automation.batchRunFailed'))
   } finally {
     running.value = false
   }

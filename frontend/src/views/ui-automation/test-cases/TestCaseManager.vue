@@ -78,33 +78,19 @@
         </div>
 
         <div v-if="hasCaseTreeFilters" class="tree-drag-hint">{{ t('uiAutomation.testCase.treeDrag.filtered') }}</div>
-        <div
-          ref="testCaseListRef"
-          class="test-case-list"
-          :class="{ 'is-root-drop-target': rootDropActive }"
+        <SortableResourceTree
+          :key="projectId"
+          panel-class="test-case-list"
           v-loading="testCaseTreeLoading || treeMoveLoading"
-          @dragover.capture="onCaseTreeAreaDragOver"
-          @dragleave.capture="onCaseTreeAreaDragLeave"
-          @drop.capture="onCaseTreeAreaDrop"
-          @dragend.capture="onCaseTreeNativeDragEnd"
+          :nodes="testCaseTree"
+          :expanded-keys="[...expandedFolderKeys]"
+          :disabled="!canDragCaseTree"
+          :move="persistCaseTreeMove"
+          @drag-start="showFolderContextMenu = false"
+          @node-expand="onFolderNodeExpand"
+          @node-collapse="onFolderNodeCollapse"
+          @node-contextmenu="onFolderNodeContextMenu"
         >
-          <el-tree
-            :key="treeMountVersion"
-            ref="testCaseTreeRef"
-            :data="displayedCaseTree"
-            :props="{ label: 'name', children: 'children' }"
-            :default-expand-all="false"
-            node-key="key"
-            :draggable="canDragCaseTree"
-            :allow-drag="allowCaseTreeDrag"
-            :allow-drop="allowCaseTreeDrop"
-            @node-drag-start="onCaseTreeDragStart"
-            @node-drag-end="onCaseTreeDragEnd"
-            @node-drop="onCaseTreeDrop"
-            @node-expand="onFolderNodeExpand"
-            @node-collapse="onFolderNodeCollapse"
-            @node-contextmenu="onFolderNodeContextMenu"
-          >
             <template #default="{ data }">
               <div
                 class="test-case-tree-node"
@@ -134,9 +120,10 @@
                 </div>
               </div>
             </template>
-          </el-tree>
-          <el-empty v-if="!testCaseTreeLoading && !testCaseTree.length" :description="t('uiAutomation.common.noData')" />
-        </div>
+          <template #footer>
+            <el-empty v-if="!testCaseTreeLoading && !testCaseTree.length" :description="t('uiAutomation.common.noData')" />
+          </template>
+        </SortableResourceTree>
         <ul
           ref="folderContextMenuRef"
           v-show="showFolderContextMenu"
@@ -670,7 +657,8 @@ import {
 import { getVariableFunctions } from '@/api/data-factory'
 
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
-import { cloneCaseTree, canDropCaseTreeNode, applyCaseTreeMove } from '@/utils/uiCaseTree.mjs'
+import SortableResourceTree from '@/components/SortableResourceTree.vue'
+import { applyCaseTreeMove } from '@/utils/uiCaseTree.mjs'
 
 // 响应式数据
 const projects = ref([])
@@ -683,17 +671,9 @@ const testCases = computed(() => getTestCaseTreeNodes(testCaseTreeData.value, 't
 const testCaseFolders = computed(() => getTestCaseTreeNodes(testCaseTreeData.value, 'folder'))
 const testCaseTreeLoading = ref(true)
 let testCaseTreeRequestId = 0
-const testCaseTreeRef = ref(null)
-const testCaseListRef = ref(null)
 const treeMoveLoading = ref(false)
 const savingTestCase = ref(false)
-const treeRenderVersion = ref(0)
-const treeMountVersion = ref(0)
-const activeTreeDrag = ref(null)
-const rootDropActive = ref(false)
-let nativeTreeDrop = null
 let treeProjectGeneration = 0
-let treeDragScrollTop = 0
 const expandedFolderKeys = ref(new Set())
 const selectedTestCase = ref(null)
 const testCaseDetailLoading = ref(false)
@@ -842,77 +822,7 @@ const testCaseTree = computed(() => filterTestCaseTree(
   } : null
 ))
 
-// 显示树独立克隆；根目录通过列表留白接收，不插入虚拟节点。
-const displayedCaseTree = computed(() => {
-  treeRenderVersion.value
-  return cloneCaseTree(testCaseTree.value)
-})
-
-const allowCaseTreeDrag = () => canDragCaseTree.value
-const allowCaseTreeDrop = (source, target, position) => canDragCaseTree.value && canDropCaseTreeNode(source.data, target.data, position)
-const onCaseTreeDragStart = node => {
-  activeTreeDrag.value = { key: node.data.key, generation: treeProjectGeneration }
-  nativeTreeDrop = null
-  treeDragScrollTop = testCaseListRef.value?.scrollTop || 0
-  showFolderContextMenu.value = false
-}
-
-const onCaseTreeDragEnd = () => {
-  activeTreeDrag.value = null
-  nativeTreeDrop = null
-  rootDropActive.value = false
-}
-
-const isCaseTreeWhitespace = event => !event.target.closest?.('.el-tree-node__content')
-
-const onCaseTreeAreaDragOver = event => {
-  if (!activeTreeDrag.value) return
-  const blank = isCaseTreeWhitespace(event)
-  rootDropActive.value = blank && canDragCaseTree.value
-  if (blank) {
-    // 捕获阶段拦截缩进、列表边距和底部留白，避免冒泡到祖先目录误判为目录目标。
-    event.preventDefault()
-    event.stopPropagation()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = canDragCaseTree.value ? 'move' : 'none'
-  }
-}
-
-const onCaseTreeAreaDragLeave = event => {
-  if (!event.currentTarget.contains(event.relatedTarget)) rootDropActive.value = false
-}
-
-const onCaseTreeAreaDrop = event => {
-  if (!activeTreeDrag.value) return
-  if (!canDragCaseTree.value || activeTreeDrag.value.generation !== treeProjectGeneration) {
-    event.preventDefault()
-    event.stopPropagation()
-    return
-  }
-  if (!isCaseTreeWhitespace(event)) {
-    nativeTreeDrop = 'node'
-    return
-  }
-  event.preventDefault()
-  event.stopPropagation()
-  nativeTreeDrop = 'root'
-  rootDropActive.value = false
-  void persistCaseTreeMove(activeTreeDrag.value.key, null, 'inner')
-}
-
-const onCaseTreeNativeDragEnd = event => {
-  if (!activeTreeDrag.value || nativeTreeDrop === 'node') return
-  // Element Plus 在 dragend 中按最后悬停节点落位；空白放置、Esc 和面板外释放都不能执行它。
-  event.stopPropagation()
-  onCaseTreeDragEnd()
-  treeRenderVersion.value += 1
-  treeMountVersion.value += 1
-  nextTick(syncFolderExpansion)
-}
-
-const onCaseTreeDrop = (source, target, position) => persistCaseTreeMove(source.data.key, target.data.key, position)
-
 const persistCaseTreeMove = async (source, target, position) => {
-  treeDragScrollTop = testCaseListRef.value?.scrollTop || 0
   const project = projectId.value
   const generation = treeProjectGeneration
   const isCurrentProject = () => generation === treeProjectGeneration && project === projectId.value
@@ -937,41 +847,12 @@ const persistCaseTreeMove = async (source, target, position) => {
     // 网络中断时请求可能已保存，重新读取服务端；刷新失败仍能从未被拖拽修改的原树恢复。
     await loadTestCaseTree(project)
   } finally {
-    if (isCurrentProject()) {
-      treeMoveLoading.value = false
-      treeRenderVersion.value += 1
-      await nextTick()
-      syncFolderExpansion()
-      if (testCaseListRef.value) testCaseListRef.value.scrollTop = treeDragScrollTop
-    }
+    if (isCurrentProject()) treeMoveLoading.value = false
   }
 }
 
 // 目录树的展开状态统一由 expandedFolderKeys 维护，默认全部折叠。
 const folderNodeKeys = computed(() => testCaseFolders.value.map(folder => `folder:${folder.id}`))
-
-// 同步过程中树组件回抛的 expand/collapse 事件不再反向更新状态，避免相互覆盖。
-let isSyncingFolderExpansion = false
-
-// 把 expandedFolderKeys 的期望状态写回树，保证按钮状态与树的实际折叠状态一致。
-const syncFolderExpansion = () => {
-  const tree = testCaseTreeRef.value
-  if (!tree) return
-  isSyncingFolderExpansion = true
-  folderNodeKeys.value.forEach(key => {
-    const node = tree.getNode(key)
-    if (!node) return
-    const shouldExpand = expandedFolderKeys.value.has(key)
-    if (shouldExpand && !node.expanded) node.expand()
-    else if (!shouldExpand && node.expanded) node.collapse()
-  })
-  isSyncingFolderExpansion = false
-}
-
-// 树数据重建（加载目录、增删目录、搜索过滤）后节点会回到折叠状态，需重新应用展开状态。
-watch(testCaseTree, () => {
-  nextTick(syncFolderExpansion)
-})
 
 watch(testCaseFolders, folders => {
   const folderKeys = new Set(folders.map(folder => `folder:${folder.id}`))
@@ -988,7 +869,6 @@ const revealFolderParent = folder => {
   const parentKey = `folder:${folder.parent}`
   if (!testCaseFolders.value.some(item => `folder:${item.id}` === parentKey)) return
   expandedFolderKeys.value = new Set([...expandedFolderKeys.value, parentKey])
-  nextTick(syncFolderExpansion)
 }
 
 const allFoldersExpanded = computed(() => (
@@ -998,21 +878,19 @@ const allFoldersExpanded = computed(() => (
 
 const expandAllFolders = () => {
   expandedFolderKeys.value = new Set(folderNodeKeys.value)
-  syncFolderExpansion()
 }
 
 const collapseAllFolders = () => {
   expandedFolderKeys.value = new Set()
-  syncFolderExpansion()
 }
 
 const onFolderNodeExpand = data => {
-  if (isSyncingFolderExpansion || data.type !== 'folder') return
+  if (data.type !== 'folder') return
   expandedFolderKeys.value = new Set([...expandedFolderKeys.value, data.key])
 }
 
 const onFolderNodeCollapse = data => {
-  if (isSyncingFolderExpansion || data.type !== 'folder') return
+  if (data.type !== 'folder') return
   const keys = new Set(expandedFolderKeys.value)
   keys.delete(data.key)
   expandedFolderKeys.value = keys
@@ -1352,8 +1230,6 @@ const searchElementsForStep = ({ step, keyword }) => {
 
 const onProjectChange = async () => {
   treeProjectGeneration += 1
-  onCaseTreeDragEnd()
-  treeMountVersion.value += 1
   treeMoveLoading.value = false
   testCaseDetailRequestId += 1
   testCaseDetailLoading.value = false
@@ -2248,26 +2124,6 @@ onMounted(async () => {
   padding: 6px 12px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
-}
-
-.test-case-list.is-root-drop-target {
-  background: var(--el-color-primary-light-9);
-  outline: 1px dashed var(--el-color-primary);
-  outline-offset: -2px;
-}
-
-.test-case-list.is-root-drop-target :deep(.el-tree__drop-indicator) {
-  display: none;
-}
-
-.test-case-list :deep(.el-tree__drop-indicator) {
-  /* 插入线只负责提示，不能拦截节点上沿的拖放事件或被当成空白区域。 */
-  pointer-events: none;
-}
-
-.test-case-list:not(.is-root-drop-target) :deep(.is-drop-inner > .el-tree-node__content) {
-  background: var(--el-color-primary-light-9);
-  outline: 1px solid var(--el-color-primary);
 }
 
 .test-case-tree-node {

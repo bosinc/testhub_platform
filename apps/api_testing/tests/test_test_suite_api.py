@@ -48,10 +48,11 @@ class TestSuiteListApiTests(TestCase):
         self.assertEqual(row['environment'], self.environment.id)
         self.assertEqual(row['environment_name'], '测试环境')
         self.assertEqual(row['created_by']['username'], self.suite.created_by.username)
-        # 嵌套用例的顺序与未预取时的关联查询保持一致。
+        # 嵌套场景保持套件配置的执行顺序。
         self.assertEqual(
             [item['id'] for item in row['scenario_cases']],
-            list(self.suite.scenario_cases.values_list('id', flat=True)))
+            list(TestSuiteItem.objects.filter(test_suite=self.suite).order_by('order')
+                 .values_list('scenario_case_id', flat=True)))
         scenario = ScenarioCase.objects.get(pk=row['scenario_cases'][0]['id'])
         self.assertEqual(row['scenario_cases'][0]['name'], scenario.name)
         self.assertEqual(row['scenario_cases'][0]['created_by']['username'], scenario.created_by.username)
@@ -90,14 +91,16 @@ class TestSuiteListApiTests(TestCase):
         self.assertEqual(response.data['environment_name'], '测试环境')
 
     def test_update_response_reflects_new_scenarios(self):
-        kept = self.suite.scenario_cases.first()
+        ordered_ids = list(TestSuiteItem.objects.filter(test_suite=self.suite).order_by('order')
+                           .values_list('scenario_case_id', flat=True))
+        selected_ids = [ordered_ids[2], ordered_ids[0]]
 
         response = self.client.put(f'{LIST_URL}{self.suite.id}/', {
             'name': '回归套件', 'project': self.project.id, 'environment': self.environment.id,
-            'scenario_case_ids': [kept.id],
+            'scenario_case_ids': selected_ids,
         }, format='json')
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([item['id'] for item in response.data['scenario_cases']], [kept.id])
+        self.assertEqual([item['id'] for item in response.data['scenario_cases']], selected_ids)
         detail = self.client.get(f'{LIST_URL}{self.suite.id}/')
-        self.assertEqual([item['id'] for item in detail.data['scenario_cases']], [kept.id])
+        self.assertEqual([item['id'] for item in detail.data['scenario_cases']], selected_ids)

@@ -54,7 +54,7 @@ def resolve_source(scenario, source_type, source_id, *, user):
         request = ApiRequest.objects.select_related('collection').filter(pk=identifier).first()
         if request is None:
             return None
-        project_id = request.collection.project_id if request.collection_id else None
+        project_id = request.project_id
         if project_id != scenario.project_id or not _can_access_project(user, project_id):
             return None
         return request
@@ -274,7 +274,7 @@ def import_api_request(scenario, request_id, *, user, parent_id=None):
     request = ApiRequest.objects.select_related('collection').filter(pk=identifier).first() if identifier else None
     if request is None:
         _error('request_id', '单接口用例不存在')
-    project_id = request.collection.project_id if request.collection_id else None
+    project_id = request.project_id
     if project_id != scenario.project_id or not _can_access_project(user, project_id):
         raise PermissionDenied('没有该单接口用例的访问权限')
     dto = request_from_model(request)

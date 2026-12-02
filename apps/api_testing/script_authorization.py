@@ -35,8 +35,8 @@ def accessible_requests(user):
     if not user or not user.is_authenticated or not user.is_active:
         return ApiRequest.objects.none()
     return ApiRequest.objects.filter(
-        Q(collection__project__in=accessible_projects(user))
-        | Q(collection__isnull=True, created_by=user))
+        Q(pk__in=ApiRequest.objects.in_projects(accessible_projects(user)))
+        | Q(project__isnull=True, created_by=user))
 
 
 def project_access(user, project_id):
@@ -61,8 +61,6 @@ def project_locks(*project_ids):
 
 
 def _resource_project_id(instance):
-    if isinstance(instance, ApiRequest):
-        return instance.collection.project_id if instance.collection_id else None
     return instance.project_id if instance else None
 
 
@@ -103,7 +101,7 @@ def execution_authorizer(user, project_id, *, resource=None):
         current_project = project_id
         if isinstance(resource, ApiRequest):
             current = ApiRequest.objects.select_related('collection').filter(pk=resource.pk).first()
-            current_project = current.collection.project_id if current and current.collection else None
+            current_project = current.project_id if current else None
         elif isinstance(resource, ScenarioCase):
             current = ScenarioCase.objects.filter(pk=resource.pk).first()
             current_project = current.project_id if current else None
@@ -137,6 +135,11 @@ def check_request_ownership(user, instance, attrs):
         _require_active_user(user)
         if instance is not None and instance.created_by_id != user.pk:
             deny('没有接口请求的访问权限')
+    project = attrs.get('project')
+    if collection and project and project.pk != collection.project_id:
+        raise ValidationError({'project': '集合不属于所选项目'})
+    if project and project.pk != source_project_id:
+        project_access(user, project.pk)
     if collection is not None and collection.project_id != source_project_id:
         project_access(user, collection.project_id)
 

@@ -32,7 +32,7 @@ from .models import (
     RequestHistory, ScenarioCase, ScenarioCaseFolder, ScenarioStep, TestExecution,
     ScheduledTask, TaskExecutionLog, NotificationLog,
     TaskNotificationSetting, OperationLog, AIServiceConfig,
-    TestSuite, ApiSuiteExecution,
+    TestSuite, TestSuiteItem, ApiSuiteExecution,
 )
 
 from .serializers import (
@@ -67,8 +67,7 @@ from .request_spec import (
 from .request_transport import DEFAULT_REQUEST_TIMEOUT_SECONDS, build_transport
 from .scenario_variables import VariableScope
 from .script_authorization import (
-    accessible_projects, accessible_requests, audit_scripts, check_collection_ownership,
-    check_request_ownership, collection_is_ancestor_of, execution_authorizer, locked_ownership_write,
+    accessible_projects, accessible_requests, audit_scripts, execution_authorizer,
     project_access, project_locks,
 )
 from .scripting import STAGES, language_capabilities
@@ -82,6 +81,7 @@ from .database_service import (
     run_step as run_database_step,
     shrink,
 )
+from .tree_moves import move_tree_node
 from .tasks import submit_scenario_execution
 from .scheduled_tasks import submit_scheduled_task
 from .scenario_service import (
@@ -106,30 +106,6 @@ def _wants_async(payload):
     return str(value).lower() in ('1', 'true', 'yes')
 
 
-def _parse_sibling_ids(value):
-    """Validate the complete ordered sibling id list submitted by a move request."""
-    if not isinstance(value, list) or not value:
-        return None, '必须提交目标目录下完整的同级节点列表'
-    parsed = []
-    for item in value:
-        if isinstance(item, bool) or not isinstance(item, int):
-            return None, '同级节点列表必须由整数 id 组成'
-        parsed.append(item)
-    return parsed, None
-
-
-def _renumber_siblings(queryset):
-    """Persist a compact 0..n-1 ``order`` for one sibling set."""
-    siblings = list(queryset.order_by('order', 'created_at', 'id'))
-    dirty = []
-    for index, item in enumerate(siblings):
-        if item.order != index:
-            item.order = index
-            dirty.append(item)
-    if dirty:
-        queryset.model.objects.bulk_update(dirty, ['order'])
-
-
 from rest_framework.pagination import PageNumberPagination
 
 class StandardPagination(PageNumberPagination):
@@ -151,6 +127,14 @@ class ApiProjectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return accessible_projects(user).select_related('owner').prefetch_related('members')
+
+    @action(detail=True, methods=['post'], url_path='interface-tree/move')
+    def move_interface_node(self, request, pk=None):
+        return Response(move_tree_node(request.user, self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='scenario-tree/move')
+    def move_scenario_node(self, request, pk=None):
+        return Response(move_tree_node(request.user, self.get_object().pk, request.data, scenario=True))
 
     def perform_create(self, serializer):
         """创建项目时记录日志"""
@@ -361,74 +345,6 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
         )
         instance.delete()
 
-    @action(detail=True, methods=['post'], url_path='move')
-    def move(self, request, pk=None):
-        """把集合移动到新的父目录，并按提交顺序重排同级集合。"""
-        collection = self.get_object()
-        parent_id = request.data.get('parent')
-        collection_ids, error = _parse_sibling_ids(request.data.get('collection_ids'))
-        if error:
-            return Response({'collection_ids': error}, status=status.HTTP_400_BAD_REQUEST)
-
-        parent = None
-        if parent_id is not None:
-            try:
-                parent = ApiCollection.objects.filter(
-                    pk=parent_id, project=collection.project).first()
-            except (TypeError, ValueError):
-                parent = None
-            if parent is None:
-                return Response({'parent': '父级目录不存在或不属于当前项目'},
-                                status=status.HTTP_400_BAD_REQUEST)
-            if collection_is_ancestor_of(collection, parent):
-                return Response({'parent': '不能把集合移动到自身或其子目录下'},
-                                status=status.HTTP_400_BAD_REQUEST)
-
-        attrs = {'parent': parent}
-        with locked_ownership_write(collection, attrs) as collection:
-            check_collection_ownership(request.user, collection, attrs)
-            old_parent_id = collection.parent_id
-            new_parent_id = parent.pk if parent else None
-            siblings = list(
-                ApiCollection.objects.select_for_update()
-                .filter(project=collection.project, parent=parent)
-                .exclude(pk=collection.pk)
-            )
-            siblings_by_id = {item.pk: item for item in siblings}
-            siblings_by_id[collection.pk] = collection
-            if (len(collection_ids) != len(siblings_by_id)
-                    or set(collection_ids) != set(siblings_by_id)):
-                return Response(
-                    {'collection_ids': '必须提交目标目录下完整且有效的集合列表'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            collection.parent = parent
-            collection.save(update_fields=['parent', 'updated_at'])
-
-            ordered = []
-            for order, collection_id in enumerate(collection_ids):
-                node = siblings_by_id[collection_id]
-                node.order = order
-                ordered.append(node)
-            ApiCollection.objects.bulk_update(ordered, ['order'])
-
-            if old_parent_id != new_parent_id:
-                _renumber_siblings(
-                    ApiCollection.objects.select_for_update()
-                    .filter(project=collection.project, parent_id=old_parent_id)
-                )
-
-        log_operation(
-            operation_type='edit',
-            resource_type='collection',
-            resource_id=collection.id,
-            resource_name=collection.name,
-            user=request.user,
-            description=f"移动集合「{collection.name}」",
-        )
-        return Response(ApiCollectionTreeSerializer(collection).data)
-
     @action(detail=True, methods=['get'], url_path='export')
     def export_collection(self, request, pk=None):
         """将集合中的 HTTP 接口导出为 OpenAPI JSON。"""
@@ -473,13 +389,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
 
         project_id = self.request.query_params.get('project')
         if project_id:
-            # 如果指定了项目，则只查询该项目下的接口（包括未关联集合但创建者是当前用户的）
-            queryset = queryset.filter(
-                models.Q(collection__project_id=project_id) | models.Q(
-                    collection__isnull=True,
-                    created_by=user
-                )
-            ).distinct()
+            queryset = queryset.in_projects([project_id])
 
         if self.action == 'list' and self.request.query_params.get('tree') == '1':
             queryset = queryset.only(
@@ -519,76 +429,6 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             user=self.request.user
         )
         instance.delete()
-
-    @action(detail=True, methods=['post'], url_path='move')
-    def move(self, request, pk=None):
-        """把接口移动到目标集合，并按提交顺序重排同级接口。"""
-        api_request = self.get_object()
-        collection_id = request.data.get('collection')
-        request_ids, error = _parse_sibling_ids(request.data.get('request_ids'))
-        if error:
-            return Response({'request_ids': error}, status=status.HTTP_400_BAD_REQUEST)
-
-        collection = None
-        if collection_id is not None:
-            try:
-                collection = ApiCollection.objects.filter(
-                    pk=collection_id, project__in=accessible_projects(request.user)).first()
-            except (TypeError, ValueError):
-                collection = None
-            if collection is None:
-                return Response({'collection': '目标目录不存在或无权访问'},
-                                status=status.HTTP_400_BAD_REQUEST)
-
-        attrs = {'collection': collection}
-        with locked_ownership_write(api_request, attrs) as api_request:
-            check_request_ownership(request.user, api_request, attrs)
-            old_collection_id = api_request.collection_id
-            new_collection_id = collection.pk if collection else None
-            sibling_filter = {'collection': collection}
-            if collection is None:
-                # 根级接口只展示当前用户创建的，排序范围也必须保持一致。
-                sibling_filter['created_by'] = request.user
-            siblings = list(
-                ApiRequest.objects.select_for_update()
-                .filter(**sibling_filter)
-                .exclude(pk=api_request.pk)
-            )
-            siblings_by_id = {item.pk: item for item in siblings}
-            siblings_by_id[api_request.pk] = api_request
-            if (len(request_ids) != len(siblings_by_id)
-                    or set(request_ids) != set(siblings_by_id)):
-                return Response(
-                    {'request_ids': '必须提交目标目录下完整且有效的接口列表'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            api_request.collection = collection
-            api_request.save(update_fields=['collection', 'updated_at'])
-
-            ordered = []
-            for order, request_id in enumerate(request_ids):
-                node = siblings_by_id[request_id]
-                node.order = order
-                ordered.append(node)
-            ApiRequest.objects.bulk_update(ordered, ['order'])
-
-            if old_collection_id != new_collection_id:
-                source_queryset = ApiRequest.objects.select_for_update().filter(
-                    collection_id=old_collection_id)
-                if old_collection_id is None:
-                    source_queryset = source_queryset.filter(created_by=request.user)
-                _renumber_siblings(source_queryset)
-
-        log_operation(
-            operation_type='edit',
-            resource_type='request',
-            resource_id=api_request.id,
-            resource_name=api_request.name,
-            user=request.user,
-            description=f"移动接口「{api_request.name}」",
-        )
-        return Response(ApiRequestTreeSerializer(api_request).data)
 
     def _parse_import_file(self, request):
         """Read a bounded upload and convert it to normalized interface records."""
@@ -722,7 +562,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
         return Response({'imported': created, 'groups': len(collection_by_name)}, status=status.HTTP_201_CREATED)
     
     def _project_id(self, api_request):
-        return api_request.collection.project_id if api_request.collection_id else None
+        return api_request.project_id
 
     def _resolve_draft(self, request, api_request):
         """Merge submitted overrides into the canonical DTO without persisting them."""
@@ -861,7 +701,7 @@ class RequestHistoryViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return RequestHistory.objects.filter(
-            request__collection__project__in=accessible_projects(user)
+            request__in=ApiRequest.objects.in_projects(accessible_projects(user))
         ).select_related(
             'request', 'environment', 'executed_by',
             'request__created_by', 'environment__created_by', 'environment__project'
@@ -901,18 +741,23 @@ class ScenarioCaseFolderViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         project = serializer.validated_data['project']
-        if not accessible_projects(self.request.user).filter(pk=project.pk).exists():
-            raise Http404
-        serializer.save()
+        with project_locks(project.pk):
+            project_access(self.request.user, project.pk)
+            serializer.save()
 
     def perform_update(self, serializer):
         folder = self.get_object()
-        if serializer.validated_data.get('project', folder.project) != folder.project:
-            raise serializers.ValidationError({'project': '文件夹不能移动到其他项目'})
-        serializer.save()
+        with project_locks(folder.project_id):
+            folder.refresh_from_db()
+            if serializer.validated_data.get('project', folder.project) != folder.project:
+                raise serializers.ValidationError({'project': '文件夹不能移动到其他项目'})
+            serializer.instance = folder
+            serializer.validate(serializer.validated_data)
+            serializer.save()
 
     @transaction.atomic
     def perform_destroy(self, instance):
+        get_object_or_404(accessible_projects(self.request.user).select_for_update(), pk=instance.project_id)
         # 删除目录树前先解除用例关联，场景用例本身保留并显示在未分组列表中。
         folder_ids = [instance.pk]
         pending_ids = [instance.pk]
@@ -971,9 +816,9 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
             project_queryset = project_queryset.filter(pk=project_id)
         folder_queryset = ScenarioCaseFolder.objects.filter(
             project_id__in=project_queryset.values('id')
-        ).only('id', 'project', 'parent', 'name')
+        ).only('id', 'project', 'parent', 'name', 'order')
         scenario_queryset = scenario_queryset.only(
-            'id', 'name', 'folder', 'project', 'environment'
+            'id', 'name', 'folder', 'project', 'environment', 'order'
         )
         return Response({
             'folders': ScenarioCaseFolderTreeSerializer(folder_queryset, many=True).data,
@@ -1272,7 +1117,10 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
                 deadline=time.monotonic() + DEFAULT_REQUEST_TIMEOUT_SECONDS,
                 reserved_names=snapshot['base_urls'])
             details = outcome.get('display') or outcome
-            return Response({'execution_details': details, 'output': details.get('output', {})},
+            # 与执行记录一致：调试面板同样展示实际执行的脚本。
+            return Response({'execution_details': {**details,
+                             'executed_script': outcome.get('executed_script')},
+                             'output': details.get('output', {})},
                             status=execution_http_status(details))
         dto = normalize_request(request.data.get('request') or {})
         result = run_request_pipeline(dto, environment=snapshot, scope=scope, authorize_script=authorize)
@@ -1353,9 +1201,12 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
             # 这里一次取出，避免查询数随套件数和用例数增长。
             queryset = queryset.select_related('created_by', 'environment').prefetch_related(
                 models.Prefetch(
-                    'scenario_cases',
-                    queryset=ScenarioCase.objects.select_related('created_by').defer(
-                        'variables', 'execution_config'),
+                    'testsuiteitem_set',
+                    queryset=TestSuiteItem.objects.select_related(
+                        'scenario_case', 'scenario_case__created_by'
+                    ).defer(
+                        'scenario_case__variables', 'scenario_case__execution_config',
+                    ).order_by('order'),
                 )
             )
         return queryset
@@ -2302,9 +2153,7 @@ class ApiDashboardViewSet(viewsets.ViewSet):
         project_count = projects.count()
         
         # 接口数量 (通过项目关联)
-        interface_count = ApiRequest.objects.filter(
-            collection__project_id__in=project_ids
-        ).count()
+        interface_count = ApiRequest.objects.in_projects(project_ids).count()
         
         # 场景用例数量
         scenario_case_count = ScenarioCase.objects.filter(
@@ -2313,7 +2162,7 @@ class ApiDashboardViewSet(viewsets.ViewSet):
         
         # 执行记录数量 (仅统计当前用户有权访问的)
         history_count = RequestHistory.objects.filter(
-            request__collection__project_id__in=project_ids
+            request__in=ApiRequest.objects.in_projects(project_ids)
         ).count()
 
         return Response({

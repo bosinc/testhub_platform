@@ -47,7 +47,9 @@ def run_request_pipeline(dto, *, environment, scope=None, session=None, deadline
             metadata=metadata, cancel_check=cancel_check, reserved_names=reserved,
             validate_mutations=validate_mutations, runtime=runtime)
         redactor.journal(outcome.get('journal', []))
-        details['stages'].append(outcome.get('display') or {key: value for key, value in outcome.items() if key != 'display'})
+        # ``executed_script`` 只服务于场景脚本步骤的执行记录，HTTP 阶段不重复保存源码。
+        details['stages'].append(outcome.get('display') or {
+            key: value for key, value in outcome.items() if key not in ('display', 'executed_script')})
         if outcome['status'] not in ('PASSED', 'SKIPPED'):
             details['status'], details['error'] = outcome['status'], outcome.get('error')
             if outcome['status'] == 'FAILED':

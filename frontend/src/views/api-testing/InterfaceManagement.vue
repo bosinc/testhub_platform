@@ -41,27 +41,25 @@
           </div>
         </div>
 
-        <div class="collection-tree" v-loading="treeLoading">
-          <el-tree
-            ref="treeRef"
-            :data="visibleCollections"
+        <SortableResourceTree
+            :key="selectedProject"
+            panel-class="collection-tree"
+            v-loading="treeLoading || moving"
+            :nodes="visibleCollections"
+            :expanded-keys="expandedKeys"
             :empty-text="searchKeyword.trim() ? $t('apiTesting.interface.noSearchResults') : $t('apiTesting.common.noData')"
-            :props="treeProps"
-            node-key="treeKey"
-            :default-expanded-keys="visibleExpandedKeys"
             :expand-on-click-node="false"
-            :draggable="!searchKeyword.trim()"
-            :allow-drag="allowDrag"
-            :allow-drop="allowDrop"
+            :disabled="!selectedProject || treeLoading || moving || saving || editingNodeId !== null || !!searchKeyword.trim()"
+            :move="move"
+            @drag-start="showContextMenu = false"
             @node-click="onNodeClick"
             @node-contextmenu="onNodeRightClick"
-            @node-expand="onNodeExpand"
-            @node-collapse="onNodeCollapse"
-            @node-drop="handleDrop"
+            @node-expand="node => expand(node.key)"
+            @node-collapse="node => collapse(node.key)"
           >
             <template #default="{ node, data }">
               <div class="tree-node">
-                <el-icon v-if="data.type === 'collection'">
+                <el-icon v-if="data.type === 'folder'">
                   <Folder />
                 </el-icon>
                 <el-icon v-else>
@@ -69,7 +67,7 @@
                 </el-icon>
 
                 <!-- 集合名称编辑 -->
-                <div v-if="data.type === 'collection' && editingNodeId === data.id" class="node-edit">
+                <div v-if="data.type === 'folder' && editingNodeId === data.id" class="node-edit">
                   <el-input
                     v-model="editingNodeName"
                     size="small"
@@ -98,8 +96,7 @@
                 </div>
               </div>
             </template>
-          </el-tree>
-        </div>
+        </SortableResourceTree>
           </div>
         </template>
 
@@ -126,6 +123,15 @@
             </el-select>
           </div>
 
+          <div class="request-meta">
+            <span v-if="selectedRequest.id" class="request-id">ID {{ selectedRequest.id }}</span>
+            <el-input
+              v-model="selectedRequest.name"
+              :placeholder="$t('apiTesting.interface.requestName')"
+              class="name-input"
+            />
+          </div>
+
           <!-- 公共请求 + 响应组件 -->
           <RequestResponsePanel
             ref="requestEditorRef"
@@ -143,18 +149,8 @@
             @data-factory="openEditorDataFactory"
             @variable-helper="openEditorVariableHelper"
           >
-            <template #meta>
-              <!-- 接口描述单独占一行 -->
-              <div class="request-meta">
-                <el-input
-                  v-model="selectedRequest.name"
-                  :placeholder="$t('apiTesting.interface.requestName')"
-                  class="name-input"
-                />
-              </div>
-            </template>
             <template #request-actions>
-              <el-button @click="saveRequest" :loading="saving" ref="saveButtonRef">
+              <el-button @click="saveRequest" :loading="saving" :disabled="moving" ref="saveButtonRef">
                 {{ $t('apiTesting.common.save') }}
               </el-button>
             </template>
@@ -314,7 +310,7 @@
         visibility: contextMenuReady ? 'visible' : 'hidden'
       }"
     >
-      <template v-if="rightClickedNode?.type === 'collection'">
+      <template v-if="rightClickedNode?.type === 'folder'">
         <li @click="addRequest">{{ $t('apiTesting.interface.contextMenu.addRequest') }}</li>
         <li @click="addCollection">{{ $t('apiTesting.interface.contextMenu.addSubCollection') }}</li>
         <li @click="openCollectionImport">{{ $t('apiTesting.interface.contextMenu.import') }}</li>
@@ -324,7 +320,7 @@
         <li @click="exportRequest">{{ $t('apiTesting.interface.exportCurl') }}</li>
         <li @click="generateCode('javascript')">{{ $t('apiTesting.interface.generateCode') }}</li>
       </template>
-      <template v-if="rightClickedNode?.type === 'collection'">
+      <template v-if="rightClickedNode?.type === 'folder'">
         <li @click="editNode">{{ $t('apiTesting.interface.contextMenu.edit') }}</li>
         <li @click="deleteNode">{{ $t('apiTesting.interface.contextMenu.delete') }}</li>
       </template>
@@ -557,6 +553,9 @@
 </template>
 
 <script setup>
+import SortableResourceTree from '@/components/SortableResourceTree.vue'
+import { getAllApiCollections, getAllApiRequests } from '@/api/api-testing'
+import { useApiResourceTree } from '@/utils/apiResourceTree'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -589,12 +588,10 @@ const requestErrorMessage = error => {
 }
 const sidebarWidth = ref(300)
 
-const treeRef = ref(null)
-const expandedKeys = ref([])
 const projects = ref([])
 const selectedProject = ref(null)
 useRememberedProject(selectedProject, projects)
-const collections = ref([])
+const requestRows = ref([])
 const flatCollections = ref([])
 // 接口树 loading 只依赖树数据接口，不必等其他非必要接口
 const treeLoading = ref(false)
@@ -625,48 +622,12 @@ const editingNodeName = ref('')
 const editInputRef = ref(null)
 
 const searchKeyword = ref('')
-const treeProps = {
-  children: 'children',
-  label: 'name'
-}
-
-const visibleCollections = computed(() => {
-  const keyword = searchKeyword.value.trim().toLocaleLowerCase()
-  if (!keyword) return collections.value
-
-  const filterNodes = (nodes) => {
-    const matches = []
-    nodes.forEach(node => {
-      if (node.type === 'request') {
-        const isMatch = ['name', 'method', 'url'].some(field =>
-          String(node[field] || '').toLocaleLowerCase().includes(keyword)
-        )
-        if (isMatch) matches.push(node)
-        return
-      }
-
-      const children = filterNodes(node.children || [])
-      if (children.length) matches.push({ ...node, children })
-    })
-    return matches
+const { tree: collections, visible: visibleCollections, expandedKeys, expand, collapse, moving, move } = useApiResourceTree({
+  project: selectedProject, folders: flatCollections, leaves: requestRows, keyword: searchKeyword,
+  leafType: 'request', parentField: 'collection', reload: project => loadCollections(project),
+  onMoved: ({ key, parent }) => {
+    if (key === `request:${selectedRequest.value?.id}`) selectedRequest.value.collection = parent
   }
-
-  return filterNodes(collections.value)
-})
-
-const visibleExpandedKeys = computed(() => {
-  if (!searchKeyword.value.trim()) return expandedKeys.value
-
-  const keys = []
-  const collectExpandedKeys = (nodes) => {
-    nodes.forEach(node => {
-      if (node.type !== 'collection') return
-      if (node.children?.length) keys.push(node.treeKey)
-      collectExpandedKeys(node.children || [])
-    })
-  }
-  collectExpandedKeys(visibleCollections.value)
-  return keys
 })
 
 // 数据工厂选择器相关
@@ -690,7 +651,7 @@ const curlImportPanelRef = ref()
 // 导入弹窗里的目录选择只展示集合节点，去掉树中的接口节点。
 const collectionSelectOptions = computed(() => {
   const toOptions = (nodes) => (nodes || [])
-    .filter(item => item.type === 'collection')
+    .filter(item => item.type === 'folder')
     .map(item => ({
       id: item.id,
       label: item.name,
@@ -702,7 +663,7 @@ const collectionSelectOptions = computed(() => {
 const applyCurlPreview = async () => {
   if (!curlPreview.value || curlImporting.value) return
   const collectionId = curlCollectionId.value || null
-  const targetKey = collectionId ? `collection:${collectionId}` : null
+  const targetKey = collectionId ? `folder:${collectionId}` : null
   try {
     curlImporting.value = true
     const model = curlPreview.value.model
@@ -718,7 +679,7 @@ const applyCurlPreview = async () => {
     showImportDialog.value = false
     await loadCollections(selectedProject.value)
     // 展开目标目录，保证导入结果立即可见。
-    if (targetKey && !expandedKeys.value.includes(targetKey)) expandedKeys.value.push(targetKey)
+    if (targetKey) expand(targetKey)
   } catch (error) {
     ElMessage.error(error.response?.data?.error || requestErrorMessage(error) || t('apiTesting.interface.importBatch.importFailed'))
     console.error('导入CURL失败:', error)
@@ -773,7 +734,7 @@ const openImportDialog = (tab = 'batch', targetCollection = null) => {
 }
 
 const openCollectionImport = () => {
-  if (rightClickedNode.value?.type !== 'collection') return
+  if (rightClickedNode.value?.type !== 'folder') return
   openImportDialog('batch', rightClickedNode.value)
   showContextMenu.value = false
 }
@@ -878,7 +839,7 @@ const submitBatchImport = async () => {
 
 const exportCollection = async () => {
   const collection = rightClickedNode.value
-  if (!collection || collection.type !== 'collection') return
+  if (!collection || collection.type !== 'folder') return
 
   showContextMenu.value = false
   try {
@@ -954,26 +915,26 @@ const loadProjects = async () => {
   }
 }
 
+let treeRequestId = 0
 const loadCollections = async (projectId) => {
+  const requestId = ++treeRequestId
   treeLoading.value = true
   try {
     const [collectionsData, requests] = await Promise.all([
-      fetchAllPages('/api-testing/collections/', { project: projectId, tree: 1 }),
-      fetchAllPages('/api-testing/requests/', { project: projectId, tree: 1 })
+      getAllApiCollections({ project: projectId, tree: 1 }),
+      getAllApiRequests({ project: projectId, tree: 1 })
     ])
 
-    if (selectedProject.value !== projectId) return
-
-    // 构建树形结构
-    collections.value = buildTree(collectionsData)
+    if (selectedProject.value !== projectId || requestId !== treeRequestId) return
     flatCollections.value = collectionsData
-    attachRequestsToTree(requests)
+    requestRows.value = requests
   } catch (error) {
+    if (selectedProject.value !== projectId || requestId !== treeRequestId) return
     ElMessage.error(t('apiTesting.interface.loadCollectionsFailed'))
     console.error('加载集合失败:', error)
   } finally {
     // 快速切换项目时，避免旧请求关闭新项目的 loading
-    if (selectedProject.value === projectId) treeLoading.value = false
+    if (requestId === treeRequestId && selectedProject.value === projectId) treeLoading.value = false
   }
 }
 
@@ -998,132 +959,13 @@ const loadEnvironments = async (projectId) => {
   }
 }
 
-const buildTree = (items) => {
-  const map = new Map()
-  const roots = []
-
-  items.forEach(item => {
-    map.set(String(item.id), {
-      ...item,
-      type: 'collection',
-      treeKey: `collection:${item.id}`,
-      children: []
-    })
-  })
-
-  items.forEach(item => {
-    if (item.parent) {
-      const parent = map.get(String(item.parent))
-      const collection = map.get(String(item.id))
-      if (parent && collection) {
-        parent.children.push(collection)
-      }
-    } else {
-      const collection = map.get(String(item.id))
-      if (collection) roots.push(collection)
-    }
-  })
-
-  return roots
-}
-
-// 读取 DRF 分页接口的全部结果，避免大规模导入后树只显示第一页数据。
-const fetchAllPages = async (url, params = {}) => {
-  const results = []
-  let page = 1
-  while (true) {
-    const response = await api.get(url, { params: { ...params, page, page_size: 1500 } })
-    const data = response.data
-    if (Array.isArray(data)) return data
-    results.push(...(data.results || []))
-    if (!data.next) return results
-    page += 1
-  }
-}
-
-const findCollectionById = (collections, id) => {
-  for (const item of collections) {
-    // 请求节点也有 id，只允许集合节点参与父集合匹配。
-    if (item.type !== 'collection') continue
-    if (String(item.id) === String(id)) return item
-    const found = findCollectionById(item.children || [], id)
-    if (found) return found
-  }
-  return null
-}
-
-// 保存接口后只同步当前树节点，避免重新请求并重建整棵接口树。
-const updateRequestTreeNode = (requestData) => {
-  if (!requestData?.id) return
-  const treeRequest = {
-    ...requestData,
-    type: 'request',
-    treeKey: `request:${requestData.id}`,
-    name: requestData.name
-  }
-  delete treeRequest.children
-
-  const replaceIn = (nodes) => {
-    for (const node of nodes) {
-      if (node.type === 'request' && String(node.id) === String(requestData.id)) {
-        Object.assign(node, treeRequest)
-        return true
-      }
-      if (node.children && replaceIn(node.children)) return true
-    }
-    return false
-  }
-
-  if (!replaceIn(collections.value)) {
-    const collection = requestData.collection
-      ? findCollectionById(collections.value, requestData.collection)
-      : null
-    if (collection) {
-      collection.children = collection.children || []
-      collection.children.push(treeRequest)
-    } else if (!requestData.collection) {
-      collections.value.push(treeRequest)
-    }
-  }
-}
-
-const clearCollectionChildren = (collection) => {
-  collection.children = (collection.children || []).filter(child => child.type === 'collection')
-  collection.children.forEach(clearCollectionChildren)
-}
-
-const attachRequestsToTree = (requests) => {
-  collections.value = collections.value.filter(item => item.type === 'collection')
-
-  const collectionMap = new Map()
-  const indexCollections = (items) => {
-    items.forEach(collection => {
-      if (collection.type !== 'collection') return
-      clearCollectionChildren(collection)
-      collectionMap.set(String(collection.id), collection)
-      indexCollections(collection.children)
-    })
-  }
-  indexCollections(collections.value)
-
-  requests.forEach(request => {
-    const treeRequest = {
-      ...request,
-      type: 'request',
-      treeKey: `request:${request.id}`,
-      name: request.name
-    }
-    delete treeRequest.children
-
-    const collection = request.collection
-      ? collectionMap.get(String(request.collection))
-      : null
-    if (collection) {
-      collection.children.push(treeRequest)
-    } else if (!request.collection) {
-      collections.value.push(treeRequest)
-    }
-  })
+// 保存接口后更新轻量列表，树根据最新的父级和排序重新计算。
+const updateRequestTreeNode = (data) => {
+  const { id, name, collection, method, url, request_type, order } = data
+  const row = { id, name, collection, method, url, request_type, order }
+  const index = requestRows.value.findIndex(item => item.id === id)
+  if (index < 0) requestRows.value.push(row)
+  else requestRows.value[index] = row
 }
 
 const selectRequest = (requestData) => {
@@ -1138,7 +980,6 @@ const selectRequest = (requestData) => {
   requestEditorKey.value += 1
   selectedRequest.value = { ...cloneDraft(requestData), ...createRequestDraft(requestData) }
   delete selectedRequest.value.type
-  delete selectedRequest.value.treeKey
   delete selectedRequest.value.children
 }
 
@@ -1156,7 +997,7 @@ const onNodeClick = async (data) => {
 
 const onNodeRightClick = async (event, node) => {
   event.preventDefault()
-  if (!['collection', 'request'].includes(node.type)) {
+  if (!['folder', 'request'].includes(node.type)) {
     showContextMenu.value = false
     return
   }
@@ -1181,16 +1022,6 @@ const onNodeRightClick = async (event, node) => {
   contextMenuX.value = Math.min(Math.max(event.clientX, margin), maxX)
   contextMenuY.value = Math.min(Math.max(event.clientY, margin), maxY)
   contextMenuReady.value = true
-}
-
-const onNodeExpand = (node) => {
-  if (searchKeyword.value.trim()) return
-  if (!expandedKeys.value.includes(node.treeKey)) expandedKeys.value.push(node.treeKey)
-}
-
-const onNodeCollapse = (node) => {
-  if (searchKeyword.value.trim()) return
-  expandedKeys.value = expandedKeys.value.filter(key => key !== node.treeKey)
 }
 
 const createEmptyRequest = () => {
@@ -1240,7 +1071,7 @@ const addRequest = () => {
   if (!rightClickedNode.value) return
 
   const parentNode = rightClickedNode.value
-  if (!parentNode || parentNode.type !== 'collection') {
+  if (!parentNode || parentNode.type !== 'folder') {
     ElMessage.warning(t('apiTesting.interface.collectionOnlyAddRequest'))
     return
   }
@@ -1267,7 +1098,7 @@ const addCollection = () => {
   if (!rightClickedNode.value) return
 
   const parentNode = rightClickedNode.value
-  if (!parentNode || parentNode.type !== 'collection') {
+  if (!parentNode || parentNode.type !== 'folder') {
     ElMessage.warning(t('apiTesting.interface.collectionOnlyAddSubcollection'))
     return
   }
@@ -1286,7 +1117,7 @@ const editNode = () => {
     return
   }
 
-  if (node.type === 'collection') {
+  if (node.type === 'folder') {
     editingNodeId.value = node.id
     editingNodeName.value = node.name
     showContextMenu.value = false
@@ -1309,9 +1140,9 @@ const deleteNode = (node = rightClickedNode.value) => {
 
   ElMessageBox.confirm(
     t('apiTesting.interface.confirmDeleteNode', {
-      type: t(node.type === 'collection' ? 'apiTesting.interface.collection' : 'apiTesting.interface.request'),
+      type: t(node.type === 'folder' ? 'apiTesting.interface.collection' : 'apiTesting.interface.request'),
       name: nodeName,
-      extra: node.type === 'collection' ? t('apiTesting.interface.deleteCollectionExtra') : ''
+      extra: node.type === 'folder' ? t('apiTesting.interface.deleteCollectionExtra') : ''
     }),
     t('apiTesting.common.confirmDelete'),
     {
@@ -1321,7 +1152,7 @@ const deleteNode = (node = rightClickedNode.value) => {
     }
   ).then(async () => {
     try {
-      if (node.type === 'collection') {
+      if (node.type === 'folder') {
         await api.delete(`/api-testing/collections/${node.id}/`)
       } else {
         await api.delete(`/api-testing/requests/${node.id}/`)
@@ -1343,7 +1174,7 @@ const copyRequest = async (node) => {
   if (!node || node.type !== 'request') return
   try {
     const { data } = await api.get(`/api-testing/requests/${node.id}/`)
-    const payload = { ...data }
+    const payload = { ...data, project: selectedProject.value }
     delete payload.id
     delete payload.created_at
     delete payload.updated_at
@@ -1356,76 +1187,6 @@ const copyRequest = async (node) => {
   } catch (error) {
     ElMessage.error(t('apiTesting.interface.copyFailed'))
     console.error('复制失败:', error)
-  }
-}
-
-// 集合和接口都支持拖拽：集合可改变父目录，接口可在目录间移动，同级拖拽会持久化顺序。
-const allowDrag = () => true
-
-const isDescendantNode = (ancestorNode, node) => {
-  let parent = node.parent
-  while (parent) {
-    if (parent.data === ancestorNode.data) return true
-    parent = parent.parent
-  }
-  return false
-}
-
-const allowDrop = (draggingNode, dropNode, type) => {
-  const dragging = draggingNode.data
-  const target = dropNode?.data
-  if (!target || dragging === target) return false
-
-  if (dragging.type === 'collection') {
-    // 目录只能落在目录上：inner 表示改变父目录，prev/next 表示同级排序。
-    if (target.type !== 'collection') return false
-    return !isDescendantNode(draggingNode, dropNode)
-  }
-
-  // 接口：inner 表示放入目录，prev/next 表示与同级接口排序。
-  if (type === 'inner') return target.type === 'collection'
-  return target.type === 'request'
-}
-
-const handleDrop = async (draggingNode, dropNode, dropType) => {
-  const node = draggingNode.data
-  if (!node || !dropNode) return
-
-  // el-tree 在触发 node-drop 前已 remove() 被拖节点（其 parent 会被置为 null），
-  // 再用数据副本插入新位置，所以目标父级只能从 dropNode/dropType 推导。
-  const parentNode = dropType === 'inner' ? dropNode : dropNode.parent
-  if (!parentNode) return
-
-  const siblings = Array.isArray(parentNode.data)
-    ? parentNode.data
-    : (parentNode.data.children || [])
-  const parentId = parentNode.level === 0 ? null : parentNode.data.id
-  const parentKey = parentNode.level === 0 ? null : parentNode.data.treeKey
-  const siblingIds = siblings
-    .filter(item => item.type === node.type)
-    .map(item => item.id)
-
-  try {
-    if (node.type === 'collection') {
-      await api.post(`/api-testing/collections/${node.id}/move/`, {
-        parent: parentId,
-        collection_ids: siblingIds
-      })
-    } else {
-      await api.post(`/api-testing/requests/${node.id}/move/`, {
-        collection: parentId,
-        request_ids: siblingIds
-      })
-    }
-    ElMessage.success(t('apiTesting.interface.moved'))
-    // 展开新的父目录，保证移动后的节点仍然可见。
-    if (parentKey && !expandedKeys.value.includes(parentKey)) expandedKeys.value.push(parentKey)
-  } catch (error) {
-    ElMessage.error(t('apiTesting.interface.moveFailed'))
-    console.error('移动失败:', error)
-  } finally {
-    // el-tree 已乐观移动，无论成败都用服务端顺序重建树，避免脏数据。
-    await loadCollections(selectedProject.value)
   }
 }
 
@@ -1528,6 +1289,7 @@ const sendRequest = async () => {
 }
 
 const saveRequest = async (options = {}) => {
+  if (moving.value) return false
   if (saving.value || !selectedRequest.value?.url) {
     ElMessage.warning(t('apiTesting.interface.requestUrlRequired'))
     return false
@@ -2230,6 +1992,12 @@ const useLocalVariableCategories = () => {
   white-space: nowrap;
 }
 
+.request-id {
+  flex: none;
+  color: #909399;
+  font-size: 14px;
+}
+
 .tree-node:hover .node-label {
   color: #409eff;
 }
@@ -2370,6 +2138,7 @@ const useLocalVariableCategories = () => {
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
 .name-input {
@@ -2607,15 +2376,6 @@ const useLocalVariableCategories = () => {
   }
 
   .env-select {
-    width: 100%;
-  }
-
-  .request-meta {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .name-input {
     width: 100%;
   }
 

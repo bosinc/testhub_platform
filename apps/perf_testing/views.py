@@ -376,13 +376,12 @@ class PerfScenarioViewSet(viewsets.ModelViewSet):
         )
         from apps.api_testing.models import ApiRequest
 
-        # Imported requests must belong to projects accessible to the caller.
-        api_requests = list(ApiRequest.objects.filter(
-            db_models.Q(collection__project__owner=request.user)
-            | db_models.Q(collection__project__members=request.user),
+        from apps.api_testing.script_authorization import accessible_projects
+
+        # 导入项目根目录及集合内的接口时使用相同的项目权限。
+        api_requests = list(ApiRequest.objects.in_projects(accessible_projects(request.user)).filter(
             id__in=request_ids, request_type='HTTP',
-            collection__project__is_deleted=False,
-        ).select_related('collection').distinct())
+        ).select_related('collection'))
         if not api_requests:
             return Response({'error': '未找到可导入的 HTTP 接口用例（WebSocket 用例不支持压测）'},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -390,7 +389,7 @@ class PerfScenarioViewSet(viewsets.ModelViewSet):
         environment_id = request.data.get('environment_id')
         snapshot = None
         if environment_id:
-            project_ids = {api.collection.project_id for api in api_requests}
+            project_ids = {api.project_id for api in api_requests}
             if len(project_ids) != 1:
                 return Response({'error': '选择环境时，接口必须属于同一个项目'},
                                 status=status.HTTP_400_BAD_REQUEST)

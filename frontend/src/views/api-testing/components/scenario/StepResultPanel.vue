@@ -155,6 +155,7 @@
                 v-if="selectedStep.type_snapshot === 'script' && selectedStep.output?.stage"
                 class="script-result-content"
                 :details="selectedStep.output"
+                :script="selectedStep.request_data"
                 stage="script"
               />
               <div
@@ -496,6 +497,11 @@ function rowSummary(row) {
       counts = `${output.affected_rows} ${t('apiTesting.database.affectedRows')}`
     }
     return [connection, sql, counts].filter(Boolean).join(' · ')
+  }
+  if (row.type_snapshot === 'script') {
+    const language = row.request_data?.language || ''
+    const firstLine = String(row.request_data?.code || '').split('\n').find(line => line.trim()) || ''
+    return [language, firstLine.trim()].filter(Boolean).join(' · ')
   }
   if (row.type_snapshot === 'group') return ''
   return output.passed === false ? '未通过' : ''

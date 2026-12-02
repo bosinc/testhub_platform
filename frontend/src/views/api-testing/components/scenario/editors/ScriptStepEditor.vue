@@ -21,7 +21,7 @@
         </el-button>
       </template>
     </ScriptEditor>
-    <ScriptExecutionDetails v-if="result" :details="result" stage="script" />
+    <ScriptExecutionDetails v-if="result" :details="result" :script="result.executed_script" stage="script" />
     <el-alert v-else-if="debugError" class="debug-error" :title="debugError" type="error" :closable="false" />
     <DataFactorySelector v-if="dataFactoryVisible" v-model="dataFactoryVisible" @select="insertFactoryData" />
     <VariableFunctionPicker v-if="variableHelperVisible" v-model="variableHelperVisible" @insert="insertText" />

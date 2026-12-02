@@ -817,9 +817,7 @@ def list_api_requests(ctx: Context, project_id: int, keyword: str = '',
                f'{method}:{collection_id}:{limit}:{offset}')
 
         def build():
-            qs = ApiRequest.objects.filter(
-                collection__project_id=project_id
-            ).select_related('collection').order_by(
+            qs = ApiRequest.objects.in_projects([project_id]).select_related('collection').order_by(
                 'collection__order', 'collection_id', 'order', 'id')
             if keyword:
                 qs = qs.filter(Q(name__icontains=keyword) | Q(url__icontains=keyword))
@@ -863,8 +861,7 @@ def get_api_request(ctx: Context, request_id: int) -> dict:
     """
     def run(user):
         from apps.api_testing.models import ApiRequest, ScenarioStep
-        request = (ApiRequest.objects.filter(
-            id=request_id, collection__project__in=act.accessible_api_projects(user))
+        request = (ApiRequest.objects.in_projects(act.accessible_api_projects(user)).filter(pk=request_id)
             .select_related('collection').first())
         if not request:
             raise ToolError(f'接口请求 {request_id} 不存在或无权限')
@@ -892,7 +889,7 @@ def get_api_request(ctx: Context, request_id: int) -> dict:
             'collection_id': request.collection_id,
             'collection_name': request.collection.name if request.collection else '',
             'collection_path': collection_path,
-            'project_id': request.collection.project_id if request.collection else None,
+            'project_id': request.project_id,
             'headers': request.headers or {},
             'params': request.params or {},
             'body': request.body or {},

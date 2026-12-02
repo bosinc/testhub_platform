@@ -249,6 +249,45 @@ class ScriptIntegrationTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data['execution_details']['status'], 'PASSED', response.data)
 
+    def test_script_step_record_keeps_the_executed_source(self):
+        from ..models import StepExecution
+
+        scenario = ScenarioCase.objects.create(name='script record', project=self.project, created_by=self.user)
+        source = 'count = ${random_int(123, 123, 1)}\nctx.variables.set("count", count)'
+        config = {'language': 'python', 'code': source, 'inputs': {'items': [1, 2]}}
+        save_definition(scenario, [{'id': str(uuid4()), 'type': 'script', 'parent': None, 'position': 0,
+            'name': '记录', 'enabled': True, 'config': config,
+            'source_type': None, 'source_id': None}], user=self.user)
+        execution = execute_scenario_tree(scenario, self.environment, self.user)
+        self.assertTrue(execution['success'], execution)
+
+        step = StepExecution.objects.get(execution_id=execution['execution_id'])
+        # 脚本步骤同样计入步骤统计（HTTP 请求数才只统计 HTTP 步骤）。
+        self.assertEqual(step.execution.results['total_steps'], 1)
+        self.assertEqual(step.execution.results['passed_steps'], 1)
+        # 与数据库步骤一致：记录实际执行的脚本，而不是保存时的模板。
+        self.assertEqual(step.request_data['language'], 'python')
+        self.assertEqual(step.request_data['inputs'], {'items': [1, 2]})
+        self.assertTrue(step.request_data['resolved'])
+        self.assertIn('count = 123', step.request_data['code'])
+        self.assertNotIn('${', step.request_data['code'])
+        # 脚本正文只落在请求数据里，执行输出不重复保存。
+        self.assertNotIn('code', step.output)
+
+    def test_script_debug_returns_the_executed_source(self):
+        scenario = ScenarioCase.objects.create(name='script debug record', project=self.project,
+                                              created_by=self.user)
+        source = 'assert ${random_int(123, 123, 1)} == 123'
+        response = self.client.post(f'/api/api-testing/scenario-cases/{scenario.pk}/debug-step/', {
+            'type': 'script', 'environment_id': self.environment.pk,
+            'config': {'language': 'python', 'code': source},
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        executed = response.data['execution_details']['executed_script']
+        self.assertEqual(executed['language'], 'python')
+        self.assertTrue(executed['resolved'])
+        self.assertEqual(executed['code'], 'assert 123 == 123')
+
     def test_step_save_records_only_a_summary(self):
         from ..models import OperationLog
 

@@ -1,5 +1,5 @@
 from django.db import models
-from django.db.models import Case, F, Q, When
+from django.db.models import Case, F, When
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.utils import timezone
@@ -87,6 +87,12 @@ class ApiCollection(models.Model):
         return self.name
 
 
+class ApiRequestQuerySet(models.QuerySet):
+    def in_projects(self, project_ids):
+        """按接口自身归属的项目过滤；挂不挂目录不影响项目归属。"""
+        return self.filter(project_id__in=project_ids)
+
+
 class ApiRequest(models.Model):
     """API请求模型"""
     REQUEST_TYPE_CHOICES = [
@@ -104,6 +110,9 @@ class ApiRequest(models.Model):
         ('OPTIONS', 'OPTIONS'),
     ]
 
+    objects = ApiRequestQuerySet.as_manager()
+    project = models.ForeignKey(ApiProject, on_delete=models.CASCADE, null=True, blank=True,
+                                related_name='requests', verbose_name='所属项目')
     collection = models.ForeignKey(ApiCollection, on_delete=models.CASCADE, null=True, blank=True,
                                    related_name='requests', verbose_name='所属集合')
     name = models.CharField(max_length=200, verbose_name='请求名称')
@@ -112,16 +121,16 @@ class ApiRequest(models.Model):
                                     verbose_name='请求类型')
     method = models.CharField(max_length=10, choices=HTTP_METHODS, default='GET', verbose_name='请求方法')
     url = models.TextField(verbose_name='请求URL')
-    headers = models.JSONField(default=list, verbose_name='请求头')
-    params = models.JSONField(default=list, verbose_name='URL参数')
-    path_params = models.JSONField(default=list, verbose_name='路径参数')
-    settings = models.JSONField(default=dict, verbose_name='请求设置')
-    body = models.JSONField(default=dict, verbose_name='请求体')
-    auth = models.JSONField(default=dict, verbose_name='认证信息')
-    scripts = models.JSONField(default=default_request_scripts, verbose_name='前后置脚本')
+    headers = models.JSONField(default=list, blank=True, verbose_name='请求头')
+    params = models.JSONField(default=list, blank=True, verbose_name='URL参数')
+    path_params = models.JSONField(default=list, blank=True, verbose_name='路径参数')
+    settings = models.JSONField(default=dict, blank=True, verbose_name='请求设置')
+    body = models.JSONField(default=dict, blank=True, verbose_name='请求体')
+    auth = models.JSONField(default=dict, blank=True, verbose_name='认证信息')
+    scripts = models.JSONField(default=default_request_scripts, blank=True, verbose_name='前后置脚本')
     script_language = models.CharField(max_length=20, default='python', verbose_name='脚本语言')
-    assertions = models.JSONField(default=list, verbose_name='断言规则')
-    extractors = models.JSONField(default=list, verbose_name='变量提取规则')
+    assertions = models.JSONField(default=list, blank=True, verbose_name='断言规则')
+    extractors = models.JSONField(default=list, blank=True, verbose_name='变量提取规则')
 
     order = models.IntegerField(default=0, verbose_name='排序')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建者')
@@ -133,6 +142,12 @@ class ApiRequest(models.Model):
         verbose_name = 'API请求'
         verbose_name_plural = 'API请求'
         ordering = ['order', 'created_at']
+
+    def save(self, *args, **kwargs):
+        # 挂目录但未指定归属项目时，自动与目录的项目保持一致。
+        if not self.project_id and self.collection_id:
+            self.project_id = self.collection.project_id
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.name
@@ -295,6 +310,7 @@ class ScenarioCaseFolder(models.Model):
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE,
                                related_name='children', verbose_name='父文件夹')
     name = models.CharField(max_length=200, verbose_name='文件夹名称')
+    order = models.IntegerField(default=0, editable=False, verbose_name='树中排序')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
 
@@ -326,6 +342,7 @@ class ScenarioCase(models.Model):
                                     verbose_name='执行环境')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='scenario_cases',
                                    verbose_name='创建者')
+    order = models.IntegerField(default=0, editable=False, verbose_name='树中排序')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
 

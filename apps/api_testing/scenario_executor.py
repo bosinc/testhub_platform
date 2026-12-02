@@ -578,17 +578,26 @@ def _http_step(executor, node):
 
 def _script_step(executor, node):
     started = _monotonic()
-    outcome = run_script_step(node['config'], scope=executor.scope,
+    config = node.get('config') or {}
+    outcome = run_script_step(config, scope=executor.scope,
         deadline=executor.deadline, cancel_check=executor.cancel_check,
         authorize_script=execution_authorizer(executor.user,
             executor.scenario.project_id if executor.scenario else None, resource=executor.scenario),
         reserved_names=executor.base_urls, metadata={'step_id': node['id']})
-    display = outcome.get('display') or outcome
+    display = outcome.get('display') or {
+        key: value for key, value in outcome.items() if key != 'executed_script'}
     error = (outcome.get('error') or {}).get('message')
     if outcome.get('output'):
         executor.scope.record_output(node['id'], outcome['output'])
+    # 与数据库步骤一致：记录真正执行的脚本和输入，而不是保存时的模板。
+    executed = outcome.get('executed_script') or {
+        'language': config.get('language') or '',
+        'code': config.get('code') or '',
+        'inputs': config.get('inputs') or {},
+        'resolved': False,
+    }
     executor._record(node, outcome['status'], started=started, error=error,
-                     output=display, logs=display.get('logs', []))
+                     request_info=executed, output=display, logs=display.get('logs', []))
     if outcome['status'] == 'CANCELLED' or _monotonic() >= executor.deadline:
         executor.abort_reason = error or '执行超过总时限'
         return ABORT

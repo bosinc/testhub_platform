@@ -248,6 +248,22 @@ def get_script_runtime(language):
         raise ScriptUnavailable('SCRIPT_RUNTIME_UNAVAILABLE', str(exc) or '脚本运行器不可用') from exc
 
 
+def script_record(redactor, executed):
+    """Describe the script text and inputs the worker really received.
+
+    Mirrors the database step, which records the statement it actually ran
+    rather than the template the user saved. Values are redacted because the
+    record is readable by everyone who can read the execution.
+    """
+    return {
+        'language': executed['language'],
+        'code': redactor.display(executed['code']),
+        'inputs': redactor.display(executed['inputs']),
+        # 变量助手（``${...}``）在执行前解析，解析后的文本才是实际执行的脚本。
+        'resolved': executed['resolved'],
+    }
+
+
 def run_script_step(config, *, scope, deadline, authorize_script, reserved_names=(),
                     cancel_check=None, metadata=None):
     """Use identical input and reserved-name handling for debug and saved steps."""
@@ -258,29 +274,42 @@ def run_script_step(config, *, scope, deadline, authorize_script, reserved_names
             runtime = get_script_runtime(language)
             inputs = scope.resolve_value(config.get('inputs', {}))
         except UnsupportedScriptLanguage as exc:
-            return {**failure(str(exc.detail['code']), str(exc.detail['detail'])), 'stage': 'script'}
+            return _unavailable(str(exc.detail['code']), str(exc.detail['detail']),
+                                language, source, config, scope)
         except ScriptUnavailable as exc:
-            return {**failure(exc.code, str(exc)), 'stage': 'script'}
+            return _unavailable(exc.code, str(exc), language, source, config, scope)
         except VariableResolutionError as exc:
-            return {**failure('INVALID_SCRIPT_VALUE', str(exc)), 'stage': 'script'}
+            return _unavailable('INVALID_SCRIPT_VALUE', str(exc), language, source, config, scope)
     return run_script(language=language, source=source, stage='script', scope=scope, deadline=deadline,
                       authorize_script=authorize_script, inputs=inputs, reserved_names=reserved_names,
                       cancel_check=cancel_check, metadata=metadata, runtime=runtime)
 
 
+def _unavailable(code, message, language, source, config, scope):
+    """Fail before the runtime starts, but still say which script was attempted."""
+    executed = {'language': language, 'code': source,
+                'inputs': config.get('inputs') or {}, 'resolved': False}
+    redactor = Redactor(scope.variables, scope.environment)
+    return {**failure(code, message), 'stage': 'script',
+            'executed_script': script_record(redactor, executed)}
+
+
 def run_script(*, language, source, stage, scope, deadline, authorize_script,
                request_view=None, response_view=None, inputs=None, metadata=None,
                cancel_check=None, reserved_names=(), validate_mutations=None, runtime=None):
+    redactor = Redactor(scope.variables, scope.environment, request_view)
+    executed = {'language': language, 'code': source, 'inputs': inputs or {}, 'resolved': False}
     if not source.strip():
-        return {'stage': stage, 'status': 'SKIPPED', 'logs': [], 'journal': [], 'request_mutations': []}
+        return _recorded({'stage': stage, 'status': 'SKIPPED', 'logs': [], 'journal': [],
+                          'request_mutations': []}, redactor, executed)
     if runtime is None:
         try:
             runtime = get_script_runtime(language)
         except UnsupportedScriptLanguage as exc:
-            return {**failure(str(exc.detail['code']), str(exc.detail['detail'])), 'stage': stage}
+            return _recorded({**failure(str(exc.detail['code']), str(exc.detail['detail'])),
+                              'stage': stage}, redactor, executed)
         except ScriptUnavailable as exc:
-            return {**failure(exc.code, str(exc)), 'stage': stage}
-    redactor = Redactor(scope.variables, scope.environment, request_view)
+            return _recorded({**failure(exc.code, str(exc)), 'stage': stage}, redactor, executed)
     try:
         execution_source = source
         if language == 'python' and '${' in source:
@@ -288,6 +317,7 @@ def run_script(*, language, source, stage, scope, deadline, authorize_script,
 
             authorize_script()
             execution_source = VariableResolver().resolve(source)
+            executed.update(code=execution_source, resolved=execution_source != source)
         result = runtime.run(
             execution_source, stage=stage, variables=scope.variables, environment=scope.environment,
             request=request_view, response=response_view, inputs=inputs,
@@ -320,4 +350,14 @@ def run_script(*, language, source, stage, scope, deadline, authorize_script,
     except (OSError, RuntimeError) as exc:
         result = failure('SCRIPT_RUNTIME_UNAVAILABLE', str(exc))
     result['stage'] = stage
+    return _recorded(result, redactor, executed)
+
+
+def _recorded(result, redactor, executed):
+    """Attach the executed script to the result, outside ``display``.
+
+    ``display`` is what a step record stores as its output, so the code lives
+    only in the record's request data instead of being duplicated there.
+    """
+    result['executed_script'] = script_record(redactor, executed)
     return result

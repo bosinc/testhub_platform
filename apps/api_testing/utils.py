@@ -494,7 +494,7 @@ def execute_api_request(api_request, environment, executed_by, scheduled_task=No
     from .request_pipeline import run_request_pipeline, save_request_history
     from .scenario_executor import _validation_message
     try:
-        project_id = api_request.collection.project_id if api_request.collection_id else None
+        project_id = api_request.project_id
         snapshot = EnvironmentResolver.snapshot(environment, user=executed_by, project_id=project_id)
         dto = request_from_model(api_request)
         result = run_request_pipeline(dto, environment=snapshot,

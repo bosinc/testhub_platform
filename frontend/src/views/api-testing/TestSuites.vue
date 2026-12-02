@@ -85,11 +85,15 @@
     <el-dialog
       v-model="dialogVisible"
       :title="editingSuite ? $t('apiTesting.testSuiteManagement.edit') : $t('apiTesting.testSuiteManagement.createTitle')"
-      width="820px"
+      width="min(1300px, 96vw)"
+      class="api-suite-editor-dialog"
+      modal-class="api-suite-editor-overlay"
+      align-center
+      append-to-body
       :close-on-click-modal="false"
       @closed="resetDialog"
     >
-      <el-form :model="form" label-width="80px">
+      <el-form :model="form" class="api-suite-editor-form" label-width="100px">
         <el-form-item :label="$t('apiTesting.testSuiteManagement.nameLabel')" required>
           <el-input v-model="form.name" maxlength="200" :placeholder="$t('apiTesting.testSuiteManagement.namePlaceholder')" />
         </el-form-item>
@@ -115,35 +119,140 @@
       </el-form>
 
       <div class="scenario-picker">
-        <div class="picker-header">
-          <span>{{ $t('apiTesting.testSuiteManagement.selectScenarios', { count: checkedScenarioCount }) }}</span>
-          <el-input v-model="scenarioSearch" size="small" clearable :placeholder="$t('apiTesting.testSuiteManagement.scenarioSearchPlaceholder')" :prefix-icon="Search" />
-        </div>
-        <el-scrollbar height="320px">
-          <el-tree
-            ref="scenarioTreeRef"
-            v-loading="scenariosLoading"
-            :data="scenarioTree"
-            :props="{ label: 'name', children: 'children' }"
-            :filter-node-method="filterScenarioNode"
-            node-key="id"
-            show-checkbox
-            default-expand-all
-            check-on-click-node
-          >
-            <template #default="{ data }">
-              <span class="tree-node-label">
-                <el-icon><Folder v-if="data.type === 'folder'" /><Document v-else /></el-icon>
-                <span>{{ data.name }}</span>
-              </span>
-            </template>
-          </el-tree>
-        </el-scrollbar>
+        <section class="selector-panel">
+          <div class="panel-header">
+            <h4>{{ $t('apiTesting.testSuiteManagement.availableScenarios') }}</h4>
+            <el-input
+              v-model="scenarioSearch"
+              size="small"
+              clearable
+              :placeholder="$t('apiTesting.testSuiteManagement.scenarioSearchPlaceholder')"
+              :prefix-icon="Search"
+            />
+          </div>
+          <div class="panel-content" v-loading="scenariosLoading">
+            <el-scrollbar height="100%">
+              <el-tree
+                ref="scenarioTreeRef"
+                :data="scenarioTree"
+                :props="{ label: 'name', children: 'children' }"
+                :filter-node-method="filterScenarioNode"
+                node-key="id"
+                show-checkbox
+                default-expand-all
+                check-on-click-node
+                :empty-text="$t('apiTesting.testSuiteManagement.noScenarios')"
+                @check="syncSelectedScenarios"
+              >
+                <template #default="{ data }">
+                  <span class="tree-node-label">
+                    <el-icon><Folder v-if="data.type === 'folder'" /><Document v-else /></el-icon>
+                    <span class="tree-node-name">{{ data.name }}</span>
+                  </span>
+                </template>
+              </el-tree>
+            </el-scrollbar>
+          </div>
+        </section>
+
+        <section class="selector-panel">
+          <div class="panel-header selected-panel-header">
+            <h4>{{ $t('apiTesting.testSuiteManagement.selectedScenarios', { count: selectedScenarios.length }) }}</h4>
+            <div class="selected-scenario-actions">
+              <el-button
+                text
+                type="warning"
+                :icon="Minus"
+                :disabled="saving || draggingScenarios || !checkedSelectedScenarios.length"
+                @click="removeCheckedScenarios"
+              >
+                {{ $t('apiTesting.testSuiteManagement.removeChecked') }}
+              </el-button>
+              <el-button
+                text
+                type="danger"
+                :icon="Delete"
+                :disabled="saving || draggingScenarios || !selectedScenarios.length"
+                @click="clearSelectedScenarios"
+              >
+                {{ $t('apiTesting.testSuiteManagement.clearSelected') }}
+              </el-button>
+            </div>
+          </div>
+          <div class="panel-content selected-scenarios-content">
+            <el-scrollbar height="100%">
+              <table class="selected-scenarios-table" :aria-label="$t('apiTesting.testSuiteManagement.selectedScenarios', { count: selectedScenarios.length })">
+                <colgroup>
+                  <col class="scenario-check-column" />
+                  <col />
+                  <col class="scenario-drag-column" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th class="scenario-check-column">
+                      <el-checkbox
+                        size="small"
+                        :model-value="allSelectedScenariosChecked"
+                        :indeterminate="someSelectedScenariosChecked"
+                        :disabled="saving || draggingScenarios || !selectedScenarios.length"
+                        :aria-label="$t('apiTesting.testSuiteManagement.selectAllScenarios')"
+                        @change="toggleAllSelectedScenarios"
+                      />
+                    </th>
+                    <th>{{ $t('apiTesting.testSuiteManagement.scenarioName') }}</th>
+                    <th class="scenario-drag-column" :aria-label="$t('apiTesting.testSuiteManagement.dragToSort')" />
+                  </tr>
+                </thead>
+                <draggable
+                  v-model="selectedScenarios"
+                  tag="tbody"
+                  item-key="id"
+                  handle=".scenario-drag-handle"
+                  :animation="160"
+                  :disabled="saving || scenariosLoading"
+                  ghost-class="scenario-drag-ghost"
+                  @start="draggingScenarios = true"
+                  @end="draggingScenarios = false"
+                >
+                  <template #item="{ element: scenario }">
+                    <tr @click="toggleSelectedScenarioCheck(scenario)">
+                      <td class="scenario-check-column" @click.stop>
+                        <el-checkbox
+                          size="small"
+                          :model-value="checkedSelectedScenarioIds.has(String(scenario.id))"
+                          :disabled="saving || draggingScenarios"
+                          :aria-label="scenario.name"
+                          @change="toggleSelectedScenarioCheck(scenario)"
+                        />
+                      </td>
+                      <td>
+                        <el-tooltip :content="scenario.name" placement="top" :show-after="300" :disabled="draggingScenarios">
+                          <span class="selected-scenario-name">{{ scenario.name }}</span>
+                        </el-tooltip>
+                      </td>
+                      <td class="scenario-drag-column" @click.stop>
+                        <button
+                          type="button"
+                          class="scenario-drag-handle"
+                          :disabled="saving || scenariosLoading"
+                          :title="$t('apiTesting.testSuiteManagement.dragToSort')"
+                          :aria-label="$t('apiTesting.testSuiteManagement.dragToSort')"
+                          @click.stop
+                        ><el-icon><Rank /></el-icon></button>
+                      </td>
+                    </tr>
+                  </template>
+                </draggable>
+              </table>
+              <el-empty v-if="!selectedScenarios.length" :description="$t('apiTesting.testSuiteManagement.noSelectedScenarios')" :image-size="60" />
+            </el-scrollbar>
+          </div>
+        </section>
       </div>
 
       <template #footer>
         <el-button @click="dialogVisible = false">{{ $t('apiTesting.common.cancel') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="saveSuite">{{ $t('apiTesting.common.save') }}</el-button>
+        <el-button type="primary" :loading="saving" :disabled="draggingScenarios" @click="saveSuite">{{ $t('apiTesting.common.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -153,7 +262,8 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Document, Edit, Folder, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
+import draggable from 'vuedraggable'
+import { Delete, Document, Edit, Folder, Minus, Plus, Rank, Search, VideoPlay } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 import { getEnvironments, getScenarioCaseTree } from '@/api/api-testing'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
@@ -177,8 +287,17 @@ const scenarioSearch = ref('')
 const currentPage = ref(1)
 const pageSize = ref(20)
 const scenarioTreeRef = ref(null)
+const selectedScenarios = ref([])
+const checkedSelectedScenarios = ref([])
+const draggingScenarios = ref(false)
 const form = ref(emptyForm())
 const { t } = useI18n()
+
+const checkedSelectedScenarioIds = computed(() => new Set(checkedSelectedScenarios.value.map((scenario) => String(scenario.id))))
+const allSelectedScenariosChecked = computed(() => selectedScenarios.value.length > 0 &&
+  selectedScenarios.value.every((scenario) => checkedSelectedScenarioIds.value.has(String(scenario.id))))
+const someSelectedScenariosChecked = computed(() => !allSelectedScenariosChecked.value &&
+  selectedScenarios.value.some((scenario) => checkedSelectedScenarioIds.value.has(String(scenario.id))))
 
 function emptyForm() {
   return { name: '', description: '', project: null, environment: null, scenario_case_ids: [] }
@@ -212,8 +331,6 @@ const scenarioTree = computed(() => {
   }
   return root
 })
-
-const checkedScenarioCount = computed(() => scenarioTreeRef.value?.getCheckedNodes(true, false).length || 0)
 
 watch(scenarioSearch, (value) => scenarioTreeRef.value?.filter(value))
 watch(searchText, () => { currentPage.value = 1 })
@@ -319,6 +436,9 @@ async function openCreateSuite() {
   editingSuite.value = null
   form.value = { ...emptyForm(), project: selectedProject.value }
   scenarioSearch.value = ''
+  selectedScenarios.value = []
+  checkedSelectedScenarios.value = []
+  draggingScenarios.value = false
   await loadEnvironments()
   await loadScenarios()
   dialogVisible.value = true
@@ -337,6 +457,9 @@ async function editSuite(item) {
     scenario_case_ids: (item.scenario_cases || []).map((scenario) => scenario.id)
   }
   scenarioSearch.value = ''
+  selectedScenarios.value = [...(item.scenario_cases || [])]
+  checkedSelectedScenarios.value = []
+  draggingScenarios.value = false
   await loadEnvironments(projectId)
   await loadScenarios(projectId)
   dialogVisible.value = true
@@ -351,8 +474,8 @@ async function saveSuite() {
     : selectedProject.value
   if (!projectId) return ElMessage.warning(t('apiTesting.testSuiteManagement.selectProject'))
   if (!form.value.environment) return ElMessage.warning(t('apiTesting.testSuiteManagement.selectEnvironment'))
-  const checkedNodes = scenarioTreeRef.value?.getCheckedNodes(true, false) || []
-  const scenarioCaseIds = checkedNodes.filter((node) => node.type === 'scenario').map((node) => node.id)
+  if (draggingScenarios.value) return
+  const scenarioCaseIds = selectedScenarios.value.map((scenario) => scenario.id)
   saving.value = true
   const body = {
     name: form.value.name.trim(),
@@ -378,6 +501,53 @@ function resetDialog() {
   form.value = emptyForm()
   editingSuite.value = null
   scenarioSearch.value = ''
+  selectedScenarios.value = []
+  checkedSelectedScenarios.value = []
+  draggingScenarios.value = false
+  scenarioTreeRef.value?.setCheckedKeys([])
+}
+
+function syncSelectedScenarios() {
+  if (saving.value || draggingScenarios.value) return
+  const checked = (scenarioTreeRef.value?.getCheckedNodes(true, false) || [])
+    .filter((node) => node.type === 'scenario')
+  const checkedById = new Map(checked.map((scenario) => [String(scenario.id), scenario]))
+  const next = selectedScenarios.value.filter((scenario) => checkedById.has(String(scenario.id)))
+  const selectedIds = new Set(next.map((scenario) => String(scenario.id)))
+  checked.forEach((scenario) => {
+    if (!selectedIds.has(String(scenario.id))) {
+      next.push(scenario)
+      selectedIds.add(String(scenario.id))
+    }
+  })
+  selectedScenarios.value = next
+  checkedSelectedScenarios.value = checkedSelectedScenarios.value
+    .filter((scenario) => selectedIds.has(String(scenario.id)))
+}
+
+function toggleSelectedScenarioCheck(scenario) {
+  if (saving.value || draggingScenarios.value) return
+  checkedSelectedScenarios.value = checkedSelectedScenarioIds.value.has(String(scenario.id))
+    ? checkedSelectedScenarios.value.filter((item) => String(item.id) !== String(scenario.id))
+    : [...checkedSelectedScenarios.value, scenario]
+}
+
+function toggleAllSelectedScenarios(checked) {
+  if (saving.value || draggingScenarios.value) return
+  checkedSelectedScenarios.value = checked ? [...selectedScenarios.value] : []
+}
+
+function removeCheckedScenarios() {
+  const checkedIds = checkedSelectedScenarioIds.value
+  selectedScenarios.value = selectedScenarios.value.filter((scenario) => !checkedIds.has(String(scenario.id)))
+  checkedSelectedScenarios.value = []
+  scenarioTreeRef.value?.setCheckedKeys(selectedScenarios.value.map((item) => item.id))
+}
+
+function clearSelectedScenarios() {
+  selectedScenarios.value = []
+  checkedSelectedScenarios.value = []
+  scenarioTreeRef.value?.setCheckedKeys([])
 }
 
 async function deleteSuite(item) {
@@ -418,9 +588,49 @@ onMounted(loadProjects)
 .row-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 0; white-space: nowrap; }
 .row-actions :deep(.el-button) { flex-shrink: 0; margin-left: 0 !important; padding: 5px 3px; }
 .search-input { width: 380px; }
-.scenario-picker { border: 1px solid var(--el-border-color); border-radius: 4px; }
-.picker-header { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--el-border-color); font-weight: 600; }
-.picker-header :deep(.el-input) { width: 240px; font-weight: 400; }
-.tree-node-label { display: inline-flex; align-items: center; gap: 8px; }
-@media (max-width: 760px) { .test-suites-header-actions { width: 100%; justify-self: stretch; } .project-select { flex: 1 1 auto; } .search-input { width: 100%; } }
+.scenario-picker { display: flex; flex: 1; gap: 16px; width: 100%; min-height: 0; }
+.selector-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--el-border-color); border-radius: 4px; }
+.panel-header { box-sizing: border-box; display: flex; flex: 0 0 44px; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 8px 12px; border-bottom: 1px solid var(--el-border-color); background: var(--el-fill-color-light); }
+.panel-header h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.panel-header :deep(.el-input) { width: min(240px, 58%); }
+.selected-panel-header { flex-wrap: nowrap; }
+.selected-panel-header h4 { flex: 0 0 auto; white-space: nowrap; }
+.selected-scenario-actions { display: flex; flex: 1; justify-content: flex-end; gap: 4px; min-width: 0; }
+.selected-scenario-actions :deep(.el-button) { flex: 0 0 auto; height: 24px; margin-left: 0; padding: 0 4px; }
+.panel-content { flex: 1; min-height: 0; overflow: hidden; padding: 8px; }
+.panel-content :deep(.el-scrollbar) { height: 100%; }
+.api-suite-editor-form { flex: 0 0 auto; }
+.api-suite-editor-form > :deep(.el-form-item) { flex: 0 0 auto; }
+.api-suite-editor-form > :deep(.el-form-item:last-child) { margin-bottom: 18px; }
+:global(.api-suite-editor-dialog) { display: flex; flex-direction: column; height: min(80vh, 760px); max-height: calc(100dvh - 32px); overflow: hidden; }
+:global(.api-suite-editor-overlay .el-overlay-dialog) { overflow: hidden; }
+:global(.api-suite-editor-dialog .el-dialog__header),
+:global(.api-suite-editor-dialog .el-dialog__footer) { flex: 0 0 auto; }
+:global(.api-suite-editor-dialog .el-dialog__body) { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.tree-node-label { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.tree-node-name, .selected-scenario-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-node-name { flex: 1; }
+.selected-scenarios-content :deep(.el-scrollbar__view) { box-sizing: border-box; padding-right: 14px; }
+.selected-scenarios-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 12px; line-height: 23px; color: var(--el-text-color-regular); }
+.selected-scenarios-table th, .selected-scenarios-table td { padding: 2px 5px; border-bottom: 1px solid var(--el-border-color-lighter); text-align: left; vertical-align: middle; }
+.selected-scenarios-table th { position: sticky; top: 0; z-index: 1; background: var(--el-bg-color); color: var(--el-text-color-secondary); }
+.selected-scenarios-table tbody tr { height: 36px; cursor: pointer; }
+.selected-scenarios-table tbody tr:hover { background: var(--el-fill-color-light); }
+.selected-scenario-name { display: block; }
+.scenario-check-column { width: 30px; text-align: center !important; }
+.scenario-drag-column { width: 28px; padding-right: 4px !important; padding-left: 4px !important; text-align: center !important; white-space: nowrap; }
+.selected-scenarios-table :deep(.el-checkbox) { height: 22px; vertical-align: middle; }
+.scenario-drag-handle { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--el-text-color-secondary); cursor: grab; vertical-align: middle; }
+.scenario-drag-handle:hover { background: var(--el-fill-color); color: var(--el-color-primary); }
+.scenario-drag-handle:disabled { cursor: not-allowed; opacity: .5; }
+.scenario-drag-ghost { opacity: .35; }
+/* 选择区占用弹窗剩余空间，滚动只发生在左右列表内部。 */
+:global(.api-suite-editor-dialog .scenario-picker) { min-height: 0; }
+@media (max-width: 760px) {
+  .test-suites-header-actions { width: 100%; justify-self: stretch; }
+  .project-select { flex: 1 1 auto; }
+  .search-input { width: 100%; }
+  .scenario-picker { flex-direction: column; }
+  .selector-panel { min-height: 220px; }
+}
 </style>

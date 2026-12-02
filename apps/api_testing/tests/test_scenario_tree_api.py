@@ -67,7 +67,7 @@ class ScenarioTreeApiTests(ScenarioTreeFixture):
         self.assertEqual(set(scenarios), {self.scenario.id, self.ungrouped.id})
         self.assertEqual(dict(scenarios[self.scenario.id]), {
             'id': self.scenario.id, 'name': '登录成功', 'folder': self.folder.id,
-            'project': self.project.id, 'environment': None,
+            'project': self.project.id, 'environment': None, 'order': self.scenario.order,
         })
         self.assertIsNone(scenarios[self.ungrouped.id]['folder'])
 
@@ -78,7 +78,7 @@ class ScenarioTreeApiTests(ScenarioTreeFixture):
         self.assertEqual(set(folders), {self.folder.id, self.empty_folder.id})
         self.assertEqual(dict(folders[self.empty_folder.id]), {
             'id': self.empty_folder.id, 'project': self.project.id,
-            'parent': self.folder.id, 'name': '空目录',
+            'parent': self.folder.id, 'name': '空目录', 'order': self.empty_folder.order,
         })
 
     def test_without_project_returns_every_accessible_project_only(self):

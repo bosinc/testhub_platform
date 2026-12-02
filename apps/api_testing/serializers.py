@@ -144,6 +144,8 @@ class StrictStringField(serializers.CharField):
 
 
 class ApiRequestSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
+    project = serializers.PrimaryKeyRelatedField(queryset=ApiProject.objects.all(),
+                                                write_only=True, required=False, allow_null=True)
     created_by = UserSerializer(read_only=True)
     url = StrictStringField(allow_blank=True, trim_whitespace=False)
     method = StrictStringField(required=False)
@@ -160,7 +162,7 @@ class ApiRequestSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
         fields = [
             'id', 'name', 'description', 'request_type', 'method', 'url',
             'headers', 'params', 'path_params', 'body', 'auth', 'scripts', 'settings', 'script_language',
-            'assertions', 'extractors', 'collection', 'order', 'created_by',
+            'assertions', 'extractors', 'collection', 'project', 'order', 'created_by',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at']
@@ -178,6 +180,12 @@ class ApiRequestSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
         overrides = {field: attrs[field] for field in REQUEST_FIELDS if field in attrs}
         dto = request_from_model(self.instance, overrides) if self.instance else normalize_request(overrides)
         check_request_ownership(self.context['request'].user, self.instance, attrs)
+        collection = attrs.get('collection', self.instance.collection if self.instance else None)
+        if collection:
+            # 挂在目录下时，归属项目与目录保持一致（显式提交的不一致已在权限校验中拒绝）。
+            attrs.setdefault('project', collection.project)
+        elif self.instance and 'project' not in attrs:
+            attrs['project'] = self.instance.project
         for field in REQUEST_FIELDS:
             if not self.instance or field in attrs:
                 attrs[field] = dto[field]
@@ -276,8 +284,8 @@ class ScenarioCaseFolderSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ScenarioCaseFolder
-        fields = ['id', 'project', 'parent', 'name', 'created_at', 'updated_at']
-        read_only_fields = ['created_at', 'updated_at']
+        fields = ['id', 'project', 'parent', 'name', 'order', 'created_at', 'updated_at']
+        read_only_fields = ['created_at', 'updated_at', 'order']
 
     def validate(self, attrs):
         project = attrs.get('project', getattr(self.instance, 'project', None))
@@ -304,7 +312,7 @@ class ScenarioCaseFolderTreeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ScenarioCaseFolder
-        fields = ['id', 'project', 'parent', 'name']
+        fields = ['id', 'project', 'parent', 'name', 'order']
 
 
 class ScenarioCaseSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
@@ -313,10 +321,10 @@ class ScenarioCaseSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
     class Meta:
         model = ScenarioCase
         fields = [
-            'id', 'name', 'description', 'folder', 'project', 'environment',
+            'id', 'name', 'description', 'folder', 'project', 'environment', 'order',
             'created_by', 'created_at', 'updated_at'
         ]
-        read_only_fields = ['created_at', 'updated_at']
+        read_only_fields = ['created_at', 'updated_at', 'order']
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
@@ -374,12 +382,12 @@ class ScenarioCaseTreeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ScenarioCase
-        fields = ['id', 'name', 'folder', 'project', 'environment']
+        fields = ['id', 'name', 'folder', 'project', 'environment', 'order']
 
 
 class TestSuiteSerializer(serializers.ModelSerializer):
     created_by = UserSerializer(read_only=True)
-    scenario_cases = ScenarioCaseSerializer(many=True, read_only=True)
+    scenario_cases = serializers.SerializerMethodField()
     scenario_case_ids = serializers.ListField(child=serializers.IntegerField(), write_only=True, required=False)
     # 测试套件执行必须绑定明确的环境，避免执行时依赖隐式环境回退。
     environment = serializers.PrimaryKeyRelatedField(
@@ -394,6 +402,14 @@ class TestSuiteSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'description', 'project', 'environment', 'environment_name', 'scenario_cases',
                   'scenario_case_ids', 'created_by', 'created_at', 'updated_at']
         read_only_fields = ['created_at', 'updated_at']
+
+    def get_scenario_cases(self, obj):
+        if 'testsuiteitem_set' in getattr(obj, '_prefetched_objects_cache', {}):
+            items = obj.testsuiteitem_set.all()
+        else:
+            items = obj.testsuiteitem_set.select_related('scenario_case', 'scenario_case__created_by').order_by('order')
+        scenarios = [item.scenario_case for item in items]
+        return ScenarioCaseSerializer(scenarios, many=True, context=self.context).data
 
     def create(self, validated_data):
         scenario_case_ids = validated_data.pop('scenario_case_ids', [])

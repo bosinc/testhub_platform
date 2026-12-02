@@ -1487,7 +1487,7 @@ def create_api_request_action(arguments: dict, user) -> dict:
     # 同项目同 method + url 的既有请求作为「可能重复」提示返回，不自动合并：
     # 同一接口不同入参（body/params）是常见场景，自动复用会丢失区分度。
     similar = list(
-        ApiRequest.objects.filter(collection__project=project, method=method, url=url)
+        ApiRequest.objects.in_projects([project.pk]).filter(method=method, url=url)
         .values('id', 'name')[:5])
 
     from apps.api_testing.script_authorization import project_locks

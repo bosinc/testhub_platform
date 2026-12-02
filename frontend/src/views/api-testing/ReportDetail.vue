@@ -73,13 +73,27 @@
         <el-card shadow="never" class="detail-card result-card">
           <template #header>
             <div class="card-header">
-              <span class="card-title">{{ $t('apiTesting.report.executionResultDetail') }}</span>
-              <span class="card-subtitle">{{ $t('apiTesting.report.totalScenarios') }}: {{ scenarioResults.length }}</span>
+              <div class="result-card-heading">
+                <span class="card-title">{{ $t('apiTesting.report.executionResultDetail') }}</span>
+                <div class="result-filters" role="group" :aria-label="$t('apiTesting.report.executionResultDetail')">
+                  <button
+                    v-for="filter in resultFilters"
+                    :key="filter.key"
+                    type="button"
+                    class="result-filter"
+                    :class="{ active: scenarioResultFilter === filter.key }"
+                    :aria-pressed="scenarioResultFilter === filter.key"
+                    @click="scenarioResultFilter = filter.key"
+                  >
+                    {{ filter.label }} ({{ filter.count }})
+                  </button>
+                </div>
+              </div>
             </div>
           </template>
 
-          <el-collapse v-if="scenarioResults.length" v-model="expandedScenarioIds">
-            <el-collapse-item v-for="(scenario, index) in scenarioResults" :key="index" :name="String(index)">
+          <el-collapse v-if="filteredScenarioResults.length" v-model="expandedScenarioIds">
+            <el-collapse-item v-for="{ scenario, index } in filteredScenarioResults" :key="scenario.id || index" :name="String(index)">
               <template #title>
                 <div class="scenario-title">
                   <span class="status-dot" :class="statusDotClass(scenario)" />
@@ -137,9 +151,23 @@ const report = ref(null)
 const loading = ref(false)
 const expandedScenarioIds = ref([])
 const scenarioDetails = ref({})
+const scenarioResultFilter = ref('all')
 let reportRequestId = 0
 
 const scenarioResults = computed(() => report.value?.scenario_results || [])
+const resultFilters = computed(() => {
+  const passed = scenarioResults.value.filter(isScenarioPassed).length
+  const failed = scenarioResults.value.filter(isScenarioFailed).length
+  return [
+    { key: 'all', label: t('apiTesting.scenarioEditor.resultFilterAll'), count: scenarioResults.value.length },
+    { key: 'passed', label: t('apiTesting.scenarioEditor.resultFilterPassed'), count: passed },
+    { key: 'failed', label: t('apiTesting.scenarioEditor.resultFilterFailed'), count: failed }
+  ]
+})
+const filteredScenarioResults = computed(() => scenarioResults.value
+  .map((scenario, index) => ({ scenario, index }))
+  .filter(({ scenario }) => scenarioResultFilter.value === 'all' ||
+    (scenarioResultFilter.value === 'passed' ? isScenarioPassed(scenario) : isScenarioFailed(scenario))))
 const stats = computed(() => {
   const total = Number(report.value?.total_scenarios) || scenarioResults.value.length
   const passed = Number(report.value?.passed_scenarios) || 0
@@ -168,6 +196,7 @@ const loadReport = async () => {
   report.value = null
   expandedScenarioIds.value = []
   scenarioDetails.value = {}
+  scenarioResultFilter.value = 'all'
   try {
     const response = await getApiSuiteExecution(reportId.value)
     if (requestId !== reportRequestId) return
@@ -221,10 +250,17 @@ const isScenarioPassed = (scenario) => {
   if (scenario.conclusion) return scenario.conclusion === 'PASSED'
   return scenario.status === 'COMPLETED' && !scenario.failed_requests
 }
+const isScenarioFailed = (scenario) => {
+  if (scenario.suite_status) return scenario.suite_status === 'FAILED'
+  if (scenario.conclusion) return scenario.conclusion === 'FAILED'
+  return scenario.status === 'FAILED' || Number(scenario.failed_requests) > 0
+}
 const scenarioStatusType = (scenario) => isScenarioPassed(scenario) ? 'success' : 'danger'
 const scenarioStatusText = (scenario) => scenarioStatusType(scenario) === 'success' ? t('apiTesting.report.passed') : t('apiTesting.report.failed')
 const statusDotClass = (scenario) => scenarioStatusType(scenario) === 'success' ? 'is-passed' : 'is-failed'
 const toPanelExecution = (scenario, detail) => ({
+  // 步骤数（含脚本、循环等）取 summary，请求数只统计 HTTP 步骤。
+  summary: detail?.summary || {},
   passed: detail?.passed ?? scenario.passed_requests ?? 0,
   failed: detail?.failed ?? scenario.failed_requests ?? 0,
   skipped: detail?.skipped ?? scenario.skipped_steps ?? 0,
@@ -259,6 +295,11 @@ onBeforeUnmount(() => { reportRequestId++ })
 .detail-card :deep(.el-card__body) { padding: 20px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .card-title { color: #303133; font-size: 16px; font-weight: 600; }
+.result-card-heading { display: flex; align-items: center; gap: 18px; min-width: 0; }
+.result-filters { display: flex; align-items: center; gap: 6px; }
+.result-filter { padding: 7px 14px; border: 0; border-radius: 8px; background: transparent; color: #606266; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.result-filter:hover { color: var(--el-color-primary); }
+.result-filter.active { background: #f5f7fa; color: #303133; box-shadow: 0 1px 4px rgb(0 0 0 / 8%); }
 .card-subtitle { color: #909399; font-size: 13px; }
 .report-metrics { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 10px; padding: 10px 14px; background: #fff; border: 1px solid var(--el-border-color-lighter); border-radius: 4px; }
 .report-metrics__stat { display: inline-flex; align-items: baseline; gap: 6px; }
@@ -284,5 +325,5 @@ onBeforeUnmount(() => { reportRequestId++ })
 .scenario-loading { min-height: 120px; }
 .scenario-load-error { display: flex; align-items: center; gap: 12px; padding: 16px 0; color: var(--el-color-danger); }
 .error-text { margin: 0; padding: 14px; overflow: auto; color: var(--el-color-danger); background: #fff5f5; border-radius: 4px; white-space: pre-wrap; }
-@media screen and (max-width: 720px) { .page-title { font-size: 18px; } .report-metrics__track { flex-basis: 100%; order: 3; } }
+@media screen and (max-width: 720px) { .page-title { font-size: 18px; } .report-metrics__track { flex-basis: 100%; order: 3; } .result-card-heading { flex-wrap: wrap; gap: 8px; } .result-filter { padding: 6px 9px; } }
 </style>
