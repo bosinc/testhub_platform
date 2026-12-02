@@ -334,33 +334,18 @@ const editPlanForm = reactive({
   is_active: true
 })
 
-const buildPlanRules = (form) => ({
+// 用例可在创建空计划后关联；编辑空计划也只校验名称和关联项目。
+const buildPlanRules = () => ({
   name: [
     { required: true, message: computed(() => t('execution.planNameRequired')), trigger: 'blur' }
   ],
   projects: [
     { required: true, message: computed(() => t('execution.projectsRequired')), trigger: 'change' }
-  ],
-  testcases: [
-    {
-      required: true,
-      message: computed(() => t('execution.testcasesRequired')),
-      trigger: 'change',
-      validator: (rule, value, callback) => {
-        if (!form.projects || form.projects.length === 0) {
-          callback(new Error(t('execution.selectProjectBeforeTestcases')))
-        } else if (!value || value.length === 0) {
-          callback(new Error(t('execution.testcasesRequired')))
-        } else {
-          callback()
-        }
-      }
-    }
   ]
 })
 
-const createPlanRules = buildPlanRules(newPlanForm)
-const editPlanRules = buildPlanRules(editPlanForm)
+const createPlanRules = buildPlanRules()
+const editPlanRules = buildPlanRules()
 
 const fetchTestPlans = async () => {
   loading.value = true

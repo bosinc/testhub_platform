@@ -47,7 +47,6 @@
             <div class="sidebar-title-row">
               <el-input
                 v-model="moduleSearch"
-                size="small"
                 clearable
                 :placeholder="$t('testcase.searchModules')"
               >
@@ -66,6 +65,7 @@
               :data="filteredModuleTree"
               :props="{ label: 'name', children: 'children' }"
               node-key="id"
+              :current-node-key="selectedModule && selectedModule !== 'none' ? Number(selectedModule) : null"
               :default-expanded-keys="expandedModuleKeys"
               :auto-expand-parent="false"
               highlight-current
@@ -462,6 +462,7 @@ import dayjs from 'dayjs'
 import * as XLSX from 'xlsx'
 import { getPreferredProjectId, rememberSelectedProject } from '@/utils/projectSelection'
 import { formatStepPairs } from '@/utils/testcaseSteps'
+import { findModulePath, incrementModuleCount, mergeTestCaseRows } from '@/utils/testcaseListState.mjs'
 
 const { t, locale } = useI18n()
 const router = useRouter()
@@ -481,6 +482,33 @@ const expandedModuleKeys = ref([])
 const moduleProjectId = ref('')
 const moduleSearch = ref('')
 const selectedModule = ref('')
+// 仅恢复用例列表本页的模块筛选，避免刷新后丢失用户正在查看的目录。
+const MODULE_SELECTION_STORAGE_KEY = 'testcase-list-module-selection'
+const getModuleSelectionStorageKey = () => {
+  const user = JSON.parse(localStorage.getItem('user') || '{}')
+  return `${MODULE_SELECTION_STORAGE_KEY}:${user.id || 'anonymous'}`
+}
+const rememberModuleSelection = () => {
+  try {
+    sessionStorage.setItem(getModuleSelectionStorageKey(), JSON.stringify({
+      projectId: moduleProjectId.value,
+      moduleId: selectedModule.value,
+      expandedKeys: expandedModuleKeys.value
+    }))
+  } catch (error) {
+    console.warn('保存用例列表模块筛选失败:', error)
+  }
+}
+const restoreModuleSelection = () => {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(getModuleSelectionStorageKey()) || 'null')
+    if (!saved || !projects.value.some(project => String(project.id) === String(saved.projectId))) return null
+    return saved
+  } catch (error) {
+    console.warn('读取用例列表模块筛选失败:', error)
+    return null
+  }
+}
 const includeChildModules = ref(true)
 const allProjectCount = ref(0)
 const unassignedCount = ref(0)
@@ -613,17 +641,6 @@ const buildListParams = (page, size) => {
   return params
 }
 
-const isUnfilteredProjectList = () => (
-  Boolean(projectFilter.value)
-  && String(projectFilter.value) === String(moduleProjectId.value)
-  && !selectedModule.value
-  && !searchText.value
-  && !priorityFilter.value
-  && !automatabilityFilter.value
-  && !maintainerFilter.value
-  && !(Array.isArray(dateRange.value) && dateRange.value.length === 2)
-)
-
 const fetchTestCases = async () => {
   loading.value = true
   try {
@@ -631,8 +648,6 @@ const fetchTestCases = async () => {
     testcases.value = response.data.results || []
     total.value = response.data.count || 0
     automationSummary.value = response.data.automation_summary || automationSummary.value
-    // 未筛选项目列表时，列表响应的总数就是左侧“全部用例”数量，避免再次请求 page_size=1。
-    if (isUnfilteredProjectList()) allProjectCount.value = total.value
     // 详情页需要复用当前列表的筛选结果，保存已加载行作为导航和编辑弹窗左侧列表。
     saveDetailNavigationContext()
     currentPage.value = 1
@@ -662,16 +677,15 @@ const loadMore = async () => {
       return
     }
     if (keepSelectAll) syncingSelection.value = true
-    // 原地 push 而非整体替换数组：el-table 在 data 引用变化时会 clearSelection()，
-    // 保持同一数组实例才能让已勾选的行不被清空
-    testcases.value.push(...results)
+    // 新建后分页边界会移动；原地去重合并，保留已加载行和勾选状态。
+    const added = mergeTestCaseRows(testcases.value, results, buildListParams().ordering)
     currentPage.value = nextPage
     if (typeof response.data.count === 'number') total.value = response.data.count
     if (response.data.automation_summary) automationSummary.value = response.data.automation_summary
     saveDetailNavigationContext()
     if (keepSelectAll) {
       await nextTick()
-      results.forEach(row => tableRef.value?.toggleRowSelection(row, true))
+      added.forEach(row => tableRef.value?.toggleRowSelection(row, true))
       await nextTick()
       selectedTestCases.value = tableRef.value?.getSelectionRows() || selectedTestCases.value
       selectAllMode.value = true
@@ -755,20 +769,28 @@ const handleMoveModuleSelect = node => {
 const handleCopyModuleSelect = node => {
   copyTargetModule.value = node.id
 }
+const applyExpandedModuleKeys = () => {
+  expandedModuleKeys.value.forEach(moduleId => moduleTreeRef.value?.getNode(moduleId)?.expand())
+}
 const loadModuleTree = async () => {
   if (!moduleProjectId.value) {
     moduleTree.value = []
+    allProjectCount.value = 0
+    unassignedCount.value = 0
     moduleTreeLoading.value = false
     return
   }
   moduleTreeLoading.value = true
   try {
-    // 全部用例数量由未筛选列表请求复用，未分配模块数量随模块树一并返回，无需再请求用例列表。
+    // 根模块计数已包含后代；恢复模块筛选时也能直接得到项目总数。
     const { data } = await api.get('/testcases/modules/', {
       params: { project: moduleProjectId.value, include_unassigned: 'true' }
     })
     moduleTree.value = data.modules || []
     unassignedCount.value = data.unassigned_count || 0
+    allProjectCount.value = unassignedCount.value + moduleTree.value.reduce((sum, node) => sum + node.count, 0)
+    await nextTick()
+    applyExpandedModuleKeys()
   } catch (error) { ElMessage.error(t('testcase.fetchModulesFailed')) }
   finally { moduleTreeLoading.value = false }
 }
@@ -776,6 +798,7 @@ const handleModuleExpand = (module) => {
   if (!expandedModuleKeys.value.includes(module.id)) {
     expandedModuleKeys.value = [...expandedModuleKeys.value, module.id]
   }
+  rememberModuleSelection()
 }
 const handleModuleCollapse = (module) => {
   const collapsedIds = new Set()
@@ -785,6 +808,7 @@ const handleModuleCollapse = (module) => {
   }
   collectDescendantIds(module)
   expandedModuleKeys.value = expandedModuleKeys.value.filter(id => !collapsedIds.has(id))
+  rememberModuleSelection()
 }
 const allowModuleDrop = (draggingNode, dropNode, dropType) => {
   return !moduleSearch.value.trim()
@@ -822,6 +846,8 @@ const handleModuleDrop = async (draggingNode) => {
 const handleModuleProjectChange = () => {
   rememberSelectedProject(moduleProjectId.value, projects.value)
   selectedModule.value = ''
+  expandedModuleKeys.value = []
+  rememberModuleSelection()
   moduleTreeRef.value?.setCurrentKey(null)
   projectFilter.value = moduleProjectId.value || ''
   if (!moduleProjectId.value) { allProjectCount.value = 0; unassignedCount.value = 0 }
@@ -830,6 +856,7 @@ const handleModuleProjectChange = () => {
 }
 const selectModule = (id) => {
   selectedModule.value = id
+  rememberModuleSelection()
   moduleTreeRef.value?.setCurrentKey(id && id !== 'none' ? Number(id) : null)
   projectFilter.value = moduleProjectId.value || ''
   handleFilter()
@@ -1021,7 +1048,7 @@ const navigateFormCase = (offset) => {
   if (target) editingCaseId.value = target.id
 }
 
-const onCaseFormSaved = async detail => {
+const onCaseFormSaved = async (detail, mode) => {
   if (!detail?.id) return
   const row = testcases.value.find(item => String(item.id) === String(detail.id))
   if (row) {
@@ -1030,6 +1057,36 @@ const onCaseFormSaved = async detail => {
     updateAutomationEligibility(row, detail.automatability)
     Object.assign(row, detail)
     if (automationLinks && !detail.automation_links) row.automation_links = automationLinks
+  }
+  if (mode === 'create') {
+    const createdProjectId = detail.project?.id
+    const createdModuleId = detail.module?.id
+    if (String(createdProjectId) === String(moduleProjectId.value)) {
+      allProjectCount.value += 1
+      if (createdModuleId) incrementModuleCount(moduleTree.value, createdModuleId)
+      else unassignedCount.value += 1
+    }
+    try {
+      // 让后端按与列表完全相同的筛选规则判断新用例是否属于当前结果。
+      const params = { ...buildListParams(1, 1), id: detail.id }
+      const { data } = await api.get('/testcases/', { params })
+      const createdRow = (data.results || [])[0]
+      if (createdRow) {
+        mergeTestCaseRows(testcases.value, [createdRow], params.ordering || '-created_at')
+        total.value += 1
+        automationSummary.value.total += 1
+        if (createdRow.automatability) automationSummary.value.automatable_total += 1
+        if (selectAllMode.value) {
+          syncingSelection.value = true
+          await nextTick()
+          tableRef.value?.toggleRowSelection(createdRow, true)
+          selectedTestCases.value = tableRef.value?.getSelectionRows() || selectedTestCases.value
+          syncingSelection.value = false
+        }
+      }
+    } catch (error) {
+      console.warn('更新新建用例列表失败:', error)
+    }
   }
   const snapshot = formNavigationCases.value.find(item => String(item.id) === String(detail.id))
   if (snapshot) {
@@ -1459,12 +1516,38 @@ const fetchMaintainers = async () => {
 onMounted(async () => {
   await fetchProjects()
   const preferredProjectId = getPreferredProjectId(projects.value)
-  moduleProjectId.value = preferredProjectId ?? (projects.value[0]?.id ?? '')
+  const savedSelection = restoreModuleSelection()
+  const savedProject = savedSelection && projects.value.find(project => String(project.id) === String(savedSelection.projectId))
+  moduleProjectId.value = savedProject?.id ?? preferredProjectId ?? (projects.value[0]?.id ?? '')
   if (moduleProjectId.value) rememberSelectedProject(moduleProjectId.value, projects.value)
-  if (preferredProjectId) projectFilter.value = preferredProjectId
+  if (savedProject) {
+    selectedModule.value = String(savedSelection.moduleId ?? '')
+    expandedModuleKeys.value = savedSelection.expandedKeys || []
+  }
+  projectFilter.value = moduleProjectId.value || ''
   // 维护人只用于筛选下拉，不阻塞首屏；列表与模块树互不依赖，并行加载。
   fetchMaintainers()
   await Promise.all([fetchTestCases(), loadModuleTree()])
+  const selectedPath = selectedModule.value && selectedModule.value !== 'none'
+    ? findModulePath(moduleTree.value, selectedModule.value)
+    : []
+  const selectionWasRemoved = selectedModule.value !== 'none' && Boolean(selectedModule.value) && !selectedPath.length
+  if (selectionWasRemoved) selectedModule.value = ''
+  const validModuleIds = new Set()
+  const collectModuleIds = nodes => nodes.forEach(node => {
+    validModuleIds.add(String(node.id))
+    collectModuleIds(node.children || [])
+  })
+  collectModuleIds(moduleTree.value)
+  expandedModuleKeys.value = [...new Set([
+    ...expandedModuleKeys.value.filter(id => validModuleIds.has(String(id))),
+    ...selectedPath.slice(0, -1).map(node => node.id)
+  ])]
+  projectFilter.value = moduleProjectId.value || ''
+  moduleTreeRef.value?.setCurrentKey(selectedModule.value && selectedModule.value !== 'none' ? Number(selectedModule.value) : null)
+  applyExpandedModuleKeys()
+  rememberModuleSelection()
+  if (selectionWasRemoved) await fetchTestCases()
 })
 </script>
 

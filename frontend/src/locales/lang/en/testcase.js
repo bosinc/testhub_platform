@@ -113,7 +113,7 @@ export default {
     security: 'Security Testing',
 
     // Placeholders
-    searchPlaceholder: 'Search case title',
+    searchPlaceholder: 'Search title or ID',
     caseTitlePlaceholder: 'Enter test case title',
     caseDescriptionPlaceholder: 'Enter case description',
     selectPriority: 'Select priority',

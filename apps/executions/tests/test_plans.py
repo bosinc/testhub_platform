@@ -147,6 +147,17 @@ class TestPlanApiTests(PlanTestBase):
         self.assertEqual(plan.version, self.version)
         self.assertEqual(self.run_case(plan, self.case_a).executed_by, self.assignee)
 
+    def test_create_allows_plan_without_testcases(self):
+        response = self.client.post(self.list_url, {
+            'name': '稍后关联用例的计划',
+            'projects': [self.project.id],
+            'testcases': [],
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        plan = TestPlan.objects.get(id=response.data['id'])
+        self.assertFalse(TestRunCase.objects.filter(test_run__test_plan=plan).exists())
+
     def test_status_toggle_keeps_version_and_runs(self):
         plan = self.create_plan()
 

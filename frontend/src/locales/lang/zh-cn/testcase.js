@@ -113,7 +113,7 @@ export default {
     security: '安全测试',
 
     // Placeholders
-    searchPlaceholder: '搜索用例标题',
+    searchPlaceholder: '搜索用例标题或 ID',
     caseTitlePlaceholder: '请输入测试用例标题',
     caseDescriptionPlaceholder: '请输入用例描述',
     selectPriority: '请选择优先级',

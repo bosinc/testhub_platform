@@ -124,7 +124,7 @@
                     :data="filteredModuleTree(run)"
                     :props="{ label: 'name', children: 'children' }"
                     node-key="id"
-                    default-expand-all
+                    :default-expand-all="false"
                     :expand-on-click-node="false"
                     @node-click="node => selectModule(run, String(node.id))">
                     <template #default="{ data }">

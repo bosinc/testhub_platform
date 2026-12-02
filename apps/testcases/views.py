@@ -71,6 +71,19 @@ class TestCaseOrderingFilter(filters.OrderingFilter):
         return queryset.order_by(*order_by)
 
 
+class TestCaseSearchFilter(filters.SearchFilter):
+    """用例列表搜索：纯数字按 ID 精确匹配（兼顾标题），其余仅按标题模糊匹配。"""
+
+    def filter_queryset(self, request, queryset, view):
+        search = request.query_params.get(self.search_param, '').strip()
+        # BigAutoField 上限为 19 位，超出范围的数字按普通文本处理，避免整数溢出。
+        if search.isdigit() and len(search) <= 19 and 0 < int(search) <= 9223372036854775807:
+            return queryset.filter(
+                models.Q(id=int(search)) | models.Q(title__icontains=search)
+            )
+        return super().filter_queryset(request, queryset, view)
+
+
 def get_user_accessible_projects(user):
     return Project.objects.filter(
         models.Q(owner=user) | models.Q(members=user)
@@ -415,9 +428,10 @@ class TestCaseListCreateView(generics.ListCreateAPIView):
     queryset = TestCase.objects.all()
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = TestCasePagination
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, TestCaseOrderingFilter]
-    filterset_fields = ['priority', 'test_type', 'automatability']
-    search_fields = ['title', 'description']
+    filter_backends = [DjangoFilterBackend, TestCaseSearchFilter, TestCaseOrderingFilter]
+    # 新建后按 ID 查询当前筛选下的单条记录，供前端增量插入，无需重新加载列表。
+    filterset_fields = ['id', 'priority', 'test_type', 'automatability']
+    search_fields = ['title']
     ordering_fields = ['id', 'created_at', 'updated_at', 'priority']
     ordering = ['-created_at']
 

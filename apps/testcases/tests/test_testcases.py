@@ -138,6 +138,29 @@ class TestCaseApiTests(APITestCase):
         self.assertEqual(len(response.data['results']), 1)
         self.assertIn('支付', response.data['results'][0]['title'])
 
+    def test_search_testcase_by_id(self):
+        """输入纯数字时按 ID 精确匹配用例"""
+        target = TCModel.objects.create(
+            title='目标用例', project=self.project, author=self.user,
+        )
+        TCModel.objects.create(
+            title='其他用例', project=self.project, author=self.user,
+        )
+        response = self.client.get(self.list_url, {'search': str(target.id)})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['id'], target.id)
+
+    def test_search_does_not_match_description(self):
+        """搜索不再匹配用例描述，仅匹配标题或 ID"""
+        TCModel.objects.create(
+            title='标题无关键词', description='描述里有唯一关键词',
+            project=self.project, author=self.user,
+        )
+        response = self.client.get(self.list_url, {'search': '唯一关键词'})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data['results']), 0)
+
     def test_filter_by_priority(self):
         """按优先级过滤用例"""
         TCModel.objects.create(
