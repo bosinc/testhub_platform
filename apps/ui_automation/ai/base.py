@@ -838,7 +838,7 @@ except Exception:
 
 # 浏览器启动失败时，依赖库可能尚未保存进程句柄。
 from browser_use.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
-from .ai_browser_lifecycle import install_launch_cleanup, run_agent
+from .browser_lifecycle import install_launch_cleanup, run_agent
 
 install_launch_cleanup(LocalBrowserWatchdog)
 

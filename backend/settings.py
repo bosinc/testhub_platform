@@ -15,7 +15,7 @@ def parse_csv(value):
 # ==================== API 测试脚本运行器 ====================
 # 脚本执行默认可用。生产镜像通过 SCRIPT_ISOLATED_ROOT 提供独立运行环境，
 # 未配置时直接使用当前应用进程的解释器运行
-SCRIPT_CONCURRENCY = config('SCRIPT_CONCURRENCY', default=4, cast=int)
+SCRIPT_CONCURRENCY = config('SCRIPT_CONCURRENCY', default=2, cast=int)
 if not 1 <= SCRIPT_CONCURRENCY <= 32:
     raise ImproperlyConfigured('SCRIPT_CONCURRENCY 必须在 1-32 之间')
 

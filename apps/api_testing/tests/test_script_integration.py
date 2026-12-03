@@ -37,7 +37,7 @@ class ScriptRuntimeReuseTests(SimpleTestCase):
             for debug in (True, False):
                 with override_settings(DEBUG=debug, SCRIPT_ISOLATED_ROOT=''):
                     self.assertIs(_python_runtime(), runtime)
-                    self.assertEqual(initialize.call_args.args, (Path(directory) / 'runtime' / 'scripts',))
+                    self.assertEqual(initialize.call_args.args, (Path(directory) / 'scripts',))
                     self.assertIsNone(initialize.call_args.kwargs['isolated_root'])
             self.assertEqual(initialize.call_count, 1)
             # Configuring an isolated root switches to the container runtime and

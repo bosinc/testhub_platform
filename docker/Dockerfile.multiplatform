@@ -14,12 +14,18 @@ FROM python:3.12-slim-bookworm AS script-base
 FROM script-base
 ARG TARGETARCH
 ARG MYSQL_VERSION=8.4.9
+# EasyOCR/torch 保留可选安装；Airtest 图像识别仍可用。
+# 需要文字识别时 --build-arg INSTALL_OCR=true，实际内存取决于模型和输入。
+ARG INSTALL_OCR=false
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/playwright \
     DJANGO_SETTINGS_MODULE=backend.settings \
-    PATH=/opt/mysql/bin:$PATH
+    PATH=/opt/mysql/bin:$PATH \
+    REDIS_MAXMEMORY=128mb
+# 限制 glibc arena 数量以减少内存保留，收益与线程争用需结合负载测量。
+ENV MALLOC_ARENA_MAX=2
 WORKDIR /app
 
 # 禁止 apt 在构建时启动守护进程，运行时由 Supervisor 统一管理。
@@ -50,13 +56,20 @@ RUN case "$TARGETARCH" in \
     && /opt/mysql/bin/mysqld --version
 
 COPY requirements.txt ./
-# Airtest 元数据包含 Windows 依赖，Linux 单独安装所需依赖；CPU 版 OCR。
-RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchvision==0.21.0 \
-    && sed '/^airtest==/d' requirements.txt > /tmp/requirements-linux.txt \
-    && pip install -r /tmp/requirements-linux.txt 'opencv-python-headless<4.12' \
+# Airtest 元数据包含 Windows 依赖，Linux 单独安装所需依赖。
+# OpenCV 统一使用 requirements 中的 headless；EasyOCR 同样依赖此发行包。
+RUN sed -e '/^airtest==/d' -e '/^easyocr==/d' requirements.txt > /tmp/requirements-linux.txt \
+    && pip install -r /tmp/requirements-linux.txt \
        'Jinja2>=2.8' 'mss==6.1.0' 'facebook-wda==1.5.0' filelock ffmpeg-python tidevice \
     && pip install --no-deps airtest==1.4.3 \
+    && if [ "$INSTALL_OCR" = "true" ]; then \
+         pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchvision==0.21.0 \
+         && pip install easyocr==1.7.2 ; \
+       fi \
     && python -m playwright install --with-deps chromium
+
+# 阻止后续传递依赖重新混装 cv2，并验证 Airtest 默认特征匹配 API。
+RUN python -c "from importlib.metadata import distributions; variants = {d.metadata['Name'].lower() for d in distributions() if d.metadata['Name'].lower().startswith('opencv-')}; assert variants == {'opencv-python-headless'}, variants; import cv2; cv2.SIFT_create(); cv2.BRISK_create()"
 
 COPY . .
 COPY --from=script-base / /opt/testhub-script-root/
@@ -68,10 +81,14 @@ RUN mkdir /opt/testhub-script-root/worker \
     && chmod -R a-w /opt/testhub-script-root
 COPY --from=frontend-builder /build/frontend/dist /usr/share/nginx/html
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY docker/mysql-lowmem.cnf /etc/mysql/testhub-lowmem.cnf
 RUN mkdir -p /app/logs /app/media /app/static_files /app/perf_workspace /var/lib/mysql /var/lib/redis /run/mysqld \
     && chown -R mysql:mysql /var/lib/mysql /run/mysqld \
     && sed -i 's/\r$//' /app/allure/bin/allure \
     && chmod +x /app/allure/bin/allure
+
+# 在目标架构的 MySQL 8.4 中验证参数，配置错误应在构建时暴露。
+RUN /opt/mysql/bin/mysqld --defaults-file=/etc/mysql/testhub-lowmem.cnf --validate-config --user=mysql --datadir=/var/lib/mysql
 
 # 启动脚本、数据库初始化和 Supervisor 配置属于同一个镜像启动契约，集中维护在此处。
 RUN <<'BUILD'
@@ -85,7 +102,7 @@ set -eu
 mkdir -p /run/mysqld /var/lib/mysql /var/lib/redis
 chown -R mysql:mysql /var/lib/mysql /run/mysqld
 if [ ! -d /var/lib/mysql/mysql ]; then
-    mysqld --no-defaults --initialize-insecure --user=mysql --datadir=/var/lib/mysql
+    mysqld --defaults-file=/etc/mysql/testhub-lowmem.cnf --initialize-insecure --user=mysql --datadir=/var/lib/mysql
 fi
 
 # Script execution is always available, so verify worker isolation at startup.
@@ -196,7 +213,7 @@ supervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface
 serverurl=unix:///run/testhub-supervisor.sock
 
 [program:mysql]
-command=/opt/mysql/bin/mysqld --no-defaults --user=mysql --datadir=/var/lib/mysql --socket=/run/mysqld/mysqld.sock --pid-file=/run/mysqld/mysqld.pid --bind-address=127.0.0.1 --port=3306 --mysqlx=0 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+command=/opt/mysql/bin/mysqld --defaults-file=/etc/mysql/testhub-lowmem.cnf --user=mysql --datadir=/var/lib/mysql --socket=/run/mysqld/mysqld.sock --pid-file=/run/mysqld/mysqld.pid --bind-address=127.0.0.1 --port=3306 --mysqlx=0 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
 priority=10
 autorestart=true
 stopwaitsecs=60
@@ -206,7 +223,8 @@ stderr_logfile=/dev/stderr
 stderr_logfile_maxbytes=0
 
 [program:redis]
-command=/usr/bin/redis-server --bind 127.0.0.1 --protected-mode yes --dir /var/lib/redis --appendonly yes --daemonize no
+# Redis 同时保存认证临时状态，达到预算时拒绝写入，不能淘汰验证码或锁。
+command=/usr/bin/redis-server --bind 127.0.0.1 --protected-mode yes --dir /var/lib/redis --appendonly yes --daemonize no --maxmemory %(ENV_REDIS_MAXMEMORY)s --maxmemory-policy noeviction
 priority=10
 autorestart=true
 stopwaitsecs=30

@@ -37,7 +37,7 @@ def _check_isolated_root(root):
 
 
 class ScriptProcessRuntime:
-    def __init__(self, state_dir, *, concurrency=4, executable=sys.executable,
+    def __init__(self, state_dir, *, concurrency=2, executable=sys.executable,
                  rss_limit=256 * 1024 * 1024, isolated_root=None,
                  stage_timeout=3, queue_timeout=2):
         if isolated_root is not None:

@@ -1,6 +1,6 @@
 import logging
 import asyncio
-from .ai_base import BaseBrowserAgent
+from .base import BaseBrowserAgent
 
 logger = logging.getLogger('django')
 
@@ -12,7 +12,8 @@ class BrowserAgent(BaseBrowserAgent):
     def __init__(self, execution_mode='text', enable_gif=True, case_name=None):
         self.enable_gif = enable_gif
         self.case_name = case_name or "Adhoc Task"
-        super().__init__(execution_mode='text')
+        # 将录制开关与用例名称传给基类，避免基类默认值覆盖调用方配置。
+        super().__init__(execution_mode='text', enable_gif=enable_gif, case_name=case_name)
 
 # ============================================================================
 # EXPORTED FUNCTIONS (FACTORY)

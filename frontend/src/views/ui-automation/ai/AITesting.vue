@@ -41,10 +41,11 @@
                 <el-icon><VideoPlay /></el-icon>
                 {{ $t('uiAutomation.ai.startExecution') }}
               </el-button>
+              <!-- 排队和分析阶段也可停止；拿到执行记录后即可发送持久化停止信号。 -->
               <el-button
                 type="danger"
                 @click="handleStop"
-                :disabled="!running || analyzing"
+                :disabled="!running || !currentExecutionId"
                 v-if="running"
               >
                 <el-icon><SwitchButton /></el-icon>

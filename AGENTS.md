@@ -169,7 +169,7 @@ The platform supports multiple AI providers configured in `requirement_analysis.
 - DeepSeek, Qwen (通义千问), SiliconFlow (硅基流动), Zhipu (智谱), Xiaomi (小米), OpenAI-compatible APIs
 - AI roles: `writer` (测试用例编写专家), `reviewer` (测试评审专家), `browser_use_text` (Browser Use 文本模式)
 
-UI automation AI mode uses `browser-use` library with LangChain for intelligent browser automation (`apps/ui_automation/ai_agent.py`).
+UI automation AI mode uses `browser-use` library with LangChain for intelligent browser automation (`apps/ui_automation/ai/agent.py`). AI execution and report modules live in `apps/ui_automation/ai/`.
 
 ## Testing Prompt Templates
 

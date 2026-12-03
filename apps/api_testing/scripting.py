@@ -45,7 +45,8 @@ def _isolated_root():
 
 
 def _script_state_dir():
-    return settings.BASE_DIR / 'runtime' / 'scripts'
+    """脚本并发槽位与执行状态统一存放在项目根目录的 scripts 下。"""
+    return settings.BASE_DIR / 'scripts'
 
 
 def _runtime_unavailable_reason():
@@ -65,7 +66,7 @@ def _python_runtime():
         raise ValueError(reason)
     runtime = _cached_python_runtime(
         os.getpid(), _script_state_dir(), _isolated_root(),
-        getattr(settings, 'SCRIPT_CONCURRENCY', 4),
+        getattr(settings, 'SCRIPT_CONCURRENCY', 2),
         getattr(settings, 'SCRIPT_RSS_LIMIT_BYTES', 256 * 1024 * 1024),
         getattr(settings, 'SCRIPT_STAGE_TIMEOUT_SECONDS', 3),
         getattr(settings, 'SCRIPT_QUEUE_TIMEOUT_SECONDS', 2),

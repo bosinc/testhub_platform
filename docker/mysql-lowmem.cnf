@@ -1,0 +1,27 @@
+# TestHub 单容器 MySQL 低内存配置
+# 由 docker/Dockerfile.multiplatform 复制到 /etc/mysql/testhub-lowmem.cnf，
+# supervisor 通过 --defaults-file 加载（必须是 mysqld 的第一个参数）。
+#
+# 小型单机部署的起始预算；实际 RSS 和查询延迟需在代表性负载下验证。
+
+[mysqld]
+
+# ---------- 内存 ----------
+innodb_buffer_pool_size       = 128M
+# MySQL 8.4 默认 64M；小事务为主先用 16M，并观察 Innodb_log_waits。
+innodb_log_buffer_size        = 16M
+# 限制内部临时表峰值，超出后使用磁盘；这不是预分配的常驻内存。
+temptable_max_ram             = 64M
+tmp_table_size                = 16M
+
+# ---------- 连接 ----------
+# 后台任务与 Web 线程也会建立连接，部署后需观察 Max_used_connections。
+max_connections               = 50
+thread_cache_size             = 8
+table_open_cache              = 400
+
+# 保留 performance_schema、binlog、redo 容量、线程栈和每连接缓冲的默认值，
+# 避免内存调优改变恢复能力或放大排序/连接缓冲。
+
+[client]
+default_character_set = utf8mb4

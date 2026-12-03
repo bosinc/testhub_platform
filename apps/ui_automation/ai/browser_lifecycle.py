@@ -6,7 +6,7 @@ import logging
 import inspect
 from contextlib import suppress
 
-from .browser_processes import owned_processes, process_tree, terminate_processes
+from ..browser_processes import owned_processes, process_tree, terminate_processes
 
 logger = logging.getLogger(__name__)
 

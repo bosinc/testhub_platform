@@ -17,7 +17,7 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
 from .. import script_runner, test_executor
-from ..ai_browser_lifecycle import install_launch_cleanup, run_agent
+from ..ai.browser_lifecycle import install_launch_cleanup, run_agent
 from ..browser_processes import terminate_processes
 from ..models import TestExecution, TestSuite, UiProject
 
@@ -231,7 +231,7 @@ class BrowserCleanupTests(SimpleTestCase):
                 await asyncio.sleep(30)
 
             agent.run = execute
-            with patch('apps.ui_automation.ai_browser_lifecycle.browser_processes', return_value=[]):
+            with patch('apps.ui_automation.ai.browser_lifecycle.browser_processes', return_value=[]):
                 result = await run_agent(agent, should_stop=started.is_set)
             self.assertEqual(result, agent.history)
             agent.close.assert_awaited_once()
@@ -250,7 +250,7 @@ class BrowserCleanupTests(SimpleTestCase):
                 await asyncio.sleep(30)
 
             agent.run = wait
-            with patch('apps.ui_automation.ai_browser_lifecycle.browser_processes', return_value=[]):
+            with patch('apps.ui_automation.ai.browser_lifecycle.browser_processes', return_value=[]):
                 with self.assertRaisesRegex(RuntimeError, 'database unavailable'):
                     await run_agent(agent, should_stop=Mock(side_effect=RuntimeError('database unavailable')))
             agent.close.assert_awaited_once()

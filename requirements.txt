@@ -182,7 +182,8 @@ Pillow==12.1.0
 
 # OCR 文字识别支持
 easyocr==1.7.2
-opencv-contrib-python==4.6.0.66
+# 与 Docker/EasyOCR 共用 cv2；支持 Airtest 默认模板、SIFT、BRISK 策略。
+opencv-python-headless==4.11.0.86
 numpy==1.26.4
 
 # websocket推送进度

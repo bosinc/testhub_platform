@@ -27,6 +27,8 @@ services:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${DB_PASSWORD}}
       SECRET_KEY: ${SECRET_KEY:?现有 .env 中需要配置 SECRET_KEY}
       REDIS_URL: redis://127.0.0.1:6379/0
+      # 数据预算不等于进程 RSS 上限；保留持久化且不自动淘汰认证状态。
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-128mb}
       DEBUG: "False"
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost,http://127.0.0.1}
@@ -43,7 +45,7 @@ services:
       UI_REMOTE_NODE: ${UI_REMOTE_NODE:-local}
       # 脚本执行默认可用；容器内使用镜像自带的只读运行环境，本地无需配置。
       SCRIPT_ISOLATED_ROOT: /opt/testhub-script-root
-      SCRIPT_CONCURRENCY: ${SCRIPT_CONCURRENCY:-4}
+      SCRIPT_CONCURRENCY: ${SCRIPT_CONCURRENCY:-2}
     ports:
       # BIND_HOST=127.0.0.1 用于同机宿主机 Nginx 终止 TLS；默认 0.0.0.0 用于 ALB/负载均衡回源（由安全组限制来源）
       - "${BIND_HOST:-0.0.0.0}:${FRONTEND_PORT:-80}:80"
