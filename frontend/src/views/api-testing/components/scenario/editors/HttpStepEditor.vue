@@ -101,3 +101,9 @@ function flatten(value) {
 }
 </script>
 
+<style scoped>
+/* 标题保持可见，请求/响应面板占据标题之外的全部高度。 */
+.http-step-editor { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.http-step-editor > :deep(.step-title-row) { flex-shrink: 0; }
+</style>
+

@@ -1,5 +1,5 @@
 <template>
-  <div class="step-editor-panel">
+  <div class="step-editor-panel" :class="{ 'is-http': node.type === 'http' }">
     <div v-if="!['http', 'database', 'script'].includes(node.type)" class="panel-header">
       <span class="panel-reference">#{{ node.reference_id }}</span>
       <span class="panel-type" :class="node.type">{{ typeLabel }}</span>
@@ -148,6 +148,8 @@ const typeLabel = computed(() => t(TYPE_LABELS[props.node.type] || props.node.ty
 
 <style scoped>
 .step-editor-panel { padding: 10px 0px; }
+/* HTTP 步骤把可用高度传给公共请求/响应分栏，其他步骤保留原有滚动布局。 */
+.step-editor-panel.is-http { display: flex; flex-direction: column; height: 100%; min-height: 0; box-sizing: border-box; overflow: hidden; }
 .panel-header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .panel-reference {
   color: var(--el-text-color-secondary); font-size: 13px;

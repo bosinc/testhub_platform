@@ -1,7 +1,6 @@
 """Project access, ownership checks and execution-time identity refresh."""
 
 from contextlib import contextmanager
-import hashlib
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ObjectDoesNotExist
@@ -113,17 +112,6 @@ def execution_authorizer(user, project_id, *, resource=None):
         else:
             project_access(current_user, current_project)
     return authorize
-
-
-def audit_scripts(user, resource, dto):
-    from .utils import log_operation
-    if not any(source.strip() for source in dto['scripts'].values()):
-        return
-    # Record script changes without writing source code to the operation log.
-    hashes = {key: hashlib.sha256(value.encode()).hexdigest() for key, value in dto['scripts'].items()}
-    log_operation(operation_type='edit', resource_type='request', resource_id=resource.pk,
-                  resource_name=resource.name, user=user,
-                  description=f"脚本更新 language={dto['script_language']} hash={hashes}")
 
 
 def check_request_ownership(user, instance, attrs):

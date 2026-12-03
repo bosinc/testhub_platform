@@ -2114,6 +2114,7 @@ const useLocalVariableCategories = () => {
 }
 
 .request-detail {
+  --detail-padding: 10px;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2121,13 +2122,12 @@ const useLocalVariableCategories = () => {
   gap: 0;
   overflow: hidden;
   /* 与左侧栏保持同样的内边距，环境选择器在顶部区域内垂直居中 */
-  padding: 10px;
+  padding: var(--detail-padding);
 }
 
-/* 页面外层不滚动：环境与接口名固定，请求/响应内容在面板内部滚动。 */
-.request-detail :deep(.request-response-panel) {
-  overflow-y: auto;
-}
+/* 请求/响应拖拽条跨过详情区左右内边距，保持与卡片边缘齐平。 */
+.request-detail :deep(.request-response-panel.resizable-split-pane) { overflow: visible; }
+.request-detail :deep(.request-response-panel .split-pane-divider) { margin-inline: calc(var(--detail-padding) * -1); }
 
 .environment-row {
   display: flex;

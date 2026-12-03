@@ -1,5 +1,5 @@
 <template>
-  <div class="request-editor">
+  <div ref="editorElementRef" class="request-editor">
     <div class="request-line">
       <div class="request-target">
         <el-select v-if="draft.request_type !== 'WEBSOCKET'" v-model="draft.method" class="method-select" :class="draft.method.toLowerCase()">
@@ -40,15 +40,15 @@
     <el-tabs v-model="activeTab" class="request-tabs">
       <el-tab-pane label="Params" name="params">
         <template #label><CountedTabLabel label="Params" :count="tabCounts.params" /></template>
-        <KeyValueEditor :show-type="true" v-model="draft.params" :placeholder-key="$t('apiTesting.interface.paramName')" :placeholder-value="$t('apiTesting.interface.paramValue')" />
+        <KeyValueEditor :show-type="true" v-model="draft.params" auto-height :placeholder-key="$t('apiTesting.interface.paramName')" :placeholder-value="$t('apiTesting.interface.paramValue')" />
         <div v-if="draft.path_params.length" class="path-parameters-panel">
           <div class="path-parameters-title">Path Params</div>
-          <KeyValueEditor :show-type="true" v-model="draft.path_params" :placeholder-key="$t('apiTesting.interface.paramName')" :placeholder-value="$t('apiTesting.interface.paramValue')" />
+          <KeyValueEditor :show-type="true" v-model="draft.path_params" auto-height :placeholder-key="$t('apiTesting.interface.paramName')" :placeholder-value="$t('apiTesting.interface.paramValue')" />
         </div>
       </el-tab-pane>
       <el-tab-pane label="Headers" name="headers">
         <template #label><CountedTabLabel label="Headers" :count="tabCounts.headers" /></template>
-        <KeyValueEditor v-model="draft.headers" :placeholder-key="$t('apiTesting.interface.headerName')" :placeholder-value="$t('apiTesting.interface.headerValue')" />
+        <KeyValueEditor v-model="draft.headers" auto-height :placeholder-key="$t('apiTesting.interface.headerName')" :placeholder-value="$t('apiTesting.interface.headerValue')" />
       </el-tab-pane>
       <el-tab-pane label="Body" name="body" v-if="draft.request_type !== 'WEBSOCKET'">
         <template #label><CountedTabLabel label="Body" :count="bodyCount" /></template>
@@ -59,15 +59,15 @@
           <div class="body-content body-none" v-if="draft.body.type === 'none'">
             {{ $t('apiTesting.requestEditor.noBody') }}
           </div>
-          <div class="body-content" v-else-if="['form-data', 'x-www-form-urlencoded'].includes(draft.body.type)">
-            <KeyValueEditor v-model="draft.body.data" :show-file="draft.body.type === 'form-data'" />
+          <div class="body-content body-table" v-else-if="['form-data', 'x-www-form-urlencoded'].includes(draft.body.type)">
+            <KeyValueEditor v-model="draft.body.data" auto-height :show-file="draft.body.type === 'form-data'" />
           </div>
           <div class="body-content" v-else-if="draft.body.type === 'binary'">
             <el-upload :auto-upload="false" :show-file-list="false" :on-change="uploadBinary"><el-button>{{ $t('apiTesting.component.keyValueEditor.selectFile') }}</el-button></el-upload>
             <span>{{ draft.body.data?.filename }}</span>
             <el-button @click="draft.body = { type: 'binary', data: null }">{{ $t('apiTesting.interface.clear') }}</el-button>
           </div>
-          <div class="body-content" v-else>
+          <div class="body-content body-text" v-else>
             <div class="raw-options">
               <el-button :icon="MagicStick" @click="emit('data-factory', { field: 'rawBody' })">{{ $t('apiTesting.interface.referDataFactory') }}</el-button>
               <el-button :icon="MagicStick" @click="emit('variable-helper', { field: 'rawBody' })">{{ $t('apiTesting.interface.variableHelper') }}</el-button>
@@ -94,7 +94,7 @@
       <template v-if="draft.request_type !== 'WEBSOCKET'">
         <el-tab-pane v-for="script in scripts" :key="script.stage" :label="scriptStageLabel(t, script.stage)" :name="script.stage">
           <template #label><CountedTabLabel :label="scriptStageLabel(t, script.stage)" :count="tabCounts[script.stage]" /></template>
-          <ScriptEditor v-model="draft.scripts[script.stage]" :language="draft.script_language">
+          <ScriptEditor v-model="draft.scripts[script.stage]" :language="draft.script_language" fill-height>
             <template #toolbar>
               <el-button size="small" :icon="MagicStick" @click="emit('data-factory', { field: script.stage })">{{ $t('apiTesting.interface.referDataFactory') }}</el-button>
               <el-button size="small" :icon="MagicStick" @click="emit('variable-helper', { field: script.stage })">{{ $t('apiTesting.interface.variableHelper') }}</el-button>
@@ -147,11 +147,29 @@ const props = defineProps({
   // Some scenario URLs use custom variables and should not imply a selected environment URL.
   showBaseUrlTag: { type: Boolean, default: true }
 })
-const emit = defineEmits(['update:modelValue', 'send', 'wsConnect', 'wsDisconnect', 'wsSend', 'preview', 'data-factory', 'variable-helper'])
+const emit = defineEmits(['update:modelValue', 'send', 'wsConnect', 'wsDisconnect', 'wsSend', 'preview', 'data-factory', 'variable-helper', 'header-height-change'])
 const { t } = useI18n()
 const draft = ref(createRequestDraft(props.modelValue))
 const activeTab = ref('params')
 const rawBodyInputRef = ref(null)
+const editorElementRef = ref(null)
+// 最小分区高度只保留地址行、元信息和页签栏，不包含页签内容及其上方间距。
+watch(editorElementRef, (element, _, onCleanup) => {
+  if (!element) return
+  const header = element.querySelector('.request-tabs > .el-tabs__header')
+  if (!header) return
+  const updateHeaderHeight = () => {
+    if (!element.clientWidth) return
+    emit('header-height-change', Math.ceil(header.getBoundingClientRect().bottom - element.getBoundingClientRect().top))
+  }
+  const observer = new ResizeObserver(updateHeaderHeight)
+  observer.observe(header)
+  observer.observe(element)
+  // 地址和插槽中的元信息变高时，页签栏的位置也会变化。
+  for (const child of element.children) observer.observe(child)
+  updateHeaderHeight()
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 // Keep the editor list identical to the backend DTO allow-list.
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 const scripts = ['pre_request', 'post_request'].map(stage => ({ stage }))
@@ -278,9 +296,9 @@ defineExpose({ insertText })
 </script>
 
 <style scoped>
-.request-editor { min-width: 0; }
+.request-editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .request-line, .request-target, .raw-options { display: flex; align-items: center; gap: 8px; }
-.request-line { flex-wrap: wrap; margin-bottom: 10px; }
+.request-line { flex-shrink: 0; flex-wrap: wrap; margin-bottom: 10px; }
 .request-target { flex: 1; min-width: 240px; gap: 0; }
 .method-select { width: 110px; flex: 0 0 110px; }
 .url-shell {
@@ -306,6 +324,18 @@ defineExpose({ insertText })
 .method-select :deep(.el-select__selected-item), .method-select :deep(.el-input__inner) { color: var(--method-color); }
 .request-target .method-select :deep(.el-input__wrapper) { border-radius: 6px 0 0 6px; }
 .request-tabs :deep(.el-tabs__item) { height: 36px; font-size: 13px; }
+/* 页签占满请求分区，表单在页签内滚动，正文和脚本编辑器随分区高度伸缩。 */
+.request-tabs { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.request-tabs > :deep(.el-tabs__header) { flex-shrink: 0; }
+.request-tabs > :deep(.el-tabs__content) { flex: 1; min-height: 0; overflow: hidden; }
+.request-tabs > :deep(.el-tabs__content > .el-tab-pane) { height: 100%; overflow: auto; }
+.body-container { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.body-container > .el-radio-group, .raw-options { flex-shrink: 0; }
+/* 表单 Body 按行数自然增高，避免 flex 拉伸短表单或压缩长表单。 */
+.body-table { flex: 0 0 auto; }
+.body-text { display: flex; flex: 1; flex-direction: column; min-height: 100px; }
+.raw-body { display: flex; flex: 1; min-height: 0; }
+.raw-body :deep(.el-textarea__inner) { height: 100%; min-height: 0 !important; resize: none; }
 /* 仅收紧请求页签栏，避免影响页签内容中的弹窗等嵌套组件。 */
 .request-tabs > :deep(.el-tabs__header .el-tabs__item) { padding: 0 10px; }
 @media (max-width: 768px) { .request-target { min-width: 0; width: 100%; flex-basis: 100%; } .raw-options { flex-wrap: wrap; } }

@@ -1,5 +1,5 @@
 <template>
-  <div class="script-editor-panel">
+  <div class="script-editor-panel" :class="{ 'is-fill-height': fillHeight }">
     <div v-if="$slots.toolbar" class="script-toolbar"><slot name="toolbar" /></div>
     <div class="script-editor-body">
       <div ref="host" class="script-editor" />
@@ -39,6 +39,8 @@ import { DEFAULT_SCRIPT_LANGUAGE } from '@/utils/scriptLanguages'
 const props = defineProps({
   modelValue: { type: String, default: '' },
   language: { type: String, default: DEFAULT_SCRIPT_LANGUAGE },
+  // 请求分区随拖拽伸缩，独立脚本步骤继续使用原有默认高度。
+  fillHeight: { type: Boolean, default: false },
   readonly: Boolean
 })
 const emit = defineEmits(['update:modelValue'])
@@ -105,6 +107,9 @@ onBeforeUnmount(() => { completion?.dispose(); editor?.dispose() })
 .script-editor-panel { width: 100%; min-width: 0; border: 1px solid #e4e7ed; border-radius: 6px; overflow: hidden; }
 .script-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-bottom: 1px solid #ebeef5; background: #fafbfc; }
 .script-editor-body { display: flex; height: 280px; min-width: 0; }
+.script-editor-panel.is-fill-height { display: flex; flex-direction: column; height: 100%; min-height: 120px; box-sizing: border-box; }
+.is-fill-height > .script-toolbar { flex-shrink: 0; }
+.is-fill-height > .script-editor-body { flex: 1; height: auto; min-height: 0; }
 .script-editor { min-width: 0; flex: 1; }
 .script-snippets { display: flex; flex-direction: column; align-items: stretch; gap: 6px; flex: 0 0 170px; padding: 8px; border-left: 1px solid #ebeef5; box-sizing: border-box; }
 .script-snippets.is-collapsed { flex-basis: 36px; padding: 8px 2px; }

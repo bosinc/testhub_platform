@@ -1,23 +1,38 @@
 <template>
-  <div class="request-response-panel">
-    <RequestEditor
-      ref="editorRef"
-      v-bind="$attrs"
-      :model-value="modelValue"
-      :environment="environment"
-      :show-base-url-tag="showBaseUrlTag"
-      @update:model-value="emit('update:modelValue', $event)"
-    >
-      <template v-for="(_, name) in $slots" #[name]="slotProps">
-        <slot :name="name" v-bind="slotProps || {}" />
-      </template>
-    </RequestEditor>
-    <ResponseViewer :response="response" :result-placement="resultPlacement" />
-  </div>
+  <ResizableSplitPane
+    class="request-response-panel"
+    direction="vertical"
+    :show-second="Boolean(response)"
+    :default-ratio="0.5"
+    :min-size="requestHeaderHeight"
+    :second-min-size="responseHeaderHeight"
+    :max-size="Infinity"
+    :max-ratio="0"
+  >
+    <template #first>
+      <RequestEditor
+        ref="editorRef"
+        v-bind="$attrs"
+        :model-value="modelValue"
+        :environment="environment"
+        :show-base-url-tag="showBaseUrlTag"
+        @update:model-value="emit('update:modelValue', $event)"
+        @header-height-change="requestHeaderHeight = $event"
+      >
+        <template v-for="(_, name) in $slots" #[name]="slotProps">
+          <slot :name="name" v-bind="slotProps || {}" />
+        </template>
+      </RequestEditor>
+    </template>
+    <template #second>
+      <ResponseViewer :response="response" :result-placement="resultPlacement" fill-height @header-height-change="responseHeaderHeight = $event" />
+    </template>
+  </ResizableSplitPane>
 </template>
 
 <script setup>
 import { ref } from 'vue'
+import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import RequestEditor from './RequestEditor.vue'
 import ResponseViewer from './ResponseViewer.vue'
 
@@ -33,6 +48,9 @@ defineProps({
 })
 const emit = defineEmits(['update:modelValue'])
 const editorRef = ref(null)
+// 两侧均可收至页签栏，最小高度以实际渲染尺寸为准，兼容请求地址换行。
+const requestHeaderHeight = ref(0)
+const responseHeaderHeight = ref(0)
 
 defineExpose({
   // 供页面把数据工厂/变量片段插入当前草稿字段
@@ -42,9 +60,7 @@ defineExpose({
 
 <style scoped>
 .request-response-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  /* 外层只分配可用高度，滚动交给请求和响应各自的页签内容。 */
   flex: 1;
   min-height: 0;
   min-width: 0;

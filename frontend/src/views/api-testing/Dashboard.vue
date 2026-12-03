@@ -109,6 +109,13 @@
               </div>
               <div class="action-label">{{ $t('apiTesting.dashboard.quickActions.automationTesting') }}</div>
             </div>
+            <!-- 测试套件入口与侧边栏共用名称和图标。 -->
+            <div class="action-item" @click="goToTestSuites">
+              <div class="action-icon bg-magenta">
+                <el-icon><Files /></el-icon>
+              </div>
+              <div class="action-label">{{ $t('menu.apiTestSuites') }}</div>
+            </div>
             <div class="action-item" @click="goToHistory">
               <div class="action-icon bg-purple">
                 <el-icon><Timer /></el-icon>
@@ -182,7 +189,7 @@ import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import {
-  Folder, Link, Collection, Timer,
+  Folder, Files, Link, Collection, Timer,
   VideoPlay, Setting, DataAnalysis,
   Plus, Edit, Delete, Operation
 } from '@element-plus/icons-vue'
@@ -250,6 +257,10 @@ const goToInterfaces = () => {
 
 const goToAutomation = () => {
   router.push('/api-testing/automation')
+}
+
+const goToTestSuites = () => {
+  router.push('/api-testing/test-suites')
 }
 
 const goToHistory = () => {
@@ -453,6 +464,11 @@ onMounted(() => {
 
 .action-icon.bg-cyan {
   background-color: #13c2c2;
+}
+
+/* 测试套件使用独立配色，便于区分各个快速入口。 */
+.action-icon.bg-magenta {
+  background-color: #eb2f96;
 }
 
 .action-icon.bg-purple {

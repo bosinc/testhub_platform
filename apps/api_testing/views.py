@@ -67,7 +67,7 @@ from .request_spec import (
 from .request_transport import DEFAULT_REQUEST_TIMEOUT_SECONDS, build_transport
 from .scenario_variables import VariableScope
 from .script_authorization import (
-    accessible_projects, accessible_requests, audit_scripts, execution_authorizer,
+    accessible_projects, accessible_requests, execution_authorizer,
     project_access, project_locks,
 )
 from .scripting import STAGES, language_capabilities
@@ -537,7 +537,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
                     dto = normalize_request({
                         field: item[field] for field in REQUEST_FIELDS if field in item
                     })
-                    imported = ApiRequest.objects.create(
+                    ApiRequest.objects.create(
                         collection=collection,
                         name=item['name'][:200], description=item.get('description', ''),
                         method=dto['method'], url=dto['url'], request_type=dto['request_type'],
@@ -549,7 +549,6 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
                         settings=dto['settings'], created_by=request.user,
                         order=index,
                     )
-                    audit_scripts(request.user, imported, dto)
                     created += 1
         except PermissionDenied:
             raise

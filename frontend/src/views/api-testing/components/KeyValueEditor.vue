@@ -1,5 +1,5 @@
 <template>
-  <div class="key-value-editor">
+  <div class="key-value-editor" :class="{ 'is-auto-height': autoHeight }">
     <div class="header">
       <div class="column key-column">{{ $t('apiTesting.component.keyValueEditor.key') }}</div>
       <div class="column value-column">{{ $t('apiTesting.component.keyValueEditor.value') }}</div>
@@ -176,6 +176,11 @@ const props = defineProps({
     default: false
   },
   showType: {
+    type: Boolean,
+    default: false
+  },
+  // 请求页签负责滚动，参数表按行数自然增高，不单独限制或撑满高度。
+  autoHeight: {
     type: Boolean,
     default: false
   }
@@ -529,6 +534,12 @@ defineExpose({
   overflow-y: auto;
 }
 
+/* 自适应模式移除行区域上限，超出可用空间时由外层页签统一滚动。 */
+.is-auto-height > .rows {
+  max-height: none;
+  overflow-y: visible;
+}
+
 .row {
   display: grid;
   grid-template-columns: minmax(100px, 1fr) minmax(260px, 2.4fr) minmax(120px, 1fr) auto;
@@ -624,7 +635,7 @@ defineExpose({
 }
 
 .footer {
-  padding: 8px;
+  padding: 5px;
   border-top: 1px solid #f5f7fa;
   background: #fafbfc;
 }

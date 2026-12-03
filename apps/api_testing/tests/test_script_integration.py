@@ -308,6 +308,33 @@ class ScriptIntegrationTests(TestCase):
         self.assertEqual(response.data['count'], 1)
         self.assertEqual(response.data['results'][0]['description'], '保存步骤「校验变量」')
 
+    def test_request_save_records_only_a_summary_with_scripts(self):
+        from ..models import OperationLog
+
+        response = self.client.post('/api/api-testing/requests/', {
+            'name': '脚本请求', 'collection': self.collection.pk, 'url': '/echo',
+            'script_language': 'python',
+            'scripts': {'pre_request': 'pass', 'post_request': 'assert True'},
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        request_id = response.data['id']
+        logs = OperationLog.objects.filter(resource_type='request', resource_id=request_id)
+        self.assertEqual(list(logs.values_list('description', flat=True)), ['新增请求「脚本请求」'])
+
+        # Both script stages, clearing scripts and unrelated edits log one summary each.
+        for changes in (
+            {'scripts': {'pre_request': 'assert True'}},
+            {'scripts': {'post_request': 'pass'}},
+            {'description': '只修改描述'},
+            {'scripts': {'pre_request': '', 'post_request': ''}},
+        ):
+            with self.subTest(changes=changes):
+                previous_count = logs.count()
+                response = self.client.patch(f'/api/api-testing/requests/{request_id}/', changes, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(logs.count(), previous_count + 1)
+                self.assertEqual(logs.first().description, '编辑请求「脚本请求」')
+
     def test_project_members_can_edit_scripts_and_other_users_cannot(self):
         self.client.force_authenticate(self.other)
         response = self.client.patch(f'/api/api-testing/requests/{self.request.pk}/',
@@ -422,9 +449,8 @@ class ScriptIntegrationTests(TestCase):
         imported = ApiRequest.objects.get(name='Postman JS')
         self.assertEqual(imported.script_language, 'javascript')
         self.assertEqual(imported.scripts['post_request'], source)
-        audit = OperationLog.objects.get(resource_type='request', resource_id=imported.pk)
-        self.assertIn('language=javascript', audit.description)
-        self.assertNotIn('private-source', audit.description)
+        # Importing scripts persists their contents without an extra script-update log.
+        self.assertFalse(OperationLog.objects.filter(resource_type='request', resource_id=imported.pk).exists())
 
         scenario = ScenarioCase.objects.create(name='Imported HTTP', project=self.project, created_by=self.user)
         request_dto = request_from_model(imported)

@@ -1,8 +1,9 @@
 <template>
   <div
     v-if="response"
+    ref="responseSectionRef"
     class="response-section"
-    :class="{ 'is-fill-height': fillHeight, 'is-result-right': resultPlacement === 'right' }"
+    :class="{ 'is-fill-height': fillHeight, 'is-result-right': resultPlacement === 'right', 'is-header-only': fillHeight && headerOnly }"
   >
     <ResponseResultSummary
       v-if="assertionResults.length || responseDiagnostics"
@@ -94,9 +95,29 @@ const props = defineProps({
   response: { type: Object, default: null },
   // 接口管理和请求历史使用右侧结果栏；步骤调试和详情抽屉沿用顶部布局。
   resultPlacement: { type: String, default: 'top', validator: value => ['top', 'right'].includes(value) },
-  // 详情抽屉需要让编辑器占满断言区域之外的剩余高度。
+  // 详情抽屉和请求/响应分栏需要让编辑器占满分配到的剩余高度。
   fillHeight: { type: Boolean, default: false }
 })
+const emit = defineEmits(['header-height-change'])
+const responseSectionRef = ref(null)
+const headerOnly = ref(false)
+// 响应区可收至主页签栏；顶部断言摘要在此状态下让出空间，避免遮住页签。
+watch(responseSectionRef, (element, _, onCleanup) => {
+  if (!element) return
+  const header = element.querySelector('.result-tabs > .el-tabs__header')
+  if (!header) return
+  const updateHeaderHeight = () => {
+    if (!element.clientWidth) return
+    const height = Math.ceil(header.getBoundingClientRect().height)
+    headerOnly.value = element.clientHeight <= height + 1
+    emit('header-height-change', height)
+  }
+  const observer = new ResizeObserver(updateHeaderHeight)
+  observer.observe(element)
+  observer.observe(header)
+  updateHeaderHeight()
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const { t } = useI18n()
 const resultActiveTab = ref('response')
 const responseActiveTab = ref('body')
@@ -313,6 +334,13 @@ onBeforeUnmount(() => { unmounted = true; disposeResponseEditor() })
 .response-section.is-fill-height > .response-main { display: flex; flex-direction: column; min-height: 0; }
 /* 长断言和诊断在容器内滚动，为固定高度抽屉中的响应编辑器保留空间。 */
 .response-section.is-fill-height > .response-result-summary { max-height: 40%; overflow: auto; }
+/* 右侧结果栏与响应正文等高，各自在分配到的区域内滚动。 */
+.response-section.is-fill-height.is-result-right { align-items: stretch; }
+.response-section.is-fill-height.is-result-right > .response-result-summary { max-height: 100%; }
+/* 收至最小时保留“响应信息 / 请求信息”栏，重新展开后恢复内容与顶部摘要。 */
+.response-section.is-header-only:not(.is-result-right) > .response-result-summary { display: none; }
+.response-section.is-header-only :deep(.result-tabs > .el-tabs__header) { margin-bottom: 0; }
+.response-section.is-header-only :deep(.result-tabs > .el-tabs__content) { display: none; }
 /* 两层 tab 与标题之间保持紧凑，避免大块空白 */
 .result-tabs :deep(.el-tabs__header) { margin: 0 0 6px; }
 .result-tabs :deep(.el-tabs__item) { height: 32px; line-height: 32px; }
@@ -328,7 +356,12 @@ onBeforeUnmount(() => { unmounted = true; disposeResponseEditor() })
 .response-section.is-fill-height :deep(.result-tabs > .el-tabs__content),
 .response-section.is-fill-height :deep(.nested-tabs > .el-tabs__content) { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .response-section.is-fill-height :deep(.result-tabs > .el-tabs__content > .el-tab-pane),
-.response-section.is-fill-height :deep(.nested-tabs > .el-tabs__content > .el-tab-pane) { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
+.response-section.is-fill-height :deep(.nested-tabs > .el-tabs__content > .el-tab-pane) { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: auto; }
+.response-section.is-fill-height :deep(.el-tabs__header),
+.response-section.is-fill-height .response-actions,
+.response-section.is-fill-height .jsonpath-extractor,
+.response-section.is-fill-height .header-row { flex-shrink: 0; }
+.response-section.is-fill-height .jsonpath-extractor { max-height: 40%; overflow: auto; }
 .response-section.is-fill-height .response-content { flex: 1 1 auto; width: 100%; height: auto; min-height: 0; }
 /* 场景详情抽屉的高度固定，长脚本日志在页签内滚动。 */
 .response-section.is-fill-height :deep(.script-result-pane) { overflow: auto; }

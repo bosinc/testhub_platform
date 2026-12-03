@@ -10,7 +10,7 @@ from .request_spec import (
 )
 from .task_notifications import save_task_notification_settings
 from .script_authorization import (
-    audit_scripts, check_collection_ownership, check_request_ownership,
+    check_collection_ownership, check_request_ownership,
     check_scenario_ownership, locked_ownership_write,
 )
 
@@ -88,24 +88,18 @@ class ApiProjectSerializer(serializers.ModelSerializer):
 
 
 class OwnershipWriteMixin:
-    """Revalidate ownership inside the shared project locks before persistence."""
+    """Revalidate ownership before persistence; views record operation summaries."""
 
     def create(self, validated_data):
         with locked_ownership_write(None, validated_data):
             data = self.validate(dict(validated_data))
-            instance = super().create(data)
-            if isinstance(instance, ApiRequest):
-                audit_scripts(self.context['request'].user, instance, request_from_model(instance))
-            return instance
+            return super().create(data)
 
     def update(self, instance, validated_data):
         with locked_ownership_write(instance, validated_data) as locked:
             self.instance = locked
             data = self.validate(dict(validated_data))
-            updated = super().update(locked, data)
-            if isinstance(updated, ApiRequest):
-                audit_scripts(self.context['request'].user, updated, request_from_model(updated))
-            return updated
+            return super().update(locked, data)
 
 
 class ApiCollectionSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
