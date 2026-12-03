@@ -23,6 +23,7 @@ export default {
     addSubmodule: '新建子模块',
     createModule: '新建模块',
     searchModules: '搜索模块名',
+    searchModulesByNameOrId: '搜索模块名或 ID',
     noModulesFound: '未找到模块',
     renameModule: '重命名模块',
     moduleName: '模块名称',

@@ -2337,7 +2337,7 @@ onMounted(async () => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 20px;
+  padding: 10px;
   overflow: hidden;
   height: 100%;
 }
@@ -2619,7 +2619,7 @@ onMounted(async () => {
 }
 
 .execution-result .result-header {
-  padding: 15px;
+  padding: 10px;
   border-bottom: 1px solid #e6e6e6;
   background: #fafafa;
   border-radius: 6px 6px 0 0;
@@ -2633,7 +2633,7 @@ onMounted(async () => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 15px;
+  padding: 0 10px 10px;
 }
 
 .result-content {
@@ -2666,8 +2666,9 @@ onMounted(async () => {
 }
 
 .logs-container {
-  max-height: 500px;
-  overflow-y: auto;
+  /* 日志铺满标签页的剩余高度，超出内容统一由外层 el-tab-pane 滚动。 */
+  min-height: 100%;
+  box-sizing: border-box;
   background: #f5f7fa;
   padding: 15px;
   border-radius: 4px;

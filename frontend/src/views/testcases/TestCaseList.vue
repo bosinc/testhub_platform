@@ -48,7 +48,7 @@
               <el-input
                 v-model="moduleSearch"
                 clearable
-                :placeholder="$t('testcase.searchModules')"
+                :placeholder="$t('testcase.searchModulesByNameOrId')"
               >
                 <template #prefix><el-icon><Search /></el-icon></template>
               </el-input>
@@ -66,7 +66,7 @@
               :props="{ label: 'name', children: 'children' }"
               node-key="id"
               :current-node-key="selectedModule && selectedModule !== 'none' ? Number(selectedModule) : null"
-              :default-expanded-keys="expandedModuleKeys"
+              :default-expanded-keys="visibleExpandedModuleKeys"
               :auto-expand-parent="false"
               highlight-current
               draggable
@@ -535,12 +535,26 @@ const filteredModuleTree = computed(() => {
   if (!keyword) return moduleTree.value
   const filterNodes = (nodes) => nodes.reduce((matches, node) => {
     const children = filterNodes(node.children || [])
-    if (node.name.toLocaleLowerCase().includes(keyword) || children.length) {
+    // 模块 ID 精确匹配，名称继续模糊匹配；保留命中模块的完整祖先路径。
+    if (String(node.id) === keyword || node.name.toLocaleLowerCase().includes(keyword) || children.length) {
       matches.push({ ...node, children })
     }
     return matches
   }, [])
   return filterNodes(moduleTree.value)
+})
+const visibleExpandedModuleKeys = computed(() => {
+  if (!moduleSearch.value.trim()) return expandedModuleKeys.value
+  // 搜索时展开结果的所有父级，清空搜索后恢复原有展开状态。
+  const keys = []
+  const collectParents = nodes => nodes.forEach(node => {
+    if (node.children?.length) {
+      keys.push(node.id)
+      collectParents(node.children)
+    }
+  })
+  collectParents(filteredModuleTree.value)
+  return keys
 })
 const testcases = ref([])
 const projects = ref([])
@@ -770,7 +784,7 @@ const handleCopyModuleSelect = node => {
   copyTargetModule.value = node.id
 }
 const applyExpandedModuleKeys = () => {
-  expandedModuleKeys.value.forEach(moduleId => moduleTreeRef.value?.getNode(moduleId)?.expand())
+  visibleExpandedModuleKeys.value.forEach(moduleId => moduleTreeRef.value?.getNode(moduleId)?.expand())
 }
 const loadModuleTree = async () => {
   if (!moduleProjectId.value) {
@@ -795,12 +809,15 @@ const loadModuleTree = async () => {
   finally { moduleTreeLoading.value = false }
 }
 const handleModuleExpand = (module) => {
+  // 搜索期间的临时展开/折叠不写入模块树的持久化状态。
+  if (moduleSearch.value.trim()) return
   if (!expandedModuleKeys.value.includes(module.id)) {
     expandedModuleKeys.value = [...expandedModuleKeys.value, module.id]
   }
   rememberModuleSelection()
 }
 const handleModuleCollapse = (module) => {
+  if (moduleSearch.value.trim()) return
   const collapsedIds = new Set()
   const collectDescendantIds = (node) => {
     collapsedIds.add(node.id)

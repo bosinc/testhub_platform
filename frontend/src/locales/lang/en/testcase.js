@@ -23,6 +23,7 @@ export default {
     addSubmodule: 'Add submodule',
     createModule: 'Create module',
     searchModules: 'Search modules',
+    searchModulesByNameOrId: 'Search module name or ID',
     noModulesFound: 'No modules found',
     renameModule: 'Rename module',
     moduleName: 'Module name',
