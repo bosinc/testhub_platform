@@ -2063,9 +2063,12 @@ def preview_update_test_plan(ctx: Context, plan_id: int, data: dict) -> dict:
     version?（版本 ID，null 表示不关联版本）, assignees?: [用户 ID]（整体替换，[] 清空）,
     projects?: [项目 ID]（整体替换，至少一个；被移除项目的执行记录与结果会一并删除）,
     testcases?: [功能用例 ID]（整体替换：不在数组里的执行用例及其执行结果会被删除）,
-    add_testcases? / remove_testcases?: [功能用例 ID]（增量增删，不能与 testcases 同时使用）}。
+    add_testcases? / remove_testcases?: [功能用例 ID]（增量增删，不能与 testcases 同时使用）,
+    executor_id?: 用户 ID（仅指定本次新增用例的执行人，不传或 null 沿用默认规则）}。
     只想增删个别用例时请用 add_testcases / remove_testcases，其余用例的执行结果不受影响；
-    新增的用例须属于计划关联项目。
+    新增的用例须属于计划关联项目。默认规则：更新后计划恰好指派一人时取该人，否则留空。
+    executor_id 须为有效且启用的用户，与页面批量指派规则一致。
+    已有用例不重新指派，参数不会成为后续默认值，也不会自动修改计划指派名单。
     """
     arguments = {'plan_id': plan_id, 'data': data or {}}
     return _run_tool(ctx, 'preview_update_test_plan', arguments,

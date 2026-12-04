@@ -840,12 +840,17 @@ _TOOLS = [
                     'version?（null 表示不关联版本）, assignees?: [用户 ID]（整体替换，[] 清空）, '
                     'projects?: [项目 ID]（整体替换，至少一个；被移除项目的执行记录与结果一并删除）, '
                     'testcases?: [功能用例 ID]（整体替换：不在数组里的执行用例及其结果会被删除）, '
-                    'add_testcases? / remove_testcases?: [功能用例 ID]（增量增删，不能与 testcases 同用）}。'
+                    'add_testcases? / remove_testcases?: [功能用例 ID]（增量增删，不能与 testcases 同用）, '
+                    'executor_id?: 用户 ID（仅指定本次新增用例的执行人）}。'
+                    'executor_id 不传或 null 时沿用默认规则：更新后计划恰好指派一人则取该人，否则留空。'
+                    '指定用户须存在且启用，与页面批量指派规则一致，不会自动修改计划指派名单。'
+                    '已有用例不重新指派，该参数不会成为后续默认值；预览显示新增数量和指定执行人。'
                     '只想增删个别用例时用 add_testcases / remove_testcases，其余用例的执行结果不受影响。'
                     '增删项目或用例时要求对涉及的项目有访问权限。',
         read_only=False, idempotent=False, paired_with='confirm_update_test_plan',
         examples=({'plan_id': 42, 'data': {'name': '回归计划-v2', 'is_active': True}},
-                  {'plan_id': 42, 'data': {'add_testcases': [105], 'remove_testcases': [101]}}),
+                  {'plan_id': 42, 'data': {'add_testcases': [105], 'remove_testcases': [101]}},
+                  {'plan_id': 42, 'data': {'add_testcases': [105, 106], 'executor_id': 2}}),
     ),
     ToolMeta(
         name='confirm_update_test_plan', title='确认修改测试计划', category=CATEGORY_CONFIRM,

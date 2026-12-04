@@ -1634,7 +1634,7 @@ def _project_names(project_ids):
 
 _PLAN_CREATE_FIELDS = {'name', 'description', 'is_active', 'version',
                        'projects', 'assignees', 'testcases'}
-_PLAN_UPDATE_FIELDS = _PLAN_CREATE_FIELDS | {'add_testcases', 'remove_testcases'}
+_PLAN_UPDATE_FIELDS = _PLAN_CREATE_FIELDS | {'add_testcases', 'remove_testcases', 'executor_id'}
 
 
 def _plan_scalar_fields(data, creating):
@@ -1753,6 +1753,19 @@ def _resolve_test_plan_update(arguments: dict, user, lock=False):
     data = _data_dict(arguments, _PLAN_UPDATE_FIELDS)
     changes = {'fields': _plan_scalar_fields(data, creating=False)}
 
+    # executor_id 只控制本次新增用例；null 和未传均沿用计划默认执行人。
+    executor = None
+    executor_id = data.get('executor_id')
+    if executor_id is not None:
+        from django.contrib.auth import get_user_model
+
+        if isinstance(executor_id, bool) or not isinstance(executor_id, int) or executor_id <= 0:
+            raise McpActionError('data.executor_id 必须是正整数用户 ID 或 null')
+        executor = get_user_model().objects.filter(id=executor_id, is_active=True).first()
+        if not executor:
+            raise McpActionError(f'执行人 {executor_id} 不存在或已停用')
+        changes['executor'] = executor
+
     if 'version' in data:
         version = _resolve_plan_version(data['version'], user, current_id=plan.version_id)
         changes['version_id'] = version.id if version else None
@@ -1827,6 +1840,8 @@ def _resolve_test_plan_update(arguments: dict, user, lock=False):
             testcases_removed=len(removed),
             results_removed=sum(1 for _, status, _ in removed if status != 'untested'),
         )
+    if executor:
+        impact.update(executor_id=executor.id, executor_username=executor.username)
     return plan, changes, impact
 
 
@@ -2203,6 +2218,11 @@ def _preview_update_test_plan(arguments, user) -> str:
         notes.append(f'移除项目 {_project_names(impact["projects_removed"])} 及其执行记录')
     if impact['testcases_added']:
         notes.append(f'新增 {impact["testcases_added"]} 条执行用例')
+        if impact.get('executor_id'):
+            notes.append(f'新增用例执行人「{impact["executor_username"]}」'
+                         f'（ID {impact["executor_id"]}），已有用例执行人保持不变')
+    elif impact.get('executor_id'):
+        notes.append('本次没有新增用例，executor_id 不会修改已有用例执行人')
     if impact['testcases_removed']:
         note = f'移除 {impact["testcases_removed"]} 条执行用例'
         if impact['results_removed']:

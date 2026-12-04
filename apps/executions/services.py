@@ -179,11 +179,12 @@ def default_executor(test_plan):
     return assignees[0] if len(assignees) == 1 else None
 
 
-def sync_test_runs(test_plan, project_ids, testcase_ids):
+def sync_test_runs(test_plan, project_ids, testcase_ids, *, executor=None):
     """把计划的关联项目、执行记录与执行用例同步为给定集合。
 
     差量同步：仍在集合里的执行用例原样保留（含执行结果），
     只删除被移出的、新增缺少的；不属于关联项目的用例会被忽略。
+    executor 仅作用于新增执行用例；未指定时沿用计划的默认执行人。
     """
     if not project_ids:
         test_plan.projects.clear()
@@ -194,7 +195,7 @@ def sync_test_runs(test_plan, project_ids, testcase_ids):
     valid_project_ids = [project.id for project in valid_projects]
     test_plan.projects.set(valid_project_ids)
 
-    executor = default_executor(test_plan)
+    executor = executor if executor is not None else default_executor(test_plan)
 
     testcase_queryset = TestCase.objects.filter(
         id__in=testcase_ids,
@@ -277,10 +278,11 @@ def create_test_plan(*, creator, fields, version_id=None, assignee_ids=None,
 
 @transaction.atomic
 def update_test_plan(test_plan, *, fields=None, version_id=UNSET, assignee_ids=None,
-                     project_ids=None, testcase_ids=None):
+                     project_ids=None, testcase_ids=None, executor=None):
     """更新测试计划，只处理显式传入的部分（None / UNSET 表示该部分不改）。
 
     project_ids、testcase_ids 任一传入即同步执行记录，另一项沿用计划当前值。
+    executor 是本次新增用例的执行人，不保存为计划配置、不覆盖已有用例。
     """
     for name, value in (fields or {}).items():
         setattr(test_plan, name, value)
@@ -300,5 +302,5 @@ def update_test_plan(test_plan, *, fields=None, version_id=UNSET, assignee_ids=N
                 TestRunCase.objects.filter(test_run__test_plan=test_plan)
                 .values_list('testcase_id', flat=True)
             )
-        sync_test_runs(test_plan, project_ids, testcase_ids)
+        sync_test_runs(test_plan, project_ids, testcase_ids, executor=executor)
     return test_plan

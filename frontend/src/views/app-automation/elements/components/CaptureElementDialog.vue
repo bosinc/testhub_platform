@@ -228,15 +228,9 @@
   </el-dialog>
 </template>
 
-<script setup lang="ts">
+<script setup>
 import { ref, reactive, computed, watch } from 'vue'
-import type { PropType } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-
-interface ProjectItem {
-  id: number
-  name: string
-}
 import { FolderOpened, Plus, Delete } from '@element-plus/icons-vue'
 import {
   getDeviceList,
@@ -253,7 +247,8 @@ const { t } = useI18n()
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
-  projectList: { type: Array as PropType<ProjectItem[]>, default: () => [] }
+  // 父组件传入项目列表，每项包含 id 和 name，用于所属项目下拉框。
+  projectList: { type: Array, default: () => [] }
 })
 
 const emit = defineEmits(['update:modelValue', 'success'])

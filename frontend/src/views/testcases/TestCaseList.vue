@@ -1644,8 +1644,8 @@ onMounted(async () => {
   }
 
   :deep(.filter-select) {
-    width: 160px;
-    flex: 0 0 160px;
+    width: 140px;
+    flex: 0 0 140px;
   }
 
   :deep(.filter-date) {
