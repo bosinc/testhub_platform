@@ -109,8 +109,10 @@ class TestPlanSerializer(serializers.ModelSerializer):
         return services.create_test_plan(creator=creator, fields=validated_data, **relations)
 
     def update(self, instance, validated_data):
+        # 操作人只用于新增用例的默认指派，不作为计划字段写入。
+        operator = validated_data.pop('operator')
         relations = self._pop_relations(validated_data)
-        return services.update_test_plan(instance, fields=validated_data, **relations)
+        return services.update_test_plan(instance, operator=operator, fields=validated_data, **relations)
 
     def get_execution_status(self, obj):
         """按执行用例进度汇总计划状态，供列表筛选和展示使用。"""

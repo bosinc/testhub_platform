@@ -78,6 +78,22 @@ class TestPlanResultsToolsTests(PlanToolBase):
         self.assertEqual((row.status, row.actual_result, row.comments), ('failed', full_text, ''))
         self.assertEqual(row.history.get().actual_result, full_text)
 
+    def test_result_update_preserves_executor_and_fills_only_unassigned(self):
+        self.project.members.add(self.other)
+        TestRunCase.objects.filter(pk=self.rows[1].pk).update(executed_by=None)
+        preview = self.preview([
+            {'run_case_id': self.rows[0].id, 'status': 'passed'},
+            {'run_case_id': self.rows[1].id, 'comments': '补充备注'},
+        ], ctx=self.other_ctx)
+        self.assertIn('保留已有执行人', preview['preview'])
+        result = self.confirm(preview, ctx=self.other_ctx)
+        self.assertEqual([item['executed_by_id'] for item in result['items']],
+                         [self.user.id, self.other.id])
+        for row, expected in zip(self.rows, (self.user, self.other)):
+            row.refresh_from_db()
+            self.assertEqual(row.executed_by, expected)
+            self.assertEqual(row.history.get().executed_by, expected)
+
     def test_all_statuses_including_reset_are_supported(self):
         for state in dict(TestRunCase.STATUS_CHOICES):
             with self.subTest(state=state):
@@ -147,13 +163,13 @@ class TestPlanResultsToolsTests(PlanToolBase):
                          ctx=self.other_ctx, plan_id=plan_id)
         self.confirm(self.preview(ctx=self.other_ctx), ctx=self.other_ctx)
         self.rows[0].refresh_from_db()
-        self.assertEqual(self.rows[0].executed_by_id, self.other.id)
+        self.assertEqual(self.rows[0].executed_by_id, self.user.id)
 
     def test_plan_assignee_can_update_without_project_membership(self):
         TestPlan.objects.get(id=self.plan_id).assignees.add(self.other)
         self.confirm(self.preview(ctx=self.other_ctx), ctx=self.other_ctx)
         self.rows[0].refresh_from_db()
-        self.assertEqual(self.rows[0].executed_by_id, self.other.id)
+        self.assertEqual(self.rows[0].executed_by_id, self.user.id)
 
     def test_unauthorized_and_revoked_permissions(self):
         with self.assertRaises(ToolError):
@@ -239,16 +255,20 @@ class TestPlanResultsToolsTests(PlanToolBase):
         self.assertFalse(TestRunCaseHistory.objects.exists())
 
     @override_settings(MCP_HUMAN_APPROVAL=True)
-    def test_approval_waits_then_records_original_initiator(self):
+    def test_approval_preserves_assigned_executor_and_uses_initiator_for_unassigned(self):
+        TestRunCase.objects.filter(pk=self.rows[0].pk).update(executed_by=self.other)
+        TestRunCase.objects.filter(pk=self.rows[1].pk).update(executed_by=None)
         with patch('apps.mcp.confirm.notify_pending_approval'):
-            preview = self.preview()
+            preview = self.preview([
+                {'run_case_id': row.id, 'status': 'passed'} for row in self.rows])
         self.assertEqual(self.confirm(preview)['status'], 'awaiting_approval')
         self.assertFalse(TestRunCaseHistory.objects.exists())
         approve_pending(self.pending(), self.other)
-        self.assertEqual(self.rows[0].history.get().executed_by_id, self.user.id)
+        self.assertEqual(self.rows[0].history.get().executed_by_id, self.other.id)
+        self.assertEqual(self.rows[1].history.get().executed_by_id, self.user.id)
         status = tools.get_approval_status(self.ctx, preview['confirm_token'])
         self.assertEqual(status['status'], 'approved')
-        self.assertEqual(status['result']['updated'], 1)
+        self.assertEqual(status['result']['updated'], 2)
 
     @override_settings(MCP_HUMAN_APPROVAL=True)
     def test_approval_rechecks_conflicts_and_permissions(self):

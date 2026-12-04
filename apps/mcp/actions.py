@@ -1852,7 +1852,8 @@ def update_test_plan_action(arguments: dict, user) -> dict:
 
     with transaction.atomic():
         plan, changes, impact = _resolve_test_plan_update(arguments, user, lock=True)
-        services.update_test_plan(plan, **changes)
+        # 人工审批也传入原操作发起人，不能用审批人或计划创建者代替。
+        services.update_test_plan(plan, operator=user, **changes)
     return {
         'plan_id': plan.id,
         'name': plan.name,
@@ -1888,7 +1889,7 @@ def _preview_update_test_plan_results(arguments, user):
         str(case_id): services.result_snapshot(row) for case_id, row in targets.items()
     }
     lines = [f'将更新测试计划 {arguments["plan_id"]} 的 {len(results)} 条执行结果，'
-             '每条记录执行历史；执行人为操作发起人。']
+             '每条记录执行历史；保留已有执行人，未指派时使用操作发起人。']
     labels = {'status': '状态', 'actual_result': '实际结果', 'comments': '备注'}
 
     def display(value):

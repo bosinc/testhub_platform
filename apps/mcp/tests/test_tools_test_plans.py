@@ -3,14 +3,18 @@
 
 运行: python manage.py test apps.mcp.tests.test_tools_test_plans
 """
+from unittest.mock import patch
+
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
 from mcp.server.fastmcp.exceptions import ToolError
 
-from apps.executions.models import TestPlan, TestRun, TestRunCase
+from apps.executions import services
+from apps.executions.models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
 from apps.mcp import tools as mcp_tools
+from apps.mcp.confirm import approve_pending
 from apps.mcp.models import McpCallLog, McpPendingConfirm
 from apps.mcp.tests.test_tools import ToolBase
 from apps.mcp.tests.utils import ctx_with_jwt
@@ -54,6 +58,13 @@ class PlanToolBase(ToolBase):
 
 
 class CreateTestPlanToolTest(PlanToolBase):
+    def test_multiple_or_no_assignees_use_initiator_as_executor(self):
+        for assignees in ([], [self.user.id, self.other.id]):
+            with self.subTest(assignees=assignees):
+                plan_id = self.create_plan(assignees=assignees)['plan_id']
+                self.assertEqual(set(TestRunCase.objects.filter(test_run__test_plan_id=plan_id)
+                                     .values_list('executed_by_id', flat=True)), {self.user.id})
+
     def test_preview_does_not_write_and_confirm_creates_plan(self):
         preview = mcp_tools.preview_create_test_plan(self.ctx, data={
             'name': '版本回归计划', 'description': 'MCP 创建',
@@ -124,6 +135,55 @@ class CreateTestPlanToolTest(PlanToolBase):
 
 
 class UpdateTestPlanToolTest(PlanToolBase):
+    def test_added_cases_use_post_update_assignees_or_initiator(self):
+        self.project.members.add(self.other)
+        for field in ('add_testcases', 'testcases'):
+            for extra in ({}, {'executor_id': None}):
+                for assignees, expected in (([], self.other.id), ([self.user.id], self.user.id),
+                                            ([self.user.id, self.other.id], self.other.id)):
+                    with self.subTest(field=field, extra=extra, assignees=assignees):
+                        plan_id = self.create_plan(
+                            assignees=[self.user.id], testcases=[self.case_a.id])['plan_id']
+                        old = TestRunCase.objects.get(test_run__test_plan_id=plan_id)
+                        self.mark(plan_id, self.case_a, 'passed')
+                        original = TestRunCase.objects.filter(pk=old.pk).values().get()
+                        # 包含已有用例，验证重复关联不因新默认值重新指派。
+                        self.update_plan(plan_id, {
+                            field: [self.case_a.id, self.case_b.id], 'assignees': assignees, **extra,
+                        }, ctx=self.other_ctx)
+                        new = TestRunCase.objects.get(test_run__test_plan_id=plan_id, testcase=self.case_b)
+                        self.assertEqual(new.executed_by_id, expected)
+                        self.assertEqual(new.status, 'untested')
+                        self.assertIsNone(new.executed_at)
+                        self.assertFalse(new.history.exists())
+                        self.assertEqual(TestRunCase.objects.filter(pk=old.pk).values().get(), original)
+
+    def test_explicit_executor_overrides_single_assignee_and_initiator(self):
+        for assignees, executor in (([self.user.id], self.other), ([], self.other),
+                                    ([self.user.id, self.other.id], self.other)):
+            with self.subTest(assignees=assignees):
+                plan_id = self.create_plan(assignees=assignees, testcases=[self.case_a.id])['plan_id']
+                self.update_plan(plan_id, {
+                    'add_testcases': [self.case_b.id], 'executor_id': executor.id,
+                })
+                self.assertEqual(TestRunCase.objects.get(
+                    test_run__test_plan_id=plan_id, testcase=self.case_b).executed_by_id, executor.id)
+
+    def test_approval_defaults_executor_to_initiator_not_approver(self):
+        self.project.members.add(self.other)
+        with override_settings(MCP_HUMAN_APPROVAL=False):
+            plan_id = self.create_plan(testcases=[self.case_a.id])['plan_id']
+        with override_settings(MCP_HUMAN_APPROVAL=True):
+            with patch('apps.mcp.confirm.notify_pending_approval'):
+                preview = mcp_tools.preview_update_test_plan(
+                    self.other_ctx, plan_id, {'add_testcases': [self.case_b.id]})
+            result = mcp_tools.confirm_update_test_plan(self.other_ctx, preview['confirm_token'])
+            self.assertEqual(result['status'], 'awaiting_approval')
+            self.assertEqual(self.plan_case_ids(plan_id), [self.case_a.id])
+            approve_pending(McpPendingConfirm.objects.get(pk=result['pending_id']), self.user)
+        self.assertEqual(TestRunCase.objects.get(
+            test_run__test_plan_id=plan_id, testcase=self.case_b).executed_by_id, self.other.id)
+
     def test_fields_only_update_keeps_runs_and_is_allowed_for_assignee(self):
         plan_id = self.create_plan(assignees=[self.other.id])['plan_id']
         self.mark(plan_id, self.case_a, 'passed')
@@ -175,6 +235,28 @@ class UpdateTestPlanToolTest(PlanToolBase):
         self.assertIn('1 条已有执行结果', preview['preview'])
         self.assertEqual(self.plan_case_ids(plan_id), [case_c.id])
         self.assertEqual(result['results_removed'], 1)
+
+    def test_remove_deletes_run_case_and_history_but_keeps_other_plan(self):
+        for data in ({'remove_testcases': [self.case_b.id]}, {'testcases': [self.case_a.id]}):
+            with self.subTest(data=data):
+                plan_id = self.create_plan()['plan_id']
+                other_id = self.create_plan()['plan_id']
+                removed = TestRunCase.objects.get(test_run__test_plan_id=plan_id, testcase=self.case_b)
+                other = TestRunCase.objects.get(test_run__test_plan_id=other_id, testcase=self.case_b)
+                services.update_run_case_results(user=self.user, results=[
+                    {'run_case_id': row.id, 'status': 'failed'} for row in (removed, other)])
+                other_before = TestRunCase.objects.filter(pk=other.pk).values().get()
+                other_history = list(other.history.values())
+                preview, result = self.update_plan(plan_id, data)
+                self.assertIn('移除 1 条执行用例', preview['preview'])
+                self.assertEqual(result['testcases_removed'], 1)
+                self.assertEqual(result['results_removed'], 1)
+                self.assertFalse(TestRunCase.objects.filter(pk=removed.pk).exists())
+                self.assertFalse(TestRunCaseHistory.objects.filter(run_case_id=removed.pk).exists())
+                self.assertEqual(self.plan_case_ids(plan_id), [self.case_a.id])
+                self.assertTrue(FunctionalTestCase.objects.filter(pk=self.case_b.pk).exists())
+                self.assertEqual(TestRunCase.objects.filter(pk=other.pk).values().get(), other_before)
+                self.assertEqual(list(other.history.values()), other_history)
 
     def test_testcases_cannot_mix_replacement_and_incremental(self):
         plan_id = self.create_plan()['plan_id']

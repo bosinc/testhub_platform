@@ -113,7 +113,7 @@ def update_run_case_results(*, user, results, plan_id=None, expected_snapshots=N
     """REST/MCP 共用的结果写入：整批校验、加锁、记录历史，同事务提交。
 
     assignee 仅供 REST 既有批量指派功能使用；仅指派时不改执行时间、不写历史。
-    MCP 不允许伪造执行人，审批时也使用原操作发起人。
+    更新结果时保留已有执行人，未指派时才使用操作发起人；显式指派优先。
     """
     validate_result_updates(results, allow_assignment_only=assignee is not UNSET)
     targets = resolve_result_targets(user, results, plan_id=plan_id, lock=True)
@@ -129,7 +129,11 @@ def update_run_case_results(*, user, results, plan_id=None, expected_snapshots=N
         for field in fields:
             setattr(run_case, field, item[field])
         if fields:
-            run_case.executed_by = user if assignee is UNSET else assignee
+            # 结果更新不覆盖已有指派；页面显式更改执行人时仍使用指定用户。
+            if assignee is not UNSET:
+                run_case.executed_by = assignee
+            elif run_case.executed_by_id is None:
+                run_case.executed_by = user
             run_case.executed_at = now
             TestRunCaseHistory.objects.create(
                 run_case=run_case, status=run_case.status,
@@ -171,20 +175,21 @@ def plan_detail_queryset():
     )
 
 
-def default_executor(test_plan):
+def default_executor(test_plan, operator):
     """
-    新增执行用例的默认执行人：仅当计划「指派给」恰好一人时取该人。
+    新增执行用例的默认执行人：计划恰好指派一人时取该人，否则取操作用户。
     """
     assignees = list(test_plan.assignees.order_by('id')[:2])
-    return assignees[0] if len(assignees) == 1 else None
+    return assignees[0] if len(assignees) == 1 else operator
 
 
-def sync_test_runs(test_plan, project_ids, testcase_ids, *, executor=None):
+def sync_test_runs(test_plan, project_ids, testcase_ids, *, operator, executor=None):
     """把计划的关联项目、执行记录与执行用例同步为给定集合。
 
     差量同步：仍在集合里的执行用例原样保留（含执行结果），
     只删除被移出的、新增缺少的；不属于关联项目的用例会被忽略。
     executor 仅作用于新增执行用例；未指定时沿用计划的默认执行人。
+    operator 由调用入口传入，保证更新和关联用例时使用实际操作人。
     """
     if not project_ids:
         test_plan.projects.clear()
@@ -195,7 +200,7 @@ def sync_test_runs(test_plan, project_ids, testcase_ids, *, executor=None):
     valid_project_ids = [project.id for project in valid_projects]
     test_plan.projects.set(valid_project_ids)
 
-    executor = executor if executor is not None else default_executor(test_plan)
+    executor = executor if executor is not None else default_executor(test_plan, operator)
 
     testcase_queryset = TestCase.objects.filter(
         id__in=testcase_ids,
@@ -272,12 +277,12 @@ def create_test_plan(*, creator, fields, version_id=None, assignee_ids=None,
     if assignee_ids:
         test_plan.assignees.set(assignee_ids)
 
-    sync_test_runs(test_plan, project_ids or [], testcase_ids or [])
+    sync_test_runs(test_plan, project_ids or [], testcase_ids or [], operator=creator)
     return test_plan
 
 
 @transaction.atomic
-def update_test_plan(test_plan, *, fields=None, version_id=UNSET, assignee_ids=None,
+def update_test_plan(test_plan, *, operator, fields=None, version_id=UNSET, assignee_ids=None,
                      project_ids=None, testcase_ids=None, executor=None):
     """更新测试计划，只处理显式传入的部分（None / UNSET 表示该部分不改）。
 
@@ -302,5 +307,5 @@ def update_test_plan(test_plan, *, fields=None, version_id=UNSET, assignee_ids=N
                 TestRunCase.objects.filter(test_run__test_plan=test_plan)
                 .values_list('testcase_id', flat=True)
             )
-        sync_test_runs(test_plan, project_ids, testcase_ids, executor=executor)
+        sync_test_runs(test_plan, project_ids, testcase_ids, operator=operator, executor=executor)
     return test_plan

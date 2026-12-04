@@ -1073,7 +1073,7 @@ const navigateCase = (offset) => {
   if (nextIndex >= 0 && nextIndex < dialogCases.value.length) currentCaseIndex.value = nextIndex
 }
 
-// 弹窗保存沿用用例执行接口，保留最后操作人和执行时间。
+// 弹窗保存沿用用例执行接口，由服务端返回执行人和执行时间。
 const saveCurrentCase = async () => {
   await saveRunCase(currentCase.value, currentRun.value)
 }
@@ -1250,7 +1250,8 @@ const confirmBatchStatus = async () => {
     for (const runCase of selected) {
       runCase.status = batchStatus.value
       runCase.executed_at = now
-      if (currentUser) runCase.executed_by = currentUser
+      // 与后端一致：保留已有执行人，未指派时才使用当前操作用户。
+      if (!runCase.executed_by?.id && currentUser) runCase.executed_by = currentUser
       savedState.value[runCase.id] = {
         status: runCase.status,
         actual_result: runCase.actual_result || '',

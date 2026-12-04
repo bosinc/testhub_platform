@@ -5,7 +5,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from apps.executions import services
-from apps.executions.models import TestPlan, TestRun, TestRunCase
+from apps.executions.models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
 from apps.projects.models import Project
 from apps.testcases.models import TestCase
 from apps.versions.models import Version
@@ -75,7 +75,7 @@ class TestPlanServiceTests(PlanTestBase):
         plan = self.create_plan()
         TestRunCase.objects.filter(pk=self.run_case(plan, self.case_a).pk).update(status='passed')
 
-        services.update_test_plan(plan, fields={'name': '改名', 'is_active': False})
+        services.update_test_plan(plan, operator=self.user, fields={'name': '改名', 'is_active': False})
 
         plan.refresh_from_db()
         self.assertEqual((plan.name, plan.is_active), ('改名', False))
@@ -86,7 +86,7 @@ class TestPlanServiceTests(PlanTestBase):
     def test_update_version_none_clears_version(self):
         plan = self.create_plan()
 
-        services.update_test_plan(plan, version_id=None)
+        services.update_test_plan(plan, operator=self.user, version_id=None)
 
         plan.refresh_from_db()
         self.assertIsNone(plan.version)
@@ -96,7 +96,7 @@ class TestPlanServiceTests(PlanTestBase):
         TestRunCase.objects.filter(pk=self.run_case(plan, self.case_a).pk).update(status='passed')
         case_c = TestCase.objects.create(project=self.project, title='用例 C', author=self.user)
 
-        services.update_test_plan(plan, testcase_ids=[self.case_a.id, case_c.id])
+        services.update_test_plan(plan, operator=self.user, testcase_ids=[self.case_a.id, case_c.id])
 
         self.assertEqual(self.run_case(plan, self.case_a).status, 'passed')
         self.assertFalse(
@@ -106,7 +106,8 @@ class TestPlanServiceTests(PlanTestBase):
     def test_update_projects_only_keeps_current_cases(self):
         plan = self.create_plan()
 
-        services.update_test_plan(plan, project_ids=[self.project.id, self.other_project.id])
+        services.update_test_plan(
+            plan, operator=self.user, project_ids=[self.project.id, self.other_project.id])
 
         self.assertEqual(TestRun.objects.filter(test_plan=plan).count(), 2)
         self.assertEqual(TestRunCase.objects.filter(test_run__test_plan=plan).count(), 2)
@@ -158,6 +159,58 @@ class TestPlanApiTests(PlanTestBase):
         plan = TestPlan.objects.get(id=response.data['id'])
         self.assertFalse(TestRunCase.objects.filter(test_run__test_plan=plan).exists())
 
+    def test_create_defaults_executor_to_single_assignee_or_request_user(self):
+        for assignees, expected in (([], self.user), ([self.assignee.id], self.assignee),
+                                    ([self.user.id, self.assignee.id], self.user)):
+            with self.subTest(assignees=assignees):
+                response = self.client.post(self.list_url, {
+                    'name': '默认执行人', 'projects': [self.project.id],
+                    'testcases': [self.case_a.id], 'assignees': assignees,
+                }, format='json')
+                self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+                row = self.run_case(response.data['id'], self.case_a)
+                self.assertEqual(row.executed_by, expected)
+                self.assertEqual(row.status, 'untested')
+                self.assertIsNone(row.executed_at)
+                self.assertFalse(row.history.exists())
+
+    def test_link_and_update_use_operator_and_preserve_existing_execution(self):
+        # 操作人与计划创建者、原执行人均不同，避免错误回退到计划创建者。
+        operator = User.objects.create(username='plan_operator', email='operator@example.com')
+        self.project.members.add(operator)
+        self.client.force_authenticate(operator)
+        cases = [self.case_a.id, self.case_b.id]
+        for endpoint in ('link_testcases', 'patch', 'put'):
+            for assignees, expected in (([], operator), ([self.assignee.id], self.assignee),
+                                        ([self.user.id, self.assignee.id], operator)):
+                with self.subTest(endpoint=endpoint, assignees=assignees):
+                    plan = self.create_plan(testcase_ids=[self.case_a.id])
+                    old = self.run_case(plan, self.case_a)
+                    services.update_run_case_results(user=self.assignee, results=[{
+                        'run_case_id': old.id, 'status': 'passed',
+                        'actual_result': '原结果', 'comments': '原备注',
+                    }])
+                    original = TestRunCase.objects.filter(pk=old.pk).values().get()
+                    history = list(old.history.values())
+
+                    if endpoint == 'link_testcases':
+                        plan.assignees.set(assignees)
+                        response = self.client.post(
+                            f'{self.detail_url(plan)}link_testcases/', {'testcases': cases}, format='json')
+                    else:
+                        # 更新指派名单和新增用例在同次请求中完成，默认值须取更新后的名单。
+                        response = getattr(self.client, endpoint)(self.detail_url(plan), {
+                            'name': plan.name, 'assignees': assignees, 'testcases': cases,
+                        }, format='json')
+                    self.assertEqual(response.status_code, status.HTTP_200_OK)
+                    new = self.run_case(plan, self.case_b)
+                    self.assertEqual(new.executed_by, expected)
+                    self.assertEqual(new.status, 'untested')
+                    self.assertIsNone(new.executed_at)
+                    self.assertFalse(new.history.exists())
+                    self.assertEqual(TestRunCase.objects.filter(pk=old.pk).values().get(), original)
+                    self.assertEqual(list(old.history.values()), history)
+
     def test_status_toggle_keeps_version_and_runs(self):
         plan = self.create_plan()
 
@@ -204,3 +257,32 @@ class TestPlanApiTests(PlanTestBase):
             list(TestRunCase.objects.filter(test_run__test_plan=plan).values_list('testcase_id', flat=True)),
             [self.case_b.id],
         )
+
+    def test_removing_case_deletes_run_case_and_history_only_in_target_plan(self):
+        # 关联弹窗、计划编辑和详情页删除均须移除执行用例，不能删除功能用例或其他计划记录。
+        for endpoint in ('link_testcases', 'patch', 'delete'):
+            with self.subTest(endpoint=endpoint):
+                plan = self.create_plan()
+                other_plan = self.create_plan(testcase_ids=[self.case_a.id])
+                removed = self.run_case(plan, self.case_a)
+                other = self.run_case(other_plan, self.case_a)
+                services.update_run_case_results(user=self.user, results=[
+                    {'run_case_id': row.id, 'status': 'passed'} for row in (removed, other)])
+                other_before = TestRunCase.objects.filter(pk=other.pk).values().get()
+                other_history = list(other.history.values())
+                if endpoint == 'link_testcases':
+                    response = self.client.post(f'{self.detail_url(plan)}link_testcases/',
+                                                {'testcases': [self.case_b.id]}, format='json')
+                elif endpoint == 'patch':
+                    response = self.client.patch(self.detail_url(plan),
+                                                 {'testcases': [self.case_b.id]}, format='json')
+                else:
+                    response = self.client.delete(f'/api/executions/run_cases/{removed.id}/')
+                self.assertEqual(response.status_code, 204 if endpoint == 'delete' else 200)
+                self.assertFalse(TestRunCase.objects.filter(pk=removed.pk).exists())
+                self.assertFalse(TestRunCaseHistory.objects.filter(run_case_id=removed.pk).exists())
+                self.assertFalse(removed.test_run.testcases.filter(pk=self.case_a.id).exists())
+                self.assertTrue(removed.test_run.testcases.filter(pk=self.case_b.id).exists())
+                self.assertTrue(TestCase.objects.filter(pk=self.case_a.pk).exists())
+                self.assertEqual(TestRunCase.objects.filter(pk=other.pk).values().get(), other_before)
+                self.assertEqual(list(other.history.values()), other_history)

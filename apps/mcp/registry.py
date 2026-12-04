@@ -814,7 +814,7 @@ _TOOLS = [
                     'testcases?: [功能用例 ID]（须属于所选项目）, assignees?: [用户 ID], '
                     'version?: 版本 ID, is_active?（默认 true）}。'
                     '创建后每个关联项目生成一条执行记录，用例按所属项目归入对应执行记录；'
-                    'assignees 恰好一人时，该人自动成为各执行用例的默认执行人。'
+                    'assignees 恰好一人时，该人自动成为各执行用例的默认执行人，否则使用操作发起用户。'
                     '参数或权限有问题时本步骤直接报错，不生成待确认记录。',
         read_only=False, idempotent=False, paired_with='confirm_create_test_plan',
         examples=({'data': {'name': '版本回归计划', 'projects': [1],
@@ -842,7 +842,7 @@ _TOOLS = [
                     'testcases?: [功能用例 ID]（整体替换：不在数组里的执行用例及其结果会被删除）, '
                     'add_testcases? / remove_testcases?: [功能用例 ID]（增量增删，不能与 testcases 同用）, '
                     'executor_id?: 用户 ID（仅指定本次新增用例的执行人）}。'
-                    'executor_id 不传或 null 时沿用默认规则：更新后计划恰好指派一人则取该人，否则留空。'
+                    'executor_id 不传或 null 时使用默认规则：更新后计划恰好指派一人则取该人，否则取操作发起用户。'
                     '指定用户须存在且启用，与页面批量指派规则一致，不会自动修改计划指派名单。'
                     '已有用例不重新指派，该参数不会成为后续默认值；预览显示新增数量和指定执行人。'
                     '只想增删个别用例时用 add_testcases / remove_testcases，其余用例的执行结果不受影响。'
@@ -885,7 +885,7 @@ _TOOLS = [
         category=CATEGORY_CONFIRM, domain='executions',
         summary='确认写入执行结果和历史，整批成功或整批回滚',
         description='校验一次性令牌、最新权限、归属和预览快照后写入结果与执行历史。'
-                    '执行人使用原操作发起人，执行时间由服务端生成；不接受客户端伪造执行人。'
+                    '保留已有执行人，未指派时使用原操作发起人；执行时间由服务端生成，不接受客户端指定执行人。'
                     '返回 plan_id、updated 和更新后的 items。人工审批模式下需轮询 get_approval_status；'
                     '成功后使用 get_test_plan 查看最新执行进度。',
         read_only=False, idempotent=False, destructive=True,

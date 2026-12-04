@@ -23,7 +23,8 @@ class TestExecutionResultApiTests(PlanTestBase):
         self.assertEqual(response.status_code, 200)
         self.row.refresh_from_db()
         self.assertEqual((self.row.actual_result, self.row.comments), ('原始结果', '备注'))
-        self.assertEqual(self.row.executed_by, self.user)
+        self.assertEqual(self.row.executed_by, self.assignee)
+        self.assertEqual(self.row.history.get().executed_by, self.assignee)
         self.assertEqual(self.row.executed_at, self.row.history.get().executed_at)
 
     def test_invalid_status_or_text_does_not_write_history(self):
@@ -39,6 +40,9 @@ class TestExecutionResultApiTests(PlanTestBase):
     def test_batch_result_updates_all_and_keeps_text(self):
         self.row.comments = '保留'
         self.row.save()
+        # 同一批包含已指派和未指派用例，只为后者补上操作用户。
+        self.second.executed_by = None
+        self.second.save(update_fields=['executed_by'])
         response = self.client.post(self.batch_url, {
             'ids': [self.row.id, self.second.id], 'status': 'blocked',
         }, format='json')
@@ -46,10 +50,35 @@ class TestExecutionResultApiTests(PlanTestBase):
         self.assertEqual(response.data['updated'], 2)
         self.row.refresh_from_db()
         self.assertEqual((self.row.status, self.row.comments), ('blocked', '保留'))
+        self.assertEqual(self.row.executed_by, self.assignee)
+        self.second.refresh_from_db()
+        self.assertEqual(self.second.executed_by, self.user)
+        self.assertEqual(self.row.history.get().executed_by, self.assignee)
+        self.assertEqual(self.second.history.get().executed_by, self.user)
         self.assertEqual(TestRunCaseHistory.objects.count(), 2)
 
+    def test_single_result_fills_unassigned_executor(self):
+        self.row.executed_by = None
+        self.row.save(update_fields=['executed_by'])
+        response = self.client.patch(self.url, {'status': 'passed'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.executed_by, self.user)
+        self.assertEqual(self.row.history.get().executed_by, self.user)
+
+    def test_comments_and_reset_preserve_assigned_executor(self):
+        for changes in ({'comments': '补充说明'}, {'actual_result': '实际结果'}, {'status': 'untested'}):
+            with self.subTest(changes=changes):
+                response = self.client.post(self.batch_url, {
+                    'ids': [self.row.id], **changes,
+                }, format='json')
+                self.assertEqual(response.status_code, 200)
+                self.row.refresh_from_db()
+                self.assertEqual(self.row.executed_by, self.assignee)
+                self.assertEqual(self.row.history.latest('id').executed_by, self.assignee)
+
     def test_assignment_only_preserves_result_time_and_history(self):
-        services.update_run_case_results(user=self.user, results=[
+        services.update_run_case_results(user=self.user, assignee=self.user, results=[
             {'run_case_id': self.row.id, 'status': 'passed'}])
         self.row.refresh_from_db()
         executed_at = self.row.executed_at
@@ -63,10 +92,14 @@ class TestExecutionResultApiTests(PlanTestBase):
         self.assertEqual(self.row.history.count(), 1)
 
     def test_batch_can_assign_and_record_result_together(self):
+        self.row.executed_by = self.user
+        self.row.save(update_fields=['executed_by'])
         response = self.client.post(self.batch_url, {
             'ids': [self.row.id], 'executed_by': self.assignee.id, 'status': 'failed',
         }, format='json')
         self.assertEqual(response.status_code, 200)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.executed_by, self.assignee)
         self.assertEqual(self.row.history.get().executed_by, self.assignee)
 
     def test_batch_rejects_missing_duplicate_and_invalid_ids_atomically(self):

@@ -101,7 +101,8 @@ class TestPlanViewSet(viewsets.ModelViewSet):
         )
 
         with transaction.atomic():
-            services.sync_test_runs(test_plan, project_ids, valid_ids)
+            # 单一指派人优先，否则新关联用例默认交给本次操作用户。
+            services.sync_test_runs(test_plan, project_ids, valid_ids, operator=request.user)
 
         # 用详情预取链重新取一次，避免返回时按 run_cases / testcase 逐条回查
         test_plan = services.plan_detail_queryset().get(pk=test_plan.pk)
@@ -120,7 +121,7 @@ class TestPlanViewSet(viewsets.ModelViewSet):
             relations['project_ids'] = data.get('projects') or []
         if 'testcases' in data:
             relations['testcase_ids'] = data.get('testcases') or []
-        serializer.save(**relations)
+        serializer.save(operator=self.request.user, **relations)
 
 
 class TestRunViewSet(viewsets.ReadOnlyModelViewSet):

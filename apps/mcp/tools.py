@@ -2037,7 +2037,7 @@ def preview_create_test_plan(ctx: Context, data: dict) -> dict:
     testcases?: [功能用例 ID]（须属于所选项目）, assignees?: [用户 ID],
     version?: 版本 ID, is_active?（默认 true）}。
     创建后每个关联项目生成一条执行记录，用例按所属项目归入对应执行记录；
-    assignees 恰好一人时，该人自动成为各执行用例的默认执行人。
+    assignees 恰好一人时，该人自动成为各执行用例的默认执行人，否则使用操作发起用户。
     """
     arguments = {'data': data or {}}
     return _run_tool(ctx, 'preview_create_test_plan', arguments,
@@ -2066,7 +2066,7 @@ def preview_update_test_plan(ctx: Context, plan_id: int, data: dict) -> dict:
     add_testcases? / remove_testcases?: [功能用例 ID]（增量增删，不能与 testcases 同时使用）,
     executor_id?: 用户 ID（仅指定本次新增用例的执行人，不传或 null 沿用默认规则）}。
     只想增删个别用例时请用 add_testcases / remove_testcases，其余用例的执行结果不受影响；
-    新增的用例须属于计划关联项目。默认规则：更新后计划恰好指派一人时取该人，否则留空。
+    新增的用例须属于计划关联项目。默认规则：更新后计划恰好指派一人时取该人，否则取操作发起用户。
     executor_id 须为有效且启用的用户，与页面批量指派规则一致。
     已有用例不重新指派，参数不会成为后续默认值，也不会自动修改计划指派名单。
     """
@@ -2105,7 +2105,7 @@ def preview_update_test_plan_results(ctx: Context, plan_id: int, results: list[d
 def confirm_update_test_plan_results(ctx: Context, confirm_token: str) -> dict:
     """确认修改执行结果，返回 plan_id、updated 和更新后的 items。
 
-    整批结果与执行历史同事务写入，执行人取发起用户，时间由服务端生成。
+    整批结果与执行历史同事务写入，保留已有执行人，未指派时取发起用户；时间由服务端生成。
     一次性令牌有效期 5 分钟，不能重复执行；人工审批模式下返回 awaiting_approval，
     需用 get_approval_status 查询审批结果。成功后用 get_test_plan 查看最新进度。
     """

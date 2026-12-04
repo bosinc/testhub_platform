@@ -119,7 +119,7 @@ def get_mcp():
                 '只增删个别用例时传 data.add_testcases / remove_testcases，'
                 'data.testcases 是整体替换，不在数组里的执行用例及其结果会被删除。'
                 '新增关联用例可选传 data.executor_id 指定执行人，仅影响本次实际新增的用例；'
-                '不传或 null 时，更新后计划恰好指派一人则使用该人，否则留空。'
+                '不传或 null 时，更新后计划恰好指派一人则使用该人，否则使用操作发起用户。'
                 '修改计划内用例的执行结果用 preview_update_test_plan_results / '
                 'confirm_update_test_plan_results，传 plan_id 和 results（每批 1～100 条）。'
                 'results 使用 get_test_plan 返回的 run_case_id，不是 testcase_id；'
