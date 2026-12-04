@@ -1,15 +1,19 @@
 """测试计划的可见范围、详情预取与写入逻辑。
 
 REST 视图（TestPlanViewSet）与 MCP 工具共用本模块：
-计划的创建、更新与执行记录同步只在这里实现一份。
+计划的创建、更新、执行记录同步和结果写入只在这里实现一份。
 """
+import hashlib
+import json
+
 from django.db import transaction
 from django.db.models import Prefetch, Q
+from django.utils import timezone
 
 from apps.projects.models import Project
 from apps.testcases.models import TestCase
 from apps.versions.models import Version
-from .models import TestPlan, TestRun, TestRunCase
+from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
 
 #: 「未传该参数」的占位：区别于显式传 None（清空）
 UNSET = object()
@@ -21,6 +25,123 @@ def accessible_test_plans(user):
     return TestPlan.objects.filter(
         Q(creator=user) | Q(assignees=user) | Q(projects__in=projects)
     ).distinct()
+
+
+class ExecutionResultError(ValueError):
+    """执行结果参数、权限或预览版本校验失败。"""
+
+
+def accessible_run_cases(user):
+    """创建者/指派人可操作整个计划，项目成员只可操作自己项目的执行用例。"""
+    projects = Project.objects.filter(Q(owner=user) | Q(members=user))
+    return TestRunCase.objects.filter(
+        test_run__test_plan__in=accessible_test_plans(user),
+    ).filter(
+        Q(test_run__test_plan__creator=user)
+        | Q(test_run__test_plan__assignees=user)
+        | Q(test_run__project__in=projects)
+    ).distinct()
+
+
+def validate_result_updates(results, *, allow_assignment_only=False):
+    """校验部分更新；不接受重复 ID、未知字段或 null，空字符串表示清空文本。"""
+    if not isinstance(results, list) or not results:
+        raise ExecutionResultError('results 必须是非空数组')
+    seen = set()
+    allowed = {'run_case_id', 'status', 'actual_result', 'comments'}
+    for item in results:
+        if not isinstance(item, dict) or set(item) - allowed:
+            raise ExecutionResultError('results 每项只支持 run_case_id/status/actual_result/comments')
+        case_id = item.get('run_case_id')
+        if isinstance(case_id, bool) or not isinstance(case_id, int) or case_id <= 0:
+            raise ExecutionResultError('run_case_id 必须是正整数')
+        if case_id in seen:
+            raise ExecutionResultError(f'run_case_id {case_id} 重复')
+        seen.add(case_id)
+        if len(item) == 1 and not allow_assignment_only:
+            raise ExecutionResultError(f'执行用例 {case_id} 至少提供一个结果字段')
+        if 'status' in item and (
+                not isinstance(item['status'], str)
+                or item['status'] not in dict(TestRunCase.STATUS_CHOICES)):
+            raise ExecutionResultError('status 必须是 untested/passed/failed/blocked/skipped')
+        for field in ('actual_result', 'comments'):
+            if field in item and not isinstance(item[field], str):
+                raise ExecutionResultError(f'{field} 必须是字符串，清空请传空字符串')
+    return results
+
+
+def resolve_result_targets(user, results, *, plan_id=None, lock=False):
+    """完整检查所有目标，禁止静默忽略不存在、越权或属于其他计划的 ID。"""
+    if plan_id is not None:
+        if isinstance(plan_id, bool) or not isinstance(plan_id, int) or plan_id <= 0:
+            raise ExecutionResultError('plan_id 必须是正整数')
+        if not accessible_test_plans(user).filter(pk=plan_id).exists():
+            raise ExecutionResultError(f'测试计划 {plan_id} 不存在或无权限')
+    ids = [item['run_case_id'] for item in results]
+    # 权限过滤放入子查询，行锁只作用于执行用例；固定顺序避免批量操作反向加锁。
+    queryset = TestRunCase.objects.filter(
+        pk__in=accessible_run_cases(user).values('pk'), id__in=ids,
+    ).order_by('pk')
+    if plan_id is not None:
+        queryset = queryset.filter(test_run_id__in=TestRun.objects.filter(
+            test_plan_id=plan_id).values('pk'))
+    if lock:
+        queryset = queryset.select_for_update()
+    targets = {row.id: row for row in queryset.prefetch_related('test_run', 'testcase')}
+    missing = sorted(set(ids) - set(targets))
+    if missing:
+        raise ExecutionResultError(
+            f'执行用例不存在、无权限或不属于指定计划: {", ".join(map(str, missing))}')
+    return targets
+
+
+def result_snapshot(run_case):
+    """绑定预览时的内容和版本，兼顾未更新 updated_at 的旧写入路径。"""
+    state = {name: getattr(run_case, name) for name in (
+        'test_run_id', 'testcase_id', 'status', 'actual_result', 'comments',
+        'executed_by_id', 'executed_at', 'updated_at',
+    )}
+    state.update(plan_id=run_case.test_run.test_plan_id,
+                 project_id=run_case.test_run.project_id)
+    raw = json.dumps(state, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+@transaction.atomic
+def update_run_case_results(*, user, results, plan_id=None, expected_snapshots=None,
+                            assignee=UNSET):
+    """REST/MCP 共用的结果写入：整批校验、加锁、记录历史，同事务提交。
+
+    assignee 仅供 REST 既有批量指派功能使用；仅指派时不改执行时间、不写历史。
+    MCP 不允许伪造执行人，审批时也使用原操作发起人。
+    """
+    validate_result_updates(results, allow_assignment_only=assignee is not UNSET)
+    targets = resolve_result_targets(user, results, plan_id=plan_id, lock=True)
+    if expected_snapshots is not None:
+        current = {str(case_id): result_snapshot(row) for case_id, row in targets.items()}
+        if current != expected_snapshots:
+            raise ExecutionResultError('执行结果在预览后已发生变化，请重新预览后确认')
+
+    now = timezone.now()
+    for item in results:
+        run_case = targets[item['run_case_id']]
+        fields = set(item) - {'run_case_id'}
+        for field in fields:
+            setattr(run_case, field, item[field])
+        if fields:
+            run_case.executed_by = user if assignee is UNSET else assignee
+            run_case.executed_at = now
+            TestRunCaseHistory.objects.create(
+                run_case=run_case, status=run_case.status,
+                actual_result=run_case.actual_result, comments=run_case.comments,
+                executed_by=run_case.executed_by, executed_at=now,
+            )
+            fields.update({'executed_by', 'executed_at'})
+        elif assignee is not UNSET:
+            run_case.executed_by = assignee
+            fields.add('executed_by')
+        run_case.save(update_fields=sorted(fields | {'updated_at'}))
+    return [targets[item['run_case_id']] for item in results]
 
 
 def plan_detail_queryset():

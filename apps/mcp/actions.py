@@ -1846,6 +1846,78 @@ def update_test_plan_action(arguments: dict, user) -> dict:
     }
 
 
+def _resolve_test_plan_results(arguments, user):
+    """执行结果使用执行用例 ID 定位，一次最多更新 100 条。"""
+    from apps.executions import services
+
+    plan_id = arguments.get('plan_id')
+    if isinstance(plan_id, bool) or not isinstance(plan_id, int) or plan_id <= 0:
+        raise McpActionError('plan_id 必须是正整数')
+    results = arguments.get('results')
+    if isinstance(results, list) and len(results) > 100:
+        raise McpActionError('每次最多更新 100 条执行结果，请分批提交')
+    try:
+        services.validate_result_updates(results)
+        targets = services.resolve_result_targets(user, results, plan_id=plan_id)
+    except services.ExecutionResultError as exc:
+        raise McpActionError(str(exc)) from exc
+    return results, targets
+
+
+def _preview_update_test_plan_results(arguments, user):
+    """预览文字与冲突快照来自同一批对象，完整内容摘要保存在待确认参数中。"""
+    from apps.executions import services
+
+    results, targets = _resolve_test_plan_results(arguments, user)
+    arguments['_expected_results'] = {
+        str(case_id): services.result_snapshot(row) for case_id, row in targets.items()
+    }
+    lines = [f'将更新测试计划 {arguments["plan_id"]} 的 {len(results)} 条执行结果，'
+             '每条记录执行历史；执行人为操作发起人。']
+    labels = {'status': '状态', 'actual_result': '实际结果', 'comments': '备注'}
+
+    def display(value):
+        # 长结果只截断显示，落库参数和冲突校验始终使用完整内容。
+        value = str(value)
+        return json.dumps(value[:200] + ('…（已截断）' if len(value) > 200 else ''),
+                          ensure_ascii=False)
+
+    for item in results:
+        row = targets[item['run_case_id']]
+        changes = [f'{label}: {display(getattr(row, field))} → {display(item[field])}'
+                   for field, label in labels.items() if field in item]
+        lines.append(f'执行用例 {row.id}（功能用例 {row.testcase_id}，'
+                     f'{display(row.testcase.title)}）：' + '；'.join(changes))
+    return '\n'.join(lines)
+
+
+def update_test_plan_results_action(arguments, user):
+    """确认和人工审批共用入口；执行时重新检查权限、归属和预览快照。"""
+    from apps.executions import services
+
+    results, _ = _resolve_test_plan_results(arguments, user)
+    snapshots = arguments.get('_expected_results')
+    if not isinstance(snapshots, dict) or not snapshots:
+        raise McpActionError('缺少执行结果预览快照，请重新预览')
+    try:
+        rows = services.update_run_case_results(
+            user=user, plan_id=arguments['plan_id'], results=results,
+            expected_snapshots=snapshots,
+        )
+    except services.ExecutionResultError as exc:
+        raise McpActionError(str(exc)) from exc
+    return {
+        'plan_id': arguments['plan_id'], 'updated': len(rows),
+        'items': [{
+            'run_case_id': row.id, 'test_run_id': row.test_run_id,
+            'testcase_id': row.testcase_id, 'status': row.status,
+            'actual_result': row.actual_result, 'comments': row.comments,
+            'executed_by_id': row.executed_by_id,
+            'executed_at': row.executed_at.isoformat(),
+        } for row in rows],
+    }
+
+
 def _accessible_review(review_id, user):
     from apps.reviews.services import accessible_reviews
     review = accessible_reviews(user).filter(id=review_id).first()
@@ -2096,6 +2168,7 @@ def update_review_comment_action(arguments: dict, user) -> dict:
 PREVIEW_VALIDATORS = {
     'confirm_create_test_plan': _resolve_test_plan_create,
     'confirm_update_test_plan': _resolve_test_plan_update,
+    'confirm_update_test_plan_results': _resolve_test_plan_results,
     'confirm_create_review': _resolve_review_create,
     'confirm_update_review': _resolve_review_update,
     'confirm_add_review_comment': _resolve_review_comment_create,
@@ -2244,6 +2317,9 @@ def build_preview(tool_name: str, arguments: dict, user) -> str:
         return _preview_update_ui_case(arguments, user)
     if tool_name == 'confirm_update_api_scenario_case':
         return _preview_update_api_scenario_case(arguments, user)
+    if tool_name == 'confirm_update_test_plan_results':
+        # 快照构建失败必须中止预览，不能生成缺少冲突保护的待确认记录。
+        return _preview_update_test_plan_results(arguments, user)
     try:
         if tool_name == 'confirm_run_api_suite':
             from apps.api_testing.models import TestSuite, TestSuiteItem
@@ -2403,6 +2479,7 @@ ACTION_REGISTRY = {
     'confirm_import_recorded_script': import_recorded_script_action,
     'confirm_create_test_plan': create_test_plan_action,
     'confirm_update_test_plan': update_test_plan_action,
+    'confirm_update_test_plan_results': update_test_plan_results_action,
     'confirm_create_review': create_review_action,
     'confirm_update_review': update_review_action,
     'confirm_add_review_comment': add_review_comment_action,

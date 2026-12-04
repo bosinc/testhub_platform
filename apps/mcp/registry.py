@@ -136,7 +136,9 @@ _TOOLS = [
                     '各项目执行记录的进度（test_runs），以及分页的执行用例（run_cases: {total, items}）。'
                     '执行用例按 case_limit/case_offset 分页（默认 50，上限 100），只带轻量字段'
                     '（run_case_id/testcase_id/title/status/priority/actual_result/comments/'
-                    'executed_by/executed_at），用例的步骤与预期结果请用 get_testcase 读取。',
+                    'executed_by/executed_at），用例的步骤与预期结果请用 get_testcase 读取。'
+                    '修改执行结果请使用 preview_update_test_plan_results，传入 run_case_id。'
+                    'actual_result/comments 各截断到 500 字符，勿将截断文本回传覆盖完整结果。',
         examples=({'plan_id': 42}, {'plan_id': 42, 'case_limit': 100, 'case_offset': 100}),
     ),
     ToolMeta(
@@ -854,6 +856,35 @@ _TOOLS = [
                     '令牌一次性消费且 5 分钟内有效；人工审批模式下需轮询 get_approval_status。',
         read_only=False, idempotent=False, destructive=True,
         paired_with='preview_update_test_plan',
+        examples=({'confirm_token': 'cf_xxxxxxxx'},),
+    ),
+
+    ToolMeta(
+        name='preview_update_test_plan_results', title='预览修改计划用例执行结果',
+        category=CATEGORY_PREVIEW, domain='executions',
+        summary='预览单条或批量修改执行状态、实际结果与备注',
+        description='传入 plan_id 和 results（1～100 项），每项包含 run_case_id 及至少一个结果字段：'
+                    'status（untested/passed/failed/blocked/skipped）、actual_result、comments。'
+                    'run_case_id 来自 get_test_plan，不是功能用例 testcase_id。'
+                    '未传字段保持原值，空字符串清空文本，不接受 null、重复 ID 或跨计划目标。'
+                    '计划创建者/指派人可更新整个计划，项目成员仅可更新自己项目的执行用例。'
+                    '返回变更前后预览及 5 分钟有效的 confirm_token；结果发生变化时须重新预览。',
+        read_only=False, idempotent=False, paired_with='confirm_update_test_plan_results',
+        examples=({'plan_id': 42, 'results': [
+            {'run_case_id': 301, 'status': 'passed', 'actual_result': '登录成功'},
+            {'run_case_id': 302, 'status': 'failed', 'comments': '错误密码未显示提示'},
+        ]},),
+    ),
+    ToolMeta(
+        name='confirm_update_test_plan_results', title='确认修改计划用例执行结果',
+        category=CATEGORY_CONFIRM, domain='executions',
+        summary='确认写入执行结果和历史，整批成功或整批回滚',
+        description='校验一次性令牌、最新权限、归属和预览快照后写入结果与执行历史。'
+                    '执行人使用原操作发起人，执行时间由服务端生成；不接受客户端伪造执行人。'
+                    '返回 plan_id、updated 和更新后的 items。人工审批模式下需轮询 get_approval_status；'
+                    '成功后使用 get_test_plan 查看最新执行进度。',
+        read_only=False, idempotent=False, destructive=True,
+        paired_with='preview_update_test_plan_results',
         examples=({'confirm_token': 'cf_xxxxxxxx'},),
     ),
 

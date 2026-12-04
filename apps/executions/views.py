@@ -3,9 +3,8 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Prefetch
-from django.utils import timezone
 from . import services
-from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
+from .models import TestPlan, TestRun, TestRunCase
 from apps.testcases.models import TestCase
 from apps.users.models import User
 from .serializers import (TestPlanSerializer, TestRunSerializer, TestRunListSerializer,
@@ -167,37 +166,26 @@ class TestRunCaseViewSet(mixins.DestroyModelMixin, viewsets.GenericViewSet):
     queryset = TestRunCase.objects.all()
     serializer_class = TestRunCaseSerializer
 
+    def get_queryset(self):
+        # 与 MCP 使用相同目标范围，历史查询和删除也不能绕过项目权限。
+        return services.accessible_run_cases(self.request.user)
+
     @action(detail=True, methods=['patch'])
     def update_status(self, request, pk=None):
         """
         更新单个用例的执行状态，并自动创建历史记录
         """
         run_case = self.get_object()
-        new_status = request.data.get('status')
-        actual_result = request.data.get('actual_result', '')
-        comments = request.data.get('comments', '')
-        
-        if not new_status:
+        if 'status' not in request.data:
             return Response({'error': 'Status is required'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # 创建历史记录
-        TestRunCaseHistory.objects.create(
-            run_case=run_case,
-            status=new_status,
-            actual_result=actual_result,
-            comments=comments,
-            executed_by=request.user,
-            executed_at=timezone.now()
-        )
-        
-        # 更新执行用例状态
-        run_case.status = new_status
-        run_case.actual_result = actual_result
-        run_case.comments = comments
-        run_case.executed_by = request.user
-        run_case.executed_at = timezone.now()
-        run_case.save()
-        
+        # 仅更新显式提交的字段，避免状态更新意外清空已有结果和备注。
+        changes = {key: request.data[key] for key in ('status', 'actual_result', 'comments')
+                   if key in request.data}
+        try:
+            run_case, = services.update_run_case_results(
+                user=request.user, results=[{'run_case_id': run_case.id, **changes}])
+        except services.ExecutionResultError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(TestRunCaseDetailSerializer(run_case).data)
 
     @action(detail=False, methods=['post'])
@@ -209,41 +197,24 @@ class TestRunCaseViewSet(mixins.DestroyModelMixin, viewsets.GenericViewSet):
         if not isinstance(ids, list) or not ids:
             return Response({'error': 'ids is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        status_value = request.data.get('status')
-        if status_value and status_value not in dict(TestRunCase.STATUS_CHOICES):
-            return Response({'error': 'invalid status'}, status=status.HTTP_400_BAD_REQUEST)
-
         assignee_id = request.data.get('executed_by')
-        assignee = None
-        if assignee_id:
-            assignee = User.objects.filter(pk=assignee_id).first()
+        assignee = services.UNSET
+        if 'executed_by' in request.data:
+            if isinstance(assignee_id, bool) or not isinstance(assignee_id, int) or assignee_id <= 0:
+                return Response({'error': 'executed_by must be a positive integer'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            assignee = User.objects.filter(pk=assignee_id, is_active=True).first()
             if not assignee:
                 return Response({'error': 'user not found'}, status=status.HTTP_400_BAD_REQUEST)
 
-        run_cases = list(TestRunCase.objects.filter(pk__in=ids))
-        if not run_cases:
-            return Response({'error': 'no matching run cases'}, status=status.HTTP_404_NOT_FOUND)
-
-        now = timezone.now()
-        with transaction.atomic():
-            for run_case in run_cases:
-                if assignee is not None:
-                    run_case.executed_by = assignee
-                if status_value:
-                    run_case.status = status_value
-                    run_case.executed_at = now
-                    if assignee is None:
-                        run_case.executed_by = request.user
-                    TestRunCaseHistory.objects.create(
-                        run_case=run_case,
-                        status=status_value,
-                        actual_result=run_case.actual_result or '',
-                        comments=run_case.comments or '',
-                        executed_by=run_case.executed_by or request.user,
-                        executed_at=now,
-                    )
-                run_case.save()
-
+        changes = {key: request.data[key] for key in ('status', 'actual_result', 'comments')
+                   if key in request.data}
+        try:
+            run_cases = services.update_run_case_results(
+                user=request.user, assignee=assignee,
+                results=[{'run_case_id': case_id, **changes} for case_id in ids])
+        except services.ExecutionResultError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({'updated': len(run_cases)})
 
     @action(detail=True, methods=['get'])

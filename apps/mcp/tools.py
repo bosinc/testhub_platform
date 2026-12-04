@@ -367,6 +367,8 @@ def get_test_plan(ctx: Context, plan_id: int, case_limit: int = 50,
     progress 含 total/untested/passed/failed/blocked/skipped/tested 计数与 progress 百分比。
     执行用例按 case_limit/case_offset 分页（默认 50，上限 100），只带轻量字段，
     actual_result / comments 各截断到 500 字符；用例的步骤与预期结果请用 get_testcase 读取。
+    修改执行结果请将 run_case_id 传给 preview_update_test_plan_results，再确认执行；
+    不要把 testcase_id 当作 run_case_id，也不要回传截断的文本覆盖完整结果。
     """
     case_limit, case_offset = _clamp_page(case_limit or 50, case_offset)
 
@@ -2080,6 +2082,39 @@ def confirm_update_test_plan(ctx: Context, confirm_token: str) -> dict:
                      lambda user: consume_pending(verify_pending(confirm_token, user), user))
 
 
+def preview_update_test_plan_results(ctx: Context, plan_id: int, results: list[dict]) -> dict:
+    """预览修改测试计划中单条或批量用例执行结果，本步骤不写执行结果和历史。
+
+    先用 get_test_plan 获取 run_cases.items[].run_case_id（不是 testcase_id）。
+    results 为 1～100 项数组，每项 {run_case_id, status?, actual_result?, comments?}，
+    至少提供一个结果字段；status 仅支持 untested/passed/failed/blocked/skipped。
+    未传字段保持原值，文本传空字符串清空，不接受 null；可只修改实际结果或备注。
+    每个目标必须属于 plan_id；计划创建者/指派人可修改整份计划，其他用户仅限自己的项目。
+    返回修改前后预览与 5 分钟有效的 confirm_token，使用 confirm_update_test_plan_results 确认。
+    确认时如结果、执行信息或归属在预览后发生变化，整批拒绝并要求重新预览。
+    """
+    arguments = {'plan_id': plan_id, 'results': results}
+    return _run_tool(ctx, 'preview_update_test_plan_results', arguments,
+                     lambda user: _checked_preview(
+                         'confirm_update_test_plan_results', arguments, user))
+
+
+def confirm_update_test_plan_results(ctx: Context, confirm_token: str) -> dict:
+    """确认修改执行结果，返回 plan_id、updated 和更新后的 items。
+
+    整批结果与执行历史同事务写入，执行人取发起用户，时间由服务端生成。
+    一次性令牌有效期 5 分钟，不能重复执行；人工审批模式下返回 awaiting_approval，
+    需用 get_approval_status 查询审批结果。成功后用 get_test_plan 查看最新进度。
+    """
+    def run(user):
+        pending = verify_pending(confirm_token, user)
+        if pending.tool_name != 'confirm_update_test_plan_results':
+            raise ConfirmError('confirm_token 不属于执行结果更新操作，请使用对应的确认工具')
+        return consume_pending(pending, user)
+
+    return _run_tool(ctx, 'confirm_update_test_plan_results', {'confirm_token': '<token>'}, run)
+
+
 def preview_create_review(ctx: Context, data: dict) -> dict:
     """预览创建用例评审，返回项目、用例数、评审人数和 5 分钟有效的 confirm_token。
 
@@ -2293,6 +2328,7 @@ ALL_TOOLS = [
     preview_import_recorded_script, confirm_import_recorded_script,
     preview_create_test_plan, confirm_create_test_plan,
     preview_update_test_plan, confirm_update_test_plan,
+    preview_update_test_plan_results, confirm_update_test_plan_results,
     preview_create_review, confirm_create_review,
     preview_update_review, confirm_update_review,
     preview_add_review_comment, confirm_add_review_comment,
