@@ -7,7 +7,7 @@ from rest_framework.test import APITestCase
 from apps.executions import services
 from apps.executions.models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
 from apps.projects.models import Project
-from apps.testcases.models import TestCase
+from apps.testcases.models import TestCase, TestCaseModule
 from apps.versions.models import Version
 
 User = get_user_model()
@@ -130,6 +130,38 @@ class TestPlanApiTests(PlanTestBase):
 
     def detail_url(self, plan):
         return f'{self.list_url}{plan.id}/'
+
+    def test_case_list_progress_counts_all_filtered_pages(self):
+        module = TestCaseModule.objects.create(project=self.project, name='登录模块')
+        TestCase.objects.filter(pk__in=[self.case_a.pk, self.case_b.pk]).update(module=module)
+        outside = TestCase.objects.create(project=self.project, title='未分配用例', author=self.user)
+        plan = self.create_plan(testcase_ids=[self.case_a.pk, self.case_b.pk, outside.pk])
+        run = plan.test_runs.get()
+        run.run_cases.filter(testcase=self.case_a).update(status='passed')
+        run.run_cases.filter(testcase=outside).update(status='failed')
+        url = f'/api/executions/runs/{run.pk}/cases/'
+
+        page = self.client.get(url, {'module': module.pk, 'page_size': 1})
+        self.assertEqual(page.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(page.data['results']), 1)
+        self.assertEqual(page.data['progress'], {
+            'total': 2, 'tested': 1, 'untested': 1, 'passed': 1,
+            'failed': 0, 'blocked': 0, 'skipped': 0, 'progress': 50.0,
+        })
+        second_page = self.client.get(url, {'module': module.pk, 'page_size': 1, 'page': 2})
+        self.assertEqual(second_page.status_code, status.HTTP_200_OK)
+        self.assertNotIn('progress', second_page.data)
+
+        filtered = self.client.get(url, {'module': module.pk, 'status': 'passed'})
+        self.assertEqual(filtered.data['progress']['total'], 1)
+        self.assertEqual(filtered.data['progress']['progress'], 100.0)
+        empty = self.client.get(url, {'module': module.pk, 'status': 'failed'})
+        self.assertEqual(empty.data['progress']['total'], 0)
+        self.assertEqual(empty.data['progress']['progress'], 0)
+
+        overview = self.client.get(self.detail_url(plan), {'overview': 'true'})
+        self.assertEqual(overview.data['test_runs'][0]['progress']['total'], 3)
+        self.assertEqual(overview.data['test_runs'][0]['progress']['failed'], 1)
 
     def test_create_saves_description_and_builds_runs(self):
         response = self.client.post(self.list_url, {

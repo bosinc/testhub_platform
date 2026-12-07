@@ -1,4 +1,4 @@
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { buildRunModuleTree, filterRunModuleTree } from './executionCaseFilters.mjs'
 
 export const RUN_PAGE_SIZE = 50
@@ -7,7 +7,7 @@ export const RUN_PAGE_SIZE = 50
 export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirty }) => {
   const state = reactive({ rows: [], count: 0, page: 0, hasMore: false,
     loading: false, loadingMore: false, error: false, summaryLoading: false, summaryError: false,
-    summary: { total: 0, unassigned: 0, module_counts: {}, executor_options: [] },
+    summary: { total: 0, unassigned: 0, module_counts: {}, executor_options: [] }, progress: null, progressLoading: false,
     automation: { automatable_total: 0, ui_linked: 0, api_linked: 0, ui_rate: 0, api_rate: 0 },
     allSelected: false, selectedIds: new Set(), excludedIds: new Set() })
   const filters = computed(() => ({ search: ui.search, status: ui.status, executor: ui.executor,
@@ -17,8 +17,13 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
   let rowGeneration = 0
   let summaryGeneration = 0
   let disposed = false
-  let lastAutomationKey = ''
-  const automationKey = computed(() => JSON.stringify({ ...filters.value, module: ui.module }))
+  const lastSummaryKey = ref('')
+  const summaryKey = computed(() => JSON.stringify({ ...filters.value, module: ui.module }))
+  const listProgress = computed(() => {
+    // 只展示与当前筛选匹配的进度。未筛选时可先展示计划概览中的进度。
+    if (lastSummaryKey.value === summaryKey.value) return state.progress
+    return ui.module || ui.search.trim() || ui.status || ui.executor || ui.automatability ? null : run.progress
+  })
   const clearSelection = () => {
     state.allSelected = false
     state.selectedIds.clear()
@@ -43,11 +48,14 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
     if (append) state.loadingMore = true
     else { state.loading = true; state.loadingMore = false }
     state.error = false
-    const statsKey = automationKey.value
+    const statsKey = summaryKey.value
+    // 只有请求新统计时才显示统计区的加载状态，追加列表和复用统计的排序不触发。
+    const includeSummary = !append && (refreshStats || statsKey !== lastSummaryKey.value)
+    if (!append) state.progressLoading = includeSummary
     try {
       const { data } = await get(`/executions/runs/${run.id}/cases/`, {
         params: { ...params.value, page, page_size: RUN_PAGE_SIZE,
-          include_summary: refreshStats || statsKey !== lastAutomationKey ? 'true' : 'false' }
+          include_summary: includeSummary ? 'true' : 'false' }
       })
       if (disposed || generation !== rowGeneration) return
       const rows = data.results.map(mergeRow)
@@ -57,9 +65,10 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
       state.count = data.count
       state.page = page
       state.hasMore = Boolean(data.next)
-      if (data.automation_summary) {
+      if (data.progress && data.automation_summary) {
+        state.progress = data.progress
         state.automation = data.automation_summary
-        lastAutomationKey = statsKey
+        lastSummaryKey.value = statsKey
       }
     } catch {
       if (generation === rowGeneration && !disposed) state.error = true
@@ -67,6 +76,7 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
       if (generation === rowGeneration && !disposed) {
         state.loading = false
         state.loadingMore = false
+        state.progressLoading = false
       }
     }
   }
@@ -79,6 +89,7 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
       const { data } = await get(`/executions/runs/${run.id}/summary/`, { params: filters.value })
       if (disposed || generation !== summaryGeneration) return
       state.summary = data
+      // 计划状态仍取整组进度，列表进度由分页接口按当前筛选返回。
       run.progress = data.progress
     } catch {
       if (generation === summaryGeneration && !disposed) state.summaryError = true
@@ -124,7 +135,7 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
   }, { immediate: true })
   const stopSummary = watch(filters, loadSummary, { immediate: true })
   const dispose = () => { disposed = true; rowGeneration++; summaryGeneration++; stopRows(); stopSummary() }
-  return reactive({ state, filteredTree, expandedKeys, dirtyRows, selectedCount,
+  return reactive({ state, filteredTree, expandedKeys, dirtyRows, selectedCount, listProgress,
     loadRows, loadSummary, getIds, resolveSelectedIds, clearSelection, selectRow, selectAll, isSelected,
     reload: () => Promise.all([loadRows(false, true), loadSummary()]), dispose })
 }

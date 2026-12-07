@@ -8,6 +8,16 @@ from apps.projects.models import Project
 from apps.testcases.models import TestCase
 from apps.versions.models import Version
 
+
+def build_run_progress(counts, total):
+    """按执行状态计数生成整组或筛选后的进度。"""
+    stats = {'total': total}
+    stats.update({status: counts.get(status, 0) for status, _ in TestRunCase.STATUS_CHOICES})
+    stats['tested'] = stats['passed'] + stats['failed'] + stats['blocked'] + stats['skipped']
+    stats['progress'] = round((stats['tested'] / total) * 100, 1) if total else 0
+    return stats
+
+
 class TestPlan(models.Model):
     """测试计划"""
     name = models.CharField(max_length=200, verbose_name='计划名称')
@@ -68,17 +78,7 @@ class TestRun(models.Model):
             counts = {row['status']: row['count'] for row in rows}
             total = sum(counts.values())
 
-        stats = {
-            'total': total,
-            'untested': counts.get('untested', 0),
-            'passed': counts.get('passed', 0),
-            'failed': counts.get('failed', 0),
-            'blocked': counts.get('blocked', 0),
-            'skipped': counts.get('skipped', 0),
-        }
-        stats['tested'] = stats['passed'] + stats['failed'] + stats['blocked'] + stats['skipped']
-        stats['progress'] = round((stats['tested'] / total) * 100, 1) if total > 0 else 0
-        return stats
+        return build_run_progress(counts, total)
 
 class TestRunCase(models.Model):
     """测试执行用例"""

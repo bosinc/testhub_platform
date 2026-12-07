@@ -13,7 +13,7 @@ from django.utils import timezone
 from apps.projects.models import Project
 from apps.testcases.models import TestCase, TestCaseAutomationLink, TestCaseModule
 from apps.versions.models import Version
-from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
+from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory, build_run_progress
 
 #: 「未传该参数」的占位：区别于显式传 None（清空）
 UNSET = object()
@@ -199,17 +199,23 @@ def order_run_cases(queryset, params):
     return queryset.order_by(f'{prefix}testcase_id', 'id')
 
 
-def run_case_automation_summary(queryset):
+def run_case_list_summary(queryset):
+    """同一次聚合统计全部匹配用例的执行进度和自动化覆盖。"""
+    statuses = {status: Count('id', filter=Q(status=status)) for status, _ in TestRunCase.STATUS_CHOICES}
     # 独立子查询避免一条用例关联多个自动化记录时重复计数。
     counts = queryset.aggregate(
+        matched_total=Count('id'),
         automatable_total=Count('id', filter=Q(testcase__automatability=True)),
         **{name: Count('id', filter=Q(testcase_id__in=TestCaseAutomationLink.objects.filter(
             case_type=kind).values('test_case_id'))) for name, kind in
-           [('ui_linked', 'ui_test_case'), ('api_linked', 'api_scenario_case')]})
+           [('ui_linked', 'ui_test_case'), ('api_linked', 'api_scenario_case')]},
+        **statuses,
+    )
+    progress = build_run_progress({status: counts.pop(status) for status in statuses}, counts.pop('matched_total'))
     total = counts['automatable_total']
     counts.update(ui_rate=round(counts['ui_linked'] / total * 100, 1) if total else 0,
                   api_rate=round(counts['api_linked'] / total * 100, 1) if total else 0)
-    return counts
+    return {'progress': progress, 'automation_summary': counts}
 
 
 def plan_overview_queryset():

@@ -203,7 +203,7 @@ class TestRunViewSet(viewsets.ReadOnlyModelViewSet):
         response = self.get_paginated_response(TestRunCasePageSerializer(page, many=True).data)
         # 后续滚动页只取列表；统计在筛选首次加载时计算一次。
         if request.query_params.get('page', '1') == '1' and request.query_params.get('include_summary') != 'false':
-            response.data['automation_summary'] = services.run_case_automation_summary(matched)
+            response.data.update(services.run_case_list_summary(matched))
         return response
 
     @action(detail=True, methods=['get'])

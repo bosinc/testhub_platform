@@ -42,34 +42,41 @@
         <!-- 运行头部：指标条 + 批量保存 -->
         <div class="run-card__head">
           <div class="run-metrics">
-            <div class="run-metrics__stat">
-              <span class="run-metrics__label">{{ $t('execution.passRate') }}</span>
-              <span class="run-metrics__value">{{ passRate(run.progress) }}%</span>
-            </div>
-            <div class="run-metrics__stat">
-              <span class="run-metrics__label">{{ $t('execution.testedCount') }}</span>
-              <span class="run-metrics__value">
-                {{ run.progress.tested || 0 }}/{{ run.progress.total }}
-              </span>
-            </div>
-            <div class="run-metrics__track" :title="progressTooltip(run.progress)">
-              <div
-                v-for="segment in progressSegments(run.progress)"
-                :key="segment.key"
-                class="run-metrics__segment"
-                :class="segment.class"
-                :style="{ flexGrow: segment.value }">
+            <span v-if="pages[run.id]?.state.progressLoading" class="run-metrics__loading run-metrics__label" role="status">
+              <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
+              {{ $t('common.loading') }}
+            </span>
+            <template v-else-if="listProgress(run)">
+              <div class="run-metrics__stat">
+                <span class="run-metrics__label">{{ $t('execution.passRate') }}</span>
+                <span class="run-metrics__value">{{ passRate(listProgress(run)) }}%</span>
               </div>
-            </div>
-            <div class="run-metrics__legend">
-              <span class="legend legend--passed">{{ $t('execution.passed') }} {{ run.progress.passed }}</span>
-              <span class="legend legend--failed">{{ $t('execution.failed') }} {{ run.progress.failed }}</span>
-              <span class="legend legend--blocked">{{ $t('execution.blocked') }} {{ run.progress.blocked }}</span>
-              <span v-if="run.progress.skipped" class="legend legend--skipped">
-                {{ $t('execution.skipped') }} {{ run.progress.skipped }}
-              </span>
-              <span class="legend legend--untested">{{ $t('execution.untested') }} {{ run.progress.untested }}</span>
-            </div>
+              <div class="run-metrics__stat">
+                <span class="run-metrics__label">{{ $t('execution.testedCount') }}</span>
+                <span class="run-metrics__value">
+                  {{ listProgress(run).tested || 0 }}/{{ listProgress(run).total }}
+                </span>
+              </div>
+              <div class="run-metrics__track" :title="progressTooltip(listProgress(run))">
+                <div
+                  v-for="segment in progressSegments(listProgress(run))"
+                  :key="segment.key"
+                  class="run-metrics__segment"
+                  :class="segment.class"
+                  :style="{ flexGrow: segment.value }">
+                </div>
+              </div>
+              <div class="run-metrics__legend">
+                <span class="legend legend--passed">{{ $t('execution.passed') }} {{ listProgress(run).passed }}</span>
+                <span class="legend legend--failed">{{ $t('execution.failed') }} {{ listProgress(run).failed }}</span>
+                <span class="legend legend--blocked">{{ $t('execution.blocked') }} {{ listProgress(run).blocked }}</span>
+                <span v-if="listProgress(run).skipped" class="legend legend--skipped">
+                  {{ $t('execution.skipped') }} {{ listProgress(run).skipped }}
+                </span>
+                <span class="legend legend--untested">{{ $t('execution.untested') }} {{ listProgress(run).untested }}</span>
+              </div>
+            </template>
+            <span v-else class="run-metrics__label">{{ $t('execution.noData') }}</span>
             <el-button
               v-if="dirtyCount(run) > 0"
               class="run-metrics__action"
@@ -524,7 +531,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Clock, Stamp, Folder, Files, FolderOpened, Search, Link, Monitor, ArrowUp, ArrowDown, EditPen
+  Clock, Stamp, Folder, Files, FolderOpened, Search, Link, Monitor, ArrowUp, ArrowDown, EditPen, Loading
 } from '@element-plus/icons-vue'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import TestCaseDetailPanel from '@/components/testcases/TestCaseDetailPanel.vue'
@@ -721,6 +728,7 @@ const moduleSummaryByRun = computed(() => Object.fromEntries(
 const filteredModuleTree = run => pages[run.id]?.filteredTree || []
 const visibleExpandedModuleKeys = run => pages[run.id]?.expandedKeys || []
 const unassignedCount = run => pages[run.id]?.state.summary.unassigned || 0
+const listProgress = run => pages[run.id]?.listProgress
 const automationSummary = run => pages[run.id].state.automation
 const executorOptions = run => pages[run.id].state.summary.executor_options
 
@@ -1381,6 +1389,13 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
+}
+
+.run-metrics__loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
 }
 
 .run-metrics__label {
