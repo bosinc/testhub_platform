@@ -1,4 +1,5 @@
 export default {
+  retry: '重试',
   // Page titles
   title: '执行记录',
   testPlan: '测试计划',

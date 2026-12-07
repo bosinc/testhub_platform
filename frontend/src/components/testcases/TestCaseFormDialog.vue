@@ -105,7 +105,7 @@ const navigateCase = offset => emit('navigate', offset)
 // 首次打开后保留表单实例，关闭再打开或切换用例时只更新数据，避免整块编辑器闪烁重建。
 watch(() => props.modelValue, visible => {
   if (visible) panelMounted.value = true
-})
+}, { immediate: true })
 </script>
 
 <style lang="scss" scoped>

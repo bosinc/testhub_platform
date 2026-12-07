@@ -1,4 +1,5 @@
 export default {
+  retry: 'Retry',
   // Page titles
   title: 'Execution Records',
   testPlan: 'Test Plan',

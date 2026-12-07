@@ -1,0 +1,130 @@
+import { computed, reactive, watch } from 'vue'
+import { buildRunModuleTree, filterRunModuleTree } from './executionCaseFilters.mjs'
+
+export const RUN_PAGE_SIZE = 50
+
+// 每个运行记录独立管理请求、分页、统计和选择；筛选变更会使旧请求失效。
+export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirty }) => {
+  const state = reactive({ rows: [], count: 0, page: 0, hasMore: false,
+    loading: false, loadingMore: false, error: false, summaryLoading: false, summaryError: false,
+    summary: { total: 0, unassigned: 0, module_counts: {}, executor_options: [] },
+    automation: { automatable_total: 0, ui_linked: 0, api_linked: 0, ui_rate: 0, api_rate: 0 },
+    allSelected: false, selectedIds: new Set(), excludedIds: new Set() })
+  const filters = computed(() => ({ search: ui.search, status: ui.status, executor: ui.executor,
+    automatability: ui.automatability }))
+  const params = computed(() => ({ ...filters.value, module: ui.module,
+    ordering: `${ui.sortOrder === 'descending' ? '-' : ''}${ui.sort || 'id'}` }))
+  let rowGeneration = 0
+  let summaryGeneration = 0
+  let disposed = false
+  let lastAutomationKey = ''
+  const automationKey = computed(() => JSON.stringify({ ...filters.value, module: ui.module }))
+  const clearSelection = () => {
+    state.allSelected = false
+    state.selectedIds.clear()
+    state.excludedIds.clear()
+  }
+  const isSelected = row => state.allSelected ? !state.excludedIds.has(row.id) : state.selectedIds.has(row.id)
+  const selectRow = (row, checked) => {
+    const ids = state.allSelected ? state.excludedIds : state.selectedIds
+    if (checked !== state.allSelected) ids.add(row.id)
+    else ids.delete(row.id)
+  }
+  const selectAll = checked => {
+    clearSelection()
+    state.allSelected = checked
+  }
+  const selectedCount = computed(() => state.allSelected
+    ? Math.max(0, state.count - state.excludedIds.size) : state.selectedIds.size)
+  const loadRows = async (append = false, refreshStats = false) => {
+    if (disposed || (append && (state.loading || state.loadingMore || !state.hasMore))) return
+    const generation = append ? rowGeneration : ++rowGeneration
+    const page = append ? state.page + 1 : 1
+    if (append) state.loadingMore = true
+    else { state.loading = true; state.loadingMore = false }
+    state.error = false
+    const statsKey = automationKey.value
+    try {
+      const { data } = await get(`/executions/runs/${run.id}/cases/`, {
+        params: { ...params.value, page, page_size: RUN_PAGE_SIZE,
+          include_summary: refreshStats || statsKey !== lastAutomationKey ? 'true' : 'false' }
+      })
+      if (disposed || generation !== rowGeneration) return
+      const rows = data.results.map(mergeRow)
+      // 后台数据可能在滚动期间变化，追加前按 ID 去重。
+      const existing = new Set(append ? state.rows.map(row => row.id) : [])
+      state.rows = [...(append ? state.rows : []), ...rows.filter(row => !existing.has(row.id))]
+      state.count = data.count
+      state.page = page
+      state.hasMore = Boolean(data.next)
+      if (data.automation_summary) {
+        state.automation = data.automation_summary
+        lastAutomationKey = statsKey
+      }
+    } catch {
+      if (generation === rowGeneration && !disposed) state.error = true
+    } finally {
+      if (generation === rowGeneration && !disposed) {
+        state.loading = false
+        state.loadingMore = false
+      }
+    }
+  }
+  const loadSummary = async () => {
+    if (disposed) return
+    const generation = ++summaryGeneration
+    state.summaryLoading = true
+    state.summaryError = false
+    try {
+      const { data } = await get(`/executions/runs/${run.id}/summary/`, { params: filters.value })
+      if (disposed || generation !== summaryGeneration) return
+      state.summary = data
+      run.progress = data.progress
+    } catch {
+      if (generation === summaryGeneration && !disposed) state.summaryError = true
+    } finally {
+      if (generation === summaryGeneration && !disposed) state.summaryLoading = false
+    }
+  }
+  const getIds = async (unfiltered = false) => {
+    const current = params.value
+    const { data } = await get(`/executions/runs/${run.id}/case_ids/`, { params: unfiltered ? { ordering: 'id' } : current })
+    if (disposed || current !== params.value) throw new Error('Execution filters changed')
+    return data
+  }
+  const resolveSelectedIds = async () => {
+    if (!state.allSelected) return [...state.selectedIds]
+    const excluded = new Set(state.excludedIds)
+    return (await getIds()).map(row => row.id).filter(id => !excluded.has(id))
+  }
+  // 只有数据/筛选响应更新时才重建统计树，普通模块选择继续保持引用。
+  const baseTree = computed(() => buildRunModuleTree(getModules(), state.summary.module_counts))
+  const visibleIds = computed(() => {
+    const ids = new Set()
+    const visit = nodes => nodes.forEach(node => { ids.add(String(node.id)); visit(node.children) })
+    visit(baseTree.value)
+    return ids
+  })
+  const emptySelected = computed(() => ui.module && ui.module !== 'none' && !visibleIds.value.has(ui.module) ? ui.module : '')
+  const tree = computed(() => emptySelected.value
+    ? buildRunModuleTree(getModules(), state.summary.module_counts, emptySelected.value) : baseTree.value)
+  const filteredTree = computed(() => filterRunModuleTree(tree.value, ui.moduleSearch))
+  const expandedKeys = computed(() => {
+    if (!ui.moduleSearch.trim()) return ui.expandedModuleKeys
+    const collect = nodes => nodes.flatMap(node => node.children.length ? [node.id, ...collect(node.children)] : [])
+    return collect(filteredTree.value)
+  })
+  const dirtyRows = computed(() => (run.run_cases || []).filter(isDirty))
+  const stopRows = watch(params, () => {
+    clearSelection()
+    state.rows = []
+    state.count = 0
+    state.hasMore = false
+    loadRows()
+  }, { immediate: true })
+  const stopSummary = watch(filters, loadSummary, { immediate: true })
+  const dispose = () => { disposed = true; rowGeneration++; summaryGeneration++; stopRows(); stopSummary() }
+  return reactive({ state, filteredTree, expandedKeys, dirtyRows, selectedCount,
+    loadRows, loadSummary, getIds, resolveSelectedIds, clearSelection, selectRow, selectAll, isSelected,
+    reload: () => Promise.all([loadRows(false, true), loadSummary()]), dispose })
+}

@@ -343,6 +343,87 @@ class TestCaseImportTemplateTests(APITestCase):
         self.assertEqual(headers[3:], ['用例标题', '优先级', '测试类型', '前置条件', '操作步骤', '预期结果', '备注', '维护人'])
 
 
+class TestCaseModuleFilterTests(APITestCase):
+    """右侧列表条件必须同步到目录数量，且统计覆盖全部分页及子模块。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='module_filter_user')
+        self.maintainer = User.objects.create_user(username='module_filter_maintainer')
+        self.project = Project.objects.create(name='筛选项目', owner=self.user)
+        ProjectMember.objects.create(project=self.project, user=self.user, role='tester')
+        self.parent = TestCaseModule.objects.create(project=self.project, name='父模块')
+        self.child = TestCaseModule.objects.create(project=self.project, name='子模块', parent=self.parent)
+        self.sibling = TestCaseModule.objects.create(project=self.project, name='其他模块')
+        self.cases = []
+        for title, module, priority, automatability, author, day in [
+            ('登录成功', self.child, 'high', True, self.user, 1),
+            ('登录失败', self.child, 'low', False, self.maintainer, 2),
+            ('登录超时', self.sibling, 'high', False, self.user, 3),
+            ('支付成功', None, 'high', True, self.maintainer, 2),
+        ]:
+            case = TCModel.objects.create(
+                title=title, module=module, priority=priority, automatability=automatability,
+                author=author, project=self.project,
+            )
+            TCModel.objects.filter(pk=case.pk).update(
+                created_at=timezone.make_aware(datetime(2026, 12, day, 12)),
+            )
+            self.cases.append(case)
+        self.client.force_authenticate(self.user)
+
+    def test_module_counts_match_list_filters_and_restore_when_cleared(self):
+        for filters, expected_ids in [
+            ({'search': '登录'}, [0, 1, 2]),
+            ({'search': str(self.cases[0].id)}, [0]),
+            ({'priority': 'high'}, [0, 2, 3]),
+            ({'automatability': 'false'}, [1, 2]),
+            ({'maintainer': self.maintainer.id}, [1, 3]),
+            ({'date_from': '2026-12-02', 'date_to': '2026-12-02'}, [1, 3]),
+            ({'search': '登录', 'priority': 'high', 'automatability': 'true',
+              'maintainer': self.user.id, 'date_from': '2026-12-01', 'date_to': '2026-12-02'}, [0]),
+            ({'search': '没有匹配项'}, []),
+            ({}, [0, 1, 2, 3]),
+        ]:
+            with self.subTest(filters=filters):
+                params = {'project': self.project.id, **filters}
+                response = self.client.get('/api/testcases/modules/', {**params, 'include_unassigned': 'true'})
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                roots = {node['id']: node for node in response.data['modules']}
+                expected = [self.cases[index] for index in expected_ids]
+                child_count = sum(case.module_id == self.child.id for case in expected)
+                self.assertEqual(roots[self.parent.id]['count'], child_count)
+                self.assertEqual(roots[self.parent.id]['children'][0]['count'], child_count)
+                self.assertEqual(roots[self.sibling.id]['count'], sum(case.module_id == self.sibling.id for case in expected))
+                self.assertEqual(response.data['unassigned_count'], sum(case.module_id is None for case in expected))
+                # 即使列表每页只有一条，左侧仍反映全部匹配用例。
+                listing = self.client.get(TC_LIST_URL, {**params, 'page_size': 1})
+                self.assertEqual(listing.status_code, status.HTTP_200_OK)
+                self.assertEqual(listing.data['count'], len(expected))
+                self.assertEqual(sum(node['count'] for node in roots.values()) + response.data['unassigned_count'], len(expected))
+
+    def test_module_counts_ignore_selected_directory_pagination_and_ordering(self):
+        response = self.client.get('/api/testcases/modules/', {
+            'project': self.project.id, 'include_unassigned': 'true', 'search': '登录',
+            'module': self.child.id, 'page': 2, 'page_size': 1, 'ordering': '-priority',
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        counts = {node['id']: node['count'] for node in response.data['modules']}
+        self.assertEqual(counts, {self.parent.id: 2, self.sibling.id: 1})
+        self.assertEqual(response.data['unassigned_count'], 0)
+
+    def test_module_filters_validate_dates_and_project_access(self):
+        for date_value in ['invalid', '2026-02-30']:
+            response = self.client.get('/api/testcases/modules/', {
+                'project': self.project.id, 'date_from': date_value,
+            })
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        private_project = Project.objects.create(name='无权访问项目', owner=self.maintainer)
+        response = self.client.get('/api/testcases/modules/', {
+            'project': private_project.id, 'search': '登录',
+        })
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
 class TestCaseModuleImportTests(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='module_importer', password='pass123456')

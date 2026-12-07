@@ -1,15 +1,17 @@
 from rest_framework import mixins, viewsets, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
+from rest_framework.pagination import PageNumberPagination
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Prefetch
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q
 from . import services
 from .models import TestPlan, TestRun, TestRunCase
 from apps.testcases.models import TestCase
 from apps.users.models import User
 from .serializers import (TestPlanSerializer, TestRunSerializer, TestRunListSerializer,
                          TestRunCaseSerializer, TestPlanDetailSerializer,
-                         TestRunCaseDetailSerializer, TestRunCaseHistorySerializer)
+                         TestRunCaseDetailSerializer, TestRunCaseHistorySerializer,
+                         TestPlanOverviewSerializer, TestRunCasePageSerializer)
 
 class TestPlanViewSet(viewsets.ModelViewSet):
     """
@@ -22,11 +24,15 @@ class TestPlanViewSet(viewsets.ModelViewSet):
 
     def get_serializer_class(self):
         if self.action == 'retrieve':
+            if self.request.query_params.get('overview') == 'true':
+                return TestPlanOverviewSerializer
             return TestPlanDetailSerializer
         return TestPlanSerializer
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self.action == 'testcase_ids':
+            return services.accessible_test_plans(self.request.user)
         if self.action != 'retrieve':
             params = self.request.query_params
             is_active = params.get('is_active')
@@ -66,7 +72,16 @@ class TestPlanViewSet(viewsets.ModelViewSet):
                     queryset=TestRunCase.objects.only('id', 'test_run_id', 'status'),
                 )
             ).distinct()
+        if self.request.query_params.get('overview') == 'true':
+            return services.plan_overview_queryset()
         return services.plan_detail_queryset()
+
+    @action(detail=True, methods=['get'])
+    def testcase_ids(self, request, pk=None):
+        """关联弹窗按需读取全部已关联 ID，不依赖列表已加载的页。"""
+        plan = self.get_object()
+        return Response(list(TestRunCase.objects.filter(test_run__test_plan=plan)
+                             .order_by().values_list('testcase_id', flat=True).distinct()))
 
     def perform_create(self, serializer):
         # 版本 / 指派人 / 项目 / 用例不在 TestPlanSerializer 的可写字段里，
@@ -124,6 +139,13 @@ class TestPlanViewSet(viewsets.ModelViewSet):
         serializer.save(operator=self.request.user, **relations)
 
 
+class RunCasePagination(PageNumberPagination):
+    """执行用例滚动列表使用的页大小，其他执行接口沿用全局配置。"""
+    page_size = 50
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
 class TestRunViewSet(viewsets.ReadOnlyModelViewSet):
     """
     测试执行记录（只读）。
@@ -138,6 +160,10 @@ class TestRunViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset().select_related('project', 'assignee')
+        if self.action in ('cases', 'case_ids', 'summary'):
+            user = self.request.user
+            return queryset.filter(Q(test_plan__creator=user) | Q(test_plan__assignees=user)
+                                   | Q(project__owner=user) | Q(project__members=user)).distinct()
         if self.action == 'list':
             return queryset.prefetch_related(
                 Prefetch(
@@ -160,16 +186,68 @@ class TestRunViewSet(viewsets.ReadOnlyModelViewSet):
             )
         return queryset
 
-class TestRunCaseViewSet(mixins.DestroyModelMixin, viewsets.GenericViewSet):
+    def page_queryset(self, run):
+        """沿用执行结果接口的项目访问范围，避免分页/全选扩大可见范围。"""
+        return TestRunCase.objects.filter(pk__in=services.accessible_run_cases(
+            self.request.user).values('pk'), test_run=run)
+
+    @action(detail=True, methods=['get'], pagination_class=RunCasePagination)
+    def cases(self, request, pk=None):
+        run = self.get_object()
+        matched = services.filter_run_cases(self.page_queryset(run), request.query_params, project_id=run.project_id)
+        queryset = services.order_run_cases(matched, request.query_params)
+        page = self.paginate_queryset(queryset.select_related(
+            'testcase__module', 'testcase__author', 'executed_by').prefetch_related(
+                'testcase__automation_links').defer('testcase__description', 'testcase__notes',
+                                                  'testcase__preconditions'))
+        response = self.get_paginated_response(TestRunCasePageSerializer(page, many=True).data)
+        # 后续滚动页只取列表；统计在筛选首次加载时计算一次。
+        if request.query_params.get('page', '1') == '1' and request.query_params.get('include_summary') != 'false':
+            response.data['automation_summary'] = services.run_case_automation_summary(matched)
+        return response
+
+    @action(detail=True, methods=['get'])
+    def case_ids(self, request, pk=None):
+        run = self.get_object()
+        matched = services.filter_run_cases(self.page_queryset(run), request.query_params, project_id=run.project_id)
+        queryset = services.order_run_cases(matched, request.query_params)
+        # 轻量 ID 快照用于跨页全选和执行弹窗导航，不下载全部正文。
+        return Response(list(queryset.values('id', 'testcase_id')))
+
+    @action(detail=True, methods=['get'])
+    def summary(self, request, pk=None):
+        run = self.get_object()
+        base = self.page_queryset(run)
+        matched = services.filter_run_cases(base, request.query_params, include_module=False)
+        counts = list(matched.order_by().values('testcase__module_id').annotate(count=Count('id')))
+        return Response({
+            'module_counts': {str(row['testcase__module_id']): row['count'] for row in counts
+                              if row['testcase__module_id'] is not None},
+            'total': sum(row['count'] for row in counts),
+            'unassigned': sum(row['count'] for row in counts if row['testcase__module_id'] is None),
+            'executor_options': list(base.exclude(executed_by__isnull=True).order_by('executed_by__username')
+                                     .values_list('executed_by__username', flat=True).distinct()),
+            'progress': run.progress_stats,
+        })
+
+class TestRunCaseViewSet(mixins.RetrieveModelMixin, mixins.DestroyModelMixin, viewsets.GenericViewSet):
     """
     测试执行用例视图集
     """
     queryset = TestRunCase.objects.all()
     serializer_class = TestRunCaseSerializer
 
+    def get_serializer_class(self):
+        return TestRunCaseDetailSerializer if self.action == 'retrieve' else self.serializer_class
+
     def get_queryset(self):
         # 与 MCP 使用相同目标范围，历史查询和删除也不能绕过项目权限。
-        return services.accessible_run_cases(self.request.user)
+        queryset = services.accessible_run_cases(self.request.user)
+        if self.action == 'retrieve':
+            return queryset.select_related('testcase__module', 'testcase__author', 'testcase__assignee',
+                                           'testcase__project', 'executed_by').prefetch_related(
+                                               'testcase__step_details', 'testcase__automation_links')
+        return queryset
 
     @action(detail=True, methods=['patch'])
     def update_status(self, request, pk=None):

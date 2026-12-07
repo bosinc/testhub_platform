@@ -98,7 +98,7 @@
             </el-tree>
             <el-empty v-else :description="$t('testcase.selectProjectForModules')" :image-size="60" />
             <el-empty v-if="moduleProjectId && moduleSearch.trim() && !filteredModuleTree.length" :description="$t('testcase.noModulesFound')" :image-size="60" />
-            <div v-if="moduleProjectId" class="tree-entry root-module-level" :class="{ active: selectedModule === 'none' }" @click="selectModule('none')">
+            <div v-if="moduleProjectId && (!hasListFilters || unassignedCount > 0 || selectedModule === 'none')" class="tree-entry root-module-level" :class="{ active: selectedModule === 'none' }" @click="selectModule('none')">
               <el-icon><FolderOpened /></el-icon><span class="tree-entry-label">{{ $t('testcase.noModule') }}</span><span class="tree-count">{{ unassignedCount }}</span>
             </div>
           </div>
@@ -462,7 +462,7 @@ import dayjs from 'dayjs'
 import * as XLSX from 'xlsx'
 import { getPreferredProjectId, rememberSelectedProject } from '@/utils/projectSelection'
 import { formatStepPairs } from '@/utils/testcaseSteps'
-import { findModulePath, incrementModuleCount, mergeTestCaseRows } from '@/utils/testcaseListState.mjs'
+import { findModulePath, mergeTestCaseRows } from '@/utils/testcaseListState.mjs'
 
 const { t, locale } = useI18n()
 const router = useRouter()
@@ -530,13 +530,18 @@ const isLinkingPlan = ref(false)
 const isReorderingModules = ref(false)
 // 列表滚动加载的 IntersectionObserver 实例（哨兵元素进入视口时加载下一页）
 let sentinelObserver = null
+// 输入搜索或切换项目时，只允许最新请求更新列表和模块统计。
+let listRequestId = 0
+let moduleRequestId = 0
 const filteredModuleTree = computed(() => {
   const keyword = moduleSearch.value.trim().toLocaleLowerCase()
-  if (!keyword) return moduleTree.value
+  if (!keyword && !hasListFilters.value) return moduleTree.value
   const filterNodes = (nodes) => nodes.reduce((matches, node) => {
     const children = filterNodes(node.children || [])
+    // 筛选后保留有匹配用例的分支，以及当前选中目录的路径，避免空结果时丢失定位。
+    if (hasListFilters.value && !node.count && !children.length && String(node.id) !== selectedModule.value) return matches
     // 模块 ID 精确匹配，名称继续模糊匹配；保留命中模块的完整祖先路径。
-    if (String(node.id) === keyword || node.name.toLocaleLowerCase().includes(keyword) || children.length) {
+    if (!keyword || String(node.id) === keyword || node.name.toLocaleLowerCase().includes(keyword) || children.length) {
       matches.push({ ...node, children })
     }
     return matches
@@ -617,6 +622,10 @@ const automatabilityFilter = ref('')
 const maintainerFilter = ref('')
 // 创建日期范围筛选：['YYYY-MM-DD', 'YYYY-MM-DD']
 const dateRange = ref(null)
+const hasListFilters = computed(() => Boolean(
+  searchText.value.trim() || priorityFilter.value || automatabilityFilter.value || maintainerFilter.value
+  || (Array.isArray(dateRange.value) && dateRange.value.length === 2)
+))
 // 表头排序状态：prop 为后端可排序字段（id / priority / updated_at），order 为 ascending / descending
 const sortParams = ref({ prop: '', order: '' })
 const selectedTestCases = ref([])
@@ -630,24 +639,28 @@ const importUploadRef = ref(null)
 const importForm = ref({
   projectId: ''
 })
-// 统一的列表查询参数：滚动加载、全选取数、导出都复用，避免筛选条件不一致
-const buildListParams = (page, size) => {
+// 列表和模块统计共用右侧筛选；模块统计不受当前目录、分页和排序影响。
+const buildCaseFilterParams = () => {
   const params = {
-    page,
-    page_size: size,
     search: searchText.value,
     project: projectFilter.value,
     priority: priorityFilter.value,
     automatability: automatabilityFilter.value,
     maintainer: maintainerFilter.value
   }
-  if (selectedModule.value) {
-    params.module = selectedModule.value
-    if (includeChildModules.value && selectedModule.value !== 'none') params.include_children = 'true'
-  }
   if (Array.isArray(dateRange.value) && dateRange.value.length === 2) {
     params.date_from = dateRange.value[0]
     params.date_to = dateRange.value[1]
+  }
+  return params
+}
+
+// 滚动加载、全选取数、导出复用完整列表查询参数。
+const buildListParams = (page, size) => {
+  const params = { ...buildCaseFilterParams(), page, page_size: size }
+  if (selectedModule.value) {
+    params.module = selectedModule.value
+    if (includeChildModules.value && selectedModule.value !== 'none') params.include_children = 'true'
   }
   if (sortParams.value.prop && sortParams.value.order) {
     params.ordering = `${sortParams.value.order === 'ascending' ? '' : '-'}${sortParams.value.prop}`
@@ -656,11 +669,14 @@ const buildListParams = (page, size) => {
 }
 
 const fetchTestCases = async () => {
+  const requestId = ++listRequestId
   loading.value = true
   try {
     const response = await api.get('/testcases/', { params: buildListParams(1, LIST_PAGE_SIZE) })
+    if (requestId !== listRequestId) return
     testcases.value = response.data.results || []
     total.value = response.data.count || 0
+    if (!moduleProjectId.value) allProjectCount.value = total.value
     automationSummary.value = response.data.automation_summary || automationSummary.value
     // 详情页需要复用当前列表的筛选结果，保存已加载行作为导航和编辑弹窗左侧列表。
     saveDetailNavigationContext()
@@ -670,9 +686,9 @@ const fetchTestCases = async () => {
     await nextTick()
     observeLoadMoreSentinel()
   } catch (error) {
-    ElMessage.error(t('testcase.fetchListFailed'))
+    if (requestId === listRequestId) ElMessage.error(t('testcase.fetchListFailed'))
   } finally {
-    loading.value = false
+    if (requestId === listRequestId) loading.value = false
   }
 }
 
@@ -680,10 +696,12 @@ const fetchTestCases = async () => {
 const loadMore = async () => {
   if (loading.value || loadingMore.value || !hasMore.value) return
   loadingMore.value = true
+  const requestId = listRequestId
   const nextPage = currentPage.value + 1
   const keepSelectAll = selectAllMode.value
   try {
     const response = await api.get('/testcases/', { params: buildListParams(nextPage, LIST_PAGE_SIZE) })
+    if (requestId !== listRequestId) return
     const results = response.data.results || []
     if (!results.length) {
       // 后端已无更多数据，收敛总数避免无限触发
@@ -705,7 +723,7 @@ const loadMore = async () => {
       selectAllMode.value = true
     }
   } catch (error) {
-    ElMessage.error(t('testcase.fetchListFailed'))
+    if (requestId === listRequestId) ElMessage.error(t('testcase.fetchListFailed'))
   } finally {
     loadingMore.value = false
     syncingSelection.value = false
@@ -760,11 +778,12 @@ onUnmounted(() => {
 })
 
 const handleSearch = () => {
-  fetchTestCases()
+  handleFilter()
 }
 
 const handleFilter = () => {
   fetchTestCases()
+  loadModuleTree()
 }
 
 // 表头排序变化：排序由后端完成（列表为分页 + 滚动加载，前端排序只能覆盖已加载数据）
@@ -787,6 +806,7 @@ const applyExpandedModuleKeys = () => {
   visibleExpandedModuleKeys.value.forEach(moduleId => moduleTreeRef.value?.getNode(moduleId)?.expand())
 }
 const loadModuleTree = async () => {
+  const requestId = ++moduleRequestId
   if (!moduleProjectId.value) {
     moduleTree.value = []
     allProjectCount.value = 0
@@ -796,17 +816,21 @@ const loadModuleTree = async () => {
   }
   moduleTreeLoading.value = true
   try {
-    // 根模块计数已包含后代；恢复模块筛选时也能直接得到项目总数。
+    // 在服务端统计全部匹配用例，避免仅按已加载的分页数据计算目录数量。
     const { data } = await api.get('/testcases/modules/', {
-      params: { project: moduleProjectId.value, include_unassigned: 'true' }
+      params: { ...buildCaseFilterParams(), project: moduleProjectId.value, include_unassigned: 'true' }
     })
+    if (requestId !== moduleRequestId) return
     moduleTree.value = data.modules || []
     unassignedCount.value = data.unassigned_count || 0
     allProjectCount.value = unassignedCount.value + moduleTree.value.reduce((sum, node) => sum + node.count, 0)
     await nextTick()
     applyExpandedModuleKeys()
-  } catch (error) { ElMessage.error(t('testcase.fetchModulesFailed')) }
-  finally { moduleTreeLoading.value = false }
+  } catch (error) {
+    if (requestId === moduleRequestId) ElMessage.error(t('testcase.fetchModulesFailed'))
+  } finally {
+    if (requestId === moduleRequestId) moduleTreeLoading.value = false
+  }
 }
 const handleModuleExpand = (module) => {
   // 搜索期间的临时展开/折叠不写入模块树的持久化状态。
@@ -829,6 +853,7 @@ const handleModuleCollapse = (module) => {
 }
 const allowModuleDrop = (draggingNode, dropNode, dropType) => {
   return !moduleSearch.value.trim()
+    && !hasListFilters.value
     && !isReorderingModules.value
     && ['prev', 'next'].includes(dropType)
     && draggingNode.data.parent_id === dropNode.data.parent_id
@@ -868,7 +893,6 @@ const handleModuleProjectChange = () => {
   moduleTreeRef.value?.setCurrentKey(null)
   projectFilter.value = moduleProjectId.value || ''
   if (!moduleProjectId.value) { allProjectCount.value = 0; unassignedCount.value = 0 }
-  loadModuleTree()
   handleFilter()
 }
 const selectModule = (id) => {
@@ -876,7 +900,7 @@ const selectModule = (id) => {
   rememberModuleSelection()
   moduleTreeRef.value?.setCurrentKey(id && id !== 'none' ? Number(id) : null)
   projectFilter.value = moduleProjectId.value || ''
-  handleFilter()
+  fetchTestCases()
 }
 const openModuleDialog = (parent = null) => {
   moduleEditing.value = Boolean(parent?.id && parent?.rename)
@@ -946,7 +970,7 @@ const confirmCopy = async () => {
     copyDialogVisible.value = false
     selectedTestCases.value = []
     selectAllMode.value = false
-    await fetchTestCases()
+    await Promise.all([fetchTestCases(), loadModuleTree()])
     ElMessage.success(t('testcase.copyCasesSuccess'))
   } catch (error) {
     ElMessage.error(error.response?.data?.detail || t('testcase.copyCasesFailed'))
@@ -1076,13 +1100,6 @@ const onCaseFormSaved = async (detail, mode) => {
     if (automationLinks && !detail.automation_links) row.automation_links = automationLinks
   }
   if (mode === 'create') {
-    const createdProjectId = detail.project?.id
-    const createdModuleId = detail.module?.id
-    if (String(createdProjectId) === String(moduleProjectId.value)) {
-      allProjectCount.value += 1
-      if (createdModuleId) incrementModuleCount(moduleTree.value, createdModuleId)
-      else unassignedCount.value += 1
-    }
     try {
       // 让后端按与列表完全相同的筛选规则判断新用例是否属于当前结果。
       const params = { ...buildListParams(1, 1), id: detail.id }
@@ -1111,6 +1128,8 @@ const onCaseFormSaved = async (detail, mode) => {
     if (detail.automation_links) snapshot.automation_links = detail.automation_links
   }
   saveDetailNavigationContext(testcases.value)
+  // 新建或编辑可能改变筛选命中情况，目录计数交给服务端按当前条件重新统计。
+  await loadModuleTree()
 }
 
 const deleteTestCase = async (testcase) => {
@@ -1128,6 +1147,7 @@ const deleteTestCase = async (testcase) => {
     if (rowIndex > -1) testcases.value.splice(rowIndex, 1)
     selectedTestCases.value = selectedTestCases.value.filter(item => item.id !== testcase.id)
     total.value = Math.max(0, total.value - 1)
+    await loadModuleTree()
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error(t('testcase.deleteFailed'))
@@ -1213,7 +1233,7 @@ const batchDeleteTestCases = async () => {
     // 清空选择并重新加载列表
     selectAllMode.value = false
     selectedTestCases.value = []
-    await fetchTestCases()
+    await Promise.all([fetchTestCases(), loadModuleTree()])
 
   } catch (error) {
     if (error !== 'cancel') {

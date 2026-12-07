@@ -371,7 +371,7 @@ const getPriorityText = (priority) => {
 
 watch(() => props.modelValue, (visible) => {
   if (visible) loadData()
-})
+}, { immediate: true })
 
 // 切换目录或筛选条件回到第一页；跨页选择以 tempSelectedIds 为准进行回显。
 watch(selectorList, () => { currentPage.value = 1 })

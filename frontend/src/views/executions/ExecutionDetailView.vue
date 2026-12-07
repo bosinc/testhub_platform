@@ -1,7 +1,11 @@
 <template>
   <div class="execution-detail page-container">
+    <el-skeleton v-if="planLoading && !testPlan.id" :rows="12" animated />
+    <el-result v-else-if="planError" icon="error" :title="$t('execution.fetchDetailFailed')">
+      <template #extra><el-button @click="fetchTestPlan">{{ $t('execution.retry') }}</el-button></template>
+    </el-result>
     <!-- 页面头部：扁平、克制，Grafana 式仪表盘标题区 -->
-    <header class="plan-header">
+    <header v-if="testPlan.id" class="plan-header">
       <div class="plan-header__title-row">
         <h1 class="plan-header__title">{{ testPlan.name }}</h1>
         <span class="status-chip" :class="headerStatusClass">
@@ -73,7 +77,7 @@
               type="primary"
               :loading="batchRunId === run.id"
               @click="saveAllInRun(run)">
-              {{ $t('execution.batchSaveAll') }} ({{ dirtyCount(run) }})
+                    {{ $t('execution.batchSaveAll') }} ({{ dirtyCount(run) }})
             </el-button>
           </div>
         </div>
@@ -106,44 +110,55 @@
                     v-model="ensureUi(run).moduleSearch"
                     size="small"
                     clearable
-                    :placeholder="$t('execution.searchModules')">
+                    :placeholder="$t('testcase.searchModulesByNameOrId')">
                     <template #prefix><el-icon><Search /></el-icon></template>
                   </el-input>
                 </div>
                 <div class="collection-tree">
-                  <div
-                    class="tree-entry"
-                    :class="{ active: ensureUi(run).module === '' }"
-                    @click="selectModule(run, '')">
-                    <el-icon><Files /></el-icon>
-                    <span class="tree-entry-label">{{ $t('execution.allCases') }}</span>
-                    <span class="tree-count">{{ run.progress.total }}</span>
+                  <el-skeleton v-if="moduleLoading[run.project?.id] || pages[run.id]?.state.summaryLoading" :rows="5" animated />
+                  <div v-else-if="moduleErrors[run.project?.id] || pages[run.id]?.state.summaryError" class="load-message">
+                    {{ $t('testcase.fetchModulesFailed') }}
+                    <el-button link type="primary" @click="retryModules(run)">{{ $t('execution.retry') }}</el-button>
                   </div>
-                  <el-tree
-                    v-if="filteredModuleTree(run).length"
-                    :data="filteredModuleTree(run)"
-                    :props="{ label: 'name', children: 'children' }"
-                    node-key="id"
-                    :default-expand-all="false"
-                    :expand-on-click-node="false"
-                    @node-click="node => selectModule(run, String(node.id))">
-                    <template #default="{ data }">
-                      <div class="tree-node" :class="{ 'is-active': ensureUi(run).module === String(data.id) }">
-                        <el-icon><Folder /></el-icon>
-                        <span class="node-label" :title="data.name">{{ data.name }}</span>
-                        <span class="tree-count">{{ data.count }}</span>
-                      </div>
-                    </template>
-                  </el-tree>
-                  <div
-                    v-if="unassignedCount(run) > 0"
-                    class="tree-entry root-module-level"
-                    :class="{ active: ensureUi(run).module === 'none' }"
-                    @click="selectModule(run, 'none')">
-                    <el-icon><FolderOpened /></el-icon>
-                    <span class="tree-entry-label">{{ $t('execution.unassignedModule') }}</span>
-                    <span class="tree-count">{{ unassignedCount(run) }}</span>
-                  </div>
+                  <template v-else>
+                    <div
+                      class="tree-entry"
+                      :class="{ active: ensureUi(run).module === '' }"
+                      @click="selectModule(run, '')">
+                      <el-icon><Files /></el-icon>
+                      <span class="tree-entry-label">{{ $t('execution.allCases') }}</span>
+                      <span class="tree-count">{{ moduleSummaryByRun[run.id].total }}</span>
+                    </div>
+                    <el-tree
+                      v-if="filteredModuleTree(run).length"
+                      :data="filteredModuleTree(run)"
+                      :props="{ label: 'name', children: 'children' }"
+                      node-key="id"
+                      :default-expand-all="false"
+                      :default-expanded-keys="visibleExpandedModuleKeys(run)"
+                      :auto-expand-parent="false"
+                      :expand-on-click-node="false"
+                      @node-click="node => selectModule(run, String(node.id))"
+                      @node-expand="node => handleModuleExpand(run, node)"
+                      @node-collapse="node => handleModuleCollapse(run, node)">
+                      <template #default="{ data }">
+                        <div class="tree-node" :class="{ 'is-active': ensureUi(run).module === String(data.id) }">
+                          <el-icon><Folder /></el-icon>
+                          <span class="node-label" :title="data.name">{{ data.name }}</span>
+                          <span class="tree-count">{{ data.count }}</span>
+                        </div>
+                      </template>
+                    </el-tree>
+                    <div
+                      v-if="unassignedCount(run) > 0 || ensureUi(run).module === 'none'"
+                      class="tree-entry root-module-level"
+                      :class="{ active: ensureUi(run).module === 'none' }"
+                      @click="selectModule(run, 'none')">
+                      <el-icon><FolderOpened /></el-icon>
+                      <span class="tree-entry-label">{{ $t('execution.unassignedModule') }}</span>
+                      <span class="tree-count">{{ unassignedCount(run) }}</span>
+                    </div>
+                  </template>
                 </div>
               </aside>
             </template>
@@ -184,7 +199,7 @@
                       class="tool-search"
                       size="small"
                       clearable
-                      :placeholder="$t('execution.searchCases')">
+                      :placeholder="$t('testcase.searchPlaceholder')">
                       <template #prefix><el-icon><Search /></el-icon></template>
                     </el-input>
                     <el-select
@@ -227,12 +242,14 @@
                 <div class="run-main__table">
                   <el-table
                     :ref="el => setTableRef(run.id, el)"
-                    :data="visibleCasesMap[run.id] || []"
+                    v-loading="pages[run.id]?.state.loading"
+                    :data="pages[run.id]?.state.rows || []"
                     height="100%"
                     style="width: 100%"
                     class="execution-table"
                     :row-class-name="rowClassName"
-                    @selection-change="selection => handleSelectionChange(run, selection)"
+                    @select="(selection, row) => handleRowSelect(run, selection, row)"
+                    @select-all="selection => handleSelectAll(run, selection)"
                     @sort-change="sort => handleTableSort(run, sort)"
                     @row-click="(row, column, event) => openCaseExecution(run, row, column, event)"
                     :row-key="(row) => row.id">
@@ -290,7 +307,20 @@
                       <template #default="scope">{{ formatDate(scope.row.executed_at) }}</template>
                     </el-table-column>
                     <template #empty>
-                      <div class="table-empty">{{ $t('execution.noCasesInModule') }}</div>
+                      <div v-if="pages[run.id]?.state.error" class="table-empty">
+                        {{ $t('execution.fetchTestcasesFailed') }}
+                        <el-button link type="primary" @click="pages[run.id].loadRows()">{{ $t('execution.retry') }}</el-button>
+                      </div>
+                      <div v-else class="table-empty">{{ $t('execution.noCasesInModule') }}</div>
+                    </template>
+                    <template #append>
+                      <div :ref="el => setSentinel(run, el)" class="load-message">
+                        <template v-if="pages[run.id]?.state.loadingMore">{{ $t('testcase.loadingMore') }}</template>
+                        <el-button v-else-if="pages[run.id]?.state.error && pages[run.id]?.state.rows.length" link type="primary"
+                          @click="pages[run.id].loadRows(true)">{{ $t('execution.retry') }}</el-button>
+                        <span v-else-if="pages[run.id]?.state.hasMore">{{ $t('testcase.scrollToLoadMore') }}</span>
+                        <span v-else-if="pages[run.id]?.state.rows.length">{{ $t('testcase.allLoaded') }}</span>
+                      </div>
                     </template>
                   </el-table>
                 </div>
@@ -302,12 +332,12 @@
     </template>
 
     <!-- 空态 -->
-    <div v-else-if="loaded" class="empty-state">
+    <div v-else-if="loaded && !planError" class="empty-state">
       {{ $t('execution.noRuns') }}
     </div>
 
     <!-- 关联用例：复用计划创建时的用例选择弹窗 -->
-    <TestCaseSelectorDialog
+    <TestCaseSelectorDialog v-if="linkDialogVisible"
       v-model="linkDialogVisible"
       :projects="planProjects"
       :selected-ids="linkedCaseIds"
@@ -322,7 +352,7 @@
       align-center>
       <div class="batch-dialog-body">
         <p class="batch-dialog-hint">
-          {{ $t('execution.batchSelectedHint', { count: batchSelection.length }) }}
+          {{ $t('execution.batchSelectedHint', { count: batchSelectionCount }) }}
         </p>
         <UserSelect
           v-model="assignUserId"
@@ -348,7 +378,7 @@
       align-center>
       <div class="batch-dialog-body">
         <p class="batch-dialog-hint">
-          {{ $t('execution.batchSelectedHint', { count: batchSelection.length }) }}
+          {{ $t('execution.batchSelectedHint', { count: batchSelectionCount }) }}
         </p>
         <el-select
           v-model="batchStatus"
@@ -409,33 +439,40 @@
             <el-button
               class="case-nav-button"
               :icon="ArrowUp"
+              :aria-label="$t('testcase.previousCase')"
               :disabled="currentCaseIndex <= 0"
               @click="navigateCase(-1)" />
             <span class="case-dialog-count">{{ currentCaseIndex + 1 }} / {{ dialogCases.length }}</span>
             <el-button
               class="case-nav-button"
               :icon="ArrowDown"
+              :aria-label="$t('testcase.nextCase')"
               :disabled="currentCaseIndex >= dialogCases.length - 1"
               @click="navigateCase(1)" />
             <el-divider direction="vertical" />
             <el-button
               type="primary"
               :loading="savingId === currentCase?.id"
-              :disabled="!isRowDirty(currentCase)"
+              :disabled="caseDetailLoading || caseDetailError || !isRowDirty(currentCase)"
               @click="saveCurrentCase">
               {{ $t('common.save') }}
             </el-button>
             <el-button
               type="primary"
               :loading="savingId === currentCase?.id"
-              :disabled="!isRowDirty(currentCase)"
+              :disabled="caseDetailLoading || caseDetailError"
               @click="saveCurrentAndNext">
               {{ $t('execution.saveAndNext') }}
             </el-button>
           </div>
         </div>
       </template>
-      <div v-if="currentCase" class="case-execution-layout">
+      <el-skeleton v-if="caseDetailLoading" :rows="8" animated />
+      <div v-else-if="caseDetailError" class="load-message">
+        {{ $t('execution.fetchTestcasesFailed') }}
+        <el-button @click="loadCurrentCaseDetail">{{ $t('execution.retry') }}</el-button>
+      </div>
+      <div v-else-if="currentCase" class="case-execution-layout">
         <section class="case-information">
           <TestCaseDetailPanel :test-case="currentCase.testcase">
             <template #actions>
@@ -473,7 +510,7 @@
     </el-dialog>
 
     <!-- 用例执行详情里直接编辑用例：复用新建/编辑的公共弹窗组件 -->
-    <TestCaseFormDialog
+    <TestCaseFormDialog v-if="editCaseDialogVisible"
       v-model="editCaseDialogVisible"
       :test-case-id="editingCaseId"
       @saved="onCaseEdited"
@@ -482,7 +519,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, nextTick, onMounted } from 'vue'
+import { ref, reactive, shallowReactive, computed, nextTick, onMounted, onUnmounted, watch, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -491,11 +528,13 @@ import {
 } from '@element-plus/icons-vue'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import TestCaseDetailPanel from '@/components/testcases/TestCaseDetailPanel.vue'
-import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialog.vue'
-import TestCaseFormDialog from '@/components/testcases/TestCaseFormDialog.vue'
+// 首屏不加载关联/编辑弹窗及其编辑器依赖。
+const TestCaseSelectorDialog = defineAsyncComponent(() => import('@/components/testcases/TestCaseSelectorDialog.vue'))
+const TestCaseFormDialog = defineAsyncComponent(() => import('@/components/testcases/TestCaseFormDialog.vue'))
 import { useUserStore } from '@/stores/user'
 import api from '@/utils/api'
 import UserSelect from '@/components/UserSelect.vue'
+import { useExecutionRunPage } from '@/utils/executionRunPage.mjs'
 
 const { t } = useI18n()
 const userStore = useUserStore()
@@ -511,12 +550,24 @@ const editingCaseId = ref(null)
 const currentCaseIndex = ref(-1)
 const isDeleting = ref(false)
 const loaded = ref(false)
+const planLoading = ref(true)
+const planError = ref(false)
+const caseDetailLoading = ref(false)
+const caseDetailError = ref(false)
+const pages = shallowReactive({})
+const moduleLoading = reactive({})
+const moduleErrors = reactive({})
+const rowCache = new Map()
+const detailLoaded = new Set()
+const detailRequests = new Map()
+const pageStops = []
+const sentinelObservers = new Map()
+let planGeneration = 0
+let disposed = false
 const sidebarWidth = ref(260)
 
-// 每个 run 独立的模块树 UI 状态：{ module, moduleSearch, search, status, executor, automatability, sort }
+// 每个 run 独立保存模块选择、展开路径和列表筛选，切换模块时保留树的展开状态。
 const uiState = reactive({})
-// 每个 run 的表格选中项：runId -> runCase[]
-const selectionByRun = reactive({})
 // 项目模块树缓存：projectId -> 模块树
 const moduleTreeByProject = ref({})
 // 每个 run 的表格实例，用于清空选择
@@ -538,7 +589,7 @@ const statusOptions = computed(() => [
   { value: 'skipped', label: t('execution.skipped') },
   { value: 'untested', label: t('execution.untested') }
 ])
-const batchSelection = computed(() => (batchRun.value ? (selectionByRun[batchRun.value.id] || []) : []))
+const batchSelectionCount = computed(() => pages[batchRun.value?.id]?.selectedCount || 0)
 
 // 关联用例
 const linkDialogVisible = ref(false)
@@ -546,16 +597,8 @@ const linkSaving = ref(false)
 // 计划绑定项目：[{ id, name }]，详情接口直接给，无需从 runs / testcases 里拼
 const planProjects = computed(() => testPlan.value.projects || [])
 const projectNames = computed(() => planProjects.value.map(project => project.name))
-// 已关联用例 id：直接取 run_cases 里的 testcase，接口不再单独下发 testcases 字段
-const linkedCaseIds = computed(() => {
-  const ids = new Set()
-  for (const run of testPlan.value.test_runs || []) {
-    for (const runCase of run.run_cases || []) {
-      if (runCase.testcase?.id) ids.add(runCase.testcase.id)
-    }
-  }
-  return [...ids]
-})
+// 关联弹窗打开时读取完整 ID，不能只使用当前已加载的页。
+const linkedCaseIds = ref([])
 
 // 已保存快照：row.id -> { status, comments }，用于判断某行是否有未提交的改动
 const savedState = ref({})
@@ -563,9 +606,6 @@ const savedState = ref({})
 const savingId = ref(null)
 const batchRunId = ref(null)
 
-const allCases = computed(() => (testPlan.value.test_runs || []).flatMap(run =>
-  (run.run_cases || []).map(runCase => ({ run, runCase }))
-))
 // 执行详情弹窗的导航列表：打开弹窗时按当前表格的筛选/排序结果快照，
 // 之后不再随筛选条件变化（否则弹窗内改执行结果会让当前用例从列表里消失）
 const dialogCases = ref([])
@@ -624,15 +664,22 @@ const progressTooltip = (progress) => {
 // —— 模块树：以 run 内用例的实际归属构建，只保留有数据的模块 ——
 const initRunUi = () => {
   for (const run of testPlan.value.test_runs || []) {
-    if (!uiState[run.id]) {
-      uiState[run.id] = { module: '', moduleSearch: '', search: '', status: '', executor: '', automatability: '', sort: 'id', sortOrder: 'ascending' }
-    }
+    run.run_cases = []
+    const page = useExecutionRunPage({ run, ui: ensureUi(run), get: api.get,
+      getModules: () => moduleTreeByProject.value[run.project?.id] || [],
+      mergeRow: row => mergeRunRow(run, row), isDirty: isRowDirty })
+    pages[run.id] = page
+    pageStops.push(watch(() => [page.state.rows, page.state.allSelected,
+      [...page.state.selectedIds], [...page.state.excludedIds]], () => syncTableSelection(run), { flush: 'post' }))
+    pageStops.push(watch(() => page.state.rows, () => {
+      nextTick(() => observeSentinel(run))
+    }, { flush: 'post' }))
   }
 }
 
 const ensureUi = (run) => {
   if (!uiState[run.id]) {
-    uiState[run.id] = { module: '', moduleSearch: '', search: '', status: '', executor: '', automatability: '', sort: 'id', sortOrder: 'ascending' }
+    uiState[run.id] = { module: '', moduleSearch: '', expandedModuleKeys: [], search: '', status: '', executor: '', automatability: '', sort: 'id', sortOrder: 'ascending' }
   }
   return uiState[run.id]
 }
@@ -641,98 +688,53 @@ const selectModule = (run, moduleId) => {
   ensureUi(run).module = moduleId
 }
 
+const handleModuleExpand = (run, module) => {
+  const ui = ensureUi(run)
+  // 搜索期间的展开/折叠只作用于搜索结果，清空搜索后恢复原有路径。
+  if (ui.moduleSearch.trim()) return
+  if (!ui.expandedModuleKeys.includes(module.id)) {
+    ui.expandedModuleKeys = [...ui.expandedModuleKeys, module.id]
+  }
+}
+
+const handleModuleCollapse = (run, module) => {
+  const ui = ensureUi(run)
+  if (ui.moduleSearch.trim()) return
+  // 与用例页一致，折叠父模块时一并移除后代的展开记录。
+  const collapsedIds = new Set()
+  const collectDescendantIds = node => {
+    collapsedIds.add(node.id)
+    ;(node.children || []).forEach(collectDescendantIds)
+  }
+  collectDescendantIds(module)
+  ui.expandedModuleKeys = ui.expandedModuleKeys.filter(id => !collapsedIds.has(id))
+}
+
 const setTableRef = (runId, el) => {
   if (el) tableRefs[runId] = el
 }
 
-const countByModule = (run) => {
-  const counts = new Map()
-  let unassigned = 0
-  for (const runCase of run.run_cases || []) {
-    const moduleId = runCase.testcase?.module?.id
-    if (moduleId) counts.set(moduleId, (counts.get(moduleId) || 0) + 1)
-    else unassigned++
-  }
-  return { counts, unassigned }
-}
-
-const buildModuleTree = (nodes, counts) => {
-  const result = []
-  for (const node of nodes || []) {
-    const children = buildModuleTree(node.children, counts)
-    const own = counts.get(node.id) || 0
-    if (!own && !children.length) continue
-    result.push({
-      id: node.id,
-      name: node.name,
-      own,
-      count: own + children.reduce((sum, child) => sum + child.count, 0),
-      children
-    })
-  }
-  return result
-}
-
-const runModuleTree = (run) => {
-  const raw = moduleTreeByProject.value[run.project?.id] || []
-  if (!raw.length) return []
-  const { counts } = countByModule(run)
-  return buildModuleTree(raw, counts)
-}
-
-const filterModuleNodes = (nodes, keyword) => {
-  const result = []
-  for (const node of nodes) {
-    const children = filterModuleNodes(node.children || [], keyword)
-    if (node.name.toLowerCase().includes(keyword) || children.length) {
-      result.push({ ...node, children })
-    }
-  }
-  return result
-}
-
-const filteredModuleTree = (run) => {
-  const tree = runModuleTree(run)
-  const keyword = (ensureUi(run).moduleSearch || '').trim().toLowerCase()
-  return keyword ? filterModuleNodes(tree, keyword) : tree
-}
-
-const unassignedCount = (run) => countByModule(run).unassigned
-
-const findModuleNode = (nodes, id) => {
-  for (const node of nodes) {
-    if (node.id === id) return node
-    const found = findModuleNode(node.children || [], id)
-    if (found) return found
-  }
-  return null
-}
-
-const collectModuleIds = (node, bucket = new Set()) => {
-  bucket.add(node.id)
-  for (const child of node.children || []) collectModuleIds(child, bucket)
-  return bucket
-}
-
-// 当前模块（含子模块）下的用例
-const casesInModule = (run) => {
-  const all = run.run_cases || []
-  const { module } = ensureUi(run)
-  if (!module) return all
-  if (module === 'none') return all.filter(runCase => !runCase.testcase?.module?.id)
-  const node = findModuleNode(runModuleTree(run), Number(module))
-  if (!node) return all
-  const ids = collectModuleIds(node)
-  return all.filter(runCase => ids.has(runCase.testcase?.module?.id))
-}
+// 统计来自各自的响应缓存，模板多次读取不会重新遍历用例。
+const moduleSummaryByRun = computed(() => Object.fromEntries(
+  Object.entries(pages).map(([id, page]) => [id, page.state.summary])
+))
+const filteredModuleTree = run => pages[run.id]?.filteredTree || []
+const visibleExpandedModuleKeys = run => pages[run.id]?.expandedKeys || []
+const unassignedCount = run => pages[run.id]?.state.summary.unassigned || 0
+const automationSummary = run => pages[run.id].state.automation
+const executorOptions = run => pages[run.id].state.summary.executor_options
 
 // —— 关联用例：复用用例选择弹窗，保存后同步各项目的执行记录 ——
-const openLinkDialog = () => {
+const openLinkDialog = async () => {
   if (!planProjects.value.length) {
     ElMessage.warning(t('execution.linkNoProject'))
     return
   }
-  linkDialogVisible.value = true
+  try {
+    const { data } = await api.get(`/executions/plans/${route.params.id}/testcase_ids/`)
+    linkedCaseIds.value = data
+    linkDialogVisible.value = true
+  } catch { ElMessage.error(t('execution.fetchTestcasesFailed')) }
 }
 
 const confirmLinkCases = async (testcaseIds) => {
@@ -751,33 +753,6 @@ const confirmLinkCases = async (testcaseIds) => {
   }
 }
 
-const PRIORITY_WEIGHT = { critical: 0, high: 1, medium: 2, low: 3 }
-const STATUS_WEIGHT = { failed: 0, blocked: 1, skipped: 2, untested: 3, passed: 4 }
-
-const sortRunCases = (list, sort, sortOrder = 'ascending') => {
-  const sorted = [...list]
-  const direction = sortOrder === 'descending' ? -1 : 1
-  if (sort === 'priority') {
-    sorted.sort((left, right) =>
-      direction * ((PRIORITY_WEIGHT[left.testcase?.priority] ?? 9) - (PRIORITY_WEIGHT[right.testcase?.priority] ?? 9)) ||
-      (left.testcase?.id || 0) - (right.testcase?.id || 0)
-    )
-  } else if (sort === 'status') {
-    sorted.sort((left, right) =>
-      direction * ((STATUS_WEIGHT[left.status] ?? 9) - (STATUS_WEIGHT[right.status] ?? 9)) ||
-      (left.testcase?.id || 0) - (right.testcase?.id || 0)
-    )
-  } else if (sort === 'executed_at') {
-    sorted.sort((left, right) =>
-      direction * (new Date(left.executed_at || 0) - new Date(right.executed_at || 0)) ||
-      (left.testcase?.id || 0) - (right.testcase?.id || 0)
-    )
-  } else {
-    sorted.sort((left, right) => direction * ((left.testcase?.id || 0) - (right.testcase?.id || 0)))
-  }
-  return sorted
-}
-
 const handleTableSort = (run, { prop, order }) => {
   const sortMap = {
     testcase_id: 'id',
@@ -790,131 +765,70 @@ const handleTableSort = (run, { prop, order }) => {
   ui.sortOrder = order || 'ascending'
 }
 
-// 模块 + 搜索 + 执行结果 / 执行人筛选 + 排序后的表格数据
-const computeVisibleCases = (run) => {
-  const ui = ensureUi(run)
-  let list = casesInModule(run)
-  const keyword = (ui.search || '').trim().toLowerCase()
-  if (keyword) {
-    list = list.filter(runCase => {
-      const title = (runCase.testcase?.title || '').toLowerCase()
-      return title.includes(keyword) || String(runCase.testcase?.id ?? '').includes(keyword)
-    })
+// 保留行对象及执行草稿，列表刷新只同步未编辑的行；正文按需缓存。
+const mergeRunRow = (run, incoming) => {
+  let row = rowCache.get(incoming.id)
+  const keepDraft = row && isRowDirty(row)
+  if (!row) {
+    row = reactive(incoming)
+    rowCache.set(row.id, row)
+    run.run_cases.push(row)
+  } else {
+    const draft = keepDraft ? { status: row.status, actual_result: row.actual_result, comments: row.comments } : null
+    const testcase = { ...row.testcase, ...incoming.testcase }
+    Object.assign(row, incoming, { testcase }, draft || {})
   }
-  if (ui.status) list = list.filter(runCase => runCase.status === ui.status)
-  if (ui.executor) list = list.filter(runCase => runCase.executed_by?.username === ui.executor)
-  if (ui.automatability) {
-    const automatability = ui.automatability === 'true'
-    list = list.filter(runCase => Boolean(runCase.testcase?.automatability) === automatability)
-  }
-  return sortRunCases(list, ui.sort, ui.sortOrder)
+  if (!keepDraft) savedState.value[row.id] = {
+    status: row.status, actual_result: row.actual_result || '', comments: row.comments || '' }
+  return row
 }
-
-// 执行人筛选选项：取当前 run 内出现过的执行人
-const executorOptions = (run) => {
-  const names = new Set()
-  for (const runCase of run.run_cases || []) {
-    if (runCase.executed_by?.username) names.add(runCase.executed_by.username)
-  }
-  return [...names].sort((left, right) => left.localeCompare(right))
+const disposePages = () => {
+  pageStops.splice(0).forEach(stop => stop())
+  Object.values(pages).forEach(page => page.dispose())
+  Object.keys(pages).forEach(id => delete pages[id])
+  sentinelObservers.forEach(({ observer }) => observer.disconnect())
+  sentinelObservers.clear()
 }
-
-// 用 computed 缓存表格数据：保证数组引用稳定，避免每次渲染重建导致复选框选择被重置
-const visibleCasesMap = computed(() => {
-  const map = {}
-  for (const run of testPlan.value.test_runs || []) {
-    map[run.id] = computeVisibleCases(run)
-  }
-  return map
-})
-
-// 当前运行及筛选结果中的自动化统计，分母排除不可自动化用例。
-const automationSummary = (run) => {
-  const cases = visibleCasesMap.value[run.id] || []
-  const automatableTotal = cases.filter(runCase => runCase.testcase?.automatability).length
-  const linkedCount = type => cases.filter(runCase =>
-    (runCase.testcase?.automation_links || []).some(link => link.type === type)
-  ).length
-  const uiLinked = linkedCount('ui_test_case')
-  const apiLinked = linkedCount('api_scenario_case')
-  const rate = linked => automatableTotal ? Math.round(linked / automatableTotal * 1000) / 10 : 0
-  return {
-    automatable_total: automatableTotal,
-    ui_linked: uiLinked,
-    api_linked: apiLinked,
-    ui_rate: rate(uiLinked),
-    api_rate: rate(apiLinked)
-  }
-}
-
-// 当前 run 是否处于筛选状态（模块 / 关键字 / 执行结果 / 执行人 / 可自动化）
-const hasActiveListFilter = (run) => {
-  const ui = ensureUi(run)
-  return Boolean(ui.module || (ui.search || '').trim() || ui.status || ui.executor || ui.automatability)
-}
-
-// 弹窗导航的数据源：有筛选时只在该 run 筛选后的用例里前后切换，否则保持全计划用例
-const buildDialogCases = (run) => {
-  if (!run || !hasActiveListFilter(run)) return allCases.value
-  return (visibleCasesMap.value[run.id] || []).map(runCase => ({ run, runCase }))
-}
-
 const refreshPlan = async () => {
-  const response = await api.get(`/executions/plans/${route.params.id}/`)
-  testPlan.value = response.data
+  const generation = ++planGeneration
+  const { data } = await api.get(`/executions/plans/${route.params.id}/`, { params: { overview: 'true' } })
+  if (disposed || generation !== planGeneration) return
+  disposePages()
+  rowCache.clear()
+  detailLoaded.clear()
+  detailRequests.clear()
+  savedState.value = {}
+  testPlan.value = data
   initRunUi()
-  buildSavedState()
-  await loadModuleTrees()
-  Object.keys(selectionByRun).forEach(runId => {
-    selectionByRun[runId] = []
-  })
+  // 主体先显示，项目目录各自返回后立即更新，不等待最慢的项目。
+  const ids = [...new Set(data.test_runs.map(run => run.project?.id).filter(Boolean))]
+  ids.forEach(id => loadModuleTree(id, generation))
 }
-
 const fetchTestPlan = async () => {
+  const generation = planGeneration + 1
+  planLoading.value = true
+  planError.value = false
+  try { await refreshPlan() }
+  catch { if (!disposed && generation === planGeneration) planError.value = true }
+  finally {
+    if (!disposed && generation === planGeneration) { planLoading.value = false; loaded.value = true }
+  }
+}
+const loadModuleTree = async (projectId, generation = planGeneration) => {
+  moduleLoading[projectId] = true
+  moduleErrors[projectId] = false
   try {
-    await refreshPlan()
-  } catch (error) {
-    ElMessage.error(t('execution.fetchDetailFailed'))
+    const { data } = await api.get('/testcases/modules/', { params: { project: projectId, include_counts: 'false' } })
+    if (!disposed && generation === planGeneration) moduleTreeByProject.value[projectId] = data
+  } catch {
+    if (!disposed && generation === planGeneration) moduleErrors[projectId] = true
   } finally {
-    loaded.value = true
+    if (!disposed && generation === planGeneration) moduleLoading[projectId] = false
   }
 }
-
-// 按 run 所属项目加载模块树，供左侧功能模块树使用
-const loadModuleTrees = async () => {
-  const projectIds = [...new Set(
-    (testPlan.value.test_runs || []).map(run => run.project?.id).filter(Boolean)
-  )]
-  if (!projectIds.length) return
-  const entries = await Promise.all(projectIds.map(async (projectId) => {
-    try {
-      const { data } = await api.get('/testcases/modules/', { params: { project: projectId } })
-      return [projectId, data || []]
-    } catch (error) {
-      return [projectId, []]
-    }
-  }))
-  moduleTreeByProject.value = Object.fromEntries(entries)
-}
-
-// 依据当前已持久化的数据构建"已保存快照"
-const buildSavedState = () => {
-  const map = {}
-  const runs = testPlan.value.test_runs
-  if (runs) {
-    for (const run of runs) {
-      if (run.run_cases) {
-        for (const rc of run.run_cases) {
-          map[rc.id] = {
-            status: rc.status,
-            actual_result: rc.actual_result || '',
-            comments: rc.comments || ''
-          }
-        }
-      }
-    }
-  }
-  savedState.value = map
+const retryModules = run => {
+  if (moduleErrors[run.project?.id]) loadModuleTree(run.project.id)
+  if (pages[run.id].state.summaryError) pages[run.id].loadSummary()
 }
 
 // 行是否有未提交改动（状态或备注与快照不一致）
@@ -928,31 +842,8 @@ const isRowDirty = (runCase) => {
 }
 
 // 某 run 内未提交的用例数
-const dirtyCount = (run) => {
-  if (!run.run_cases) return 0
-  return run.run_cases.filter(rc => isRowDirty(rc)).length
-}
-
-// 表格行样式：未提交行加 row-dirty 类
+const dirtyCount = run => pages[run.id]?.dirtyRows.length || 0
 const rowClassName = ({ row }) => (isRowDirty(row) ? 'row-dirty' : '')
-
-// 本地重算 run 进度（与后端 progress_stats 公式一致），
-// 避免整页 fetchTestPlan 刷新替换行对象、从而丢失其他行的未提交草稿
-const recomputeProgress = (run) => {
-  const cases = run.run_cases || []
-  const p = run.progress || (run.progress = {})
-  p.total = cases.length
-  p.untested = 0
-  p.passed = 0
-  p.failed = 0
-  p.blocked = 0
-  p.skipped = 0
-  for (const c of cases) {
-    if (c.status && p[c.status] !== undefined) p[c.status]++
-  }
-  p.tested = p.passed + p.failed + p.blocked + p.skipped
-  p.progress = p.total > 0 ? Math.round((p.tested / p.total) * 100 * 10) / 10 : 0
-}
 
 // 保存单个用例：状态 + 备注一次提交，只产生一条历史记录
 const saveRunCase = async (runCase, run) => {
@@ -970,7 +861,7 @@ const saveRunCase = async (runCase, run) => {
       actual_result: runCase.actual_result || '',
       comments: runCase.comments || ''
     }
-    if (run) recomputeProgress(run)
+    if (run) await pages[run.id]?.reload()
     ElMessage.success(t('execution.statusUpdateSuccess'))
     return true
   } catch (error) {
@@ -983,7 +874,7 @@ const saveRunCase = async (runCase, run) => {
 
 // 批量保存某 run 内所有未提交用例
 const saveAllInRun = async (run) => {
-  const dirty = (run.run_cases || []).filter(rc => isRowDirty(rc))
+  const dirty = [...pages[run.id].dirtyRows]
   if (!dirty.length) return
   batchRunId.value = run.id
   let ok = 0
@@ -1005,7 +896,7 @@ const saveAllInRun = async (run) => {
       fail++
     }
   }
-  recomputeProgress(run)
+  await pages[run.id]?.reload()
   batchRunId.value = null
   if (fail > 0) {
     ElMessage.success(t('execution.batchSavePartialSuccess', { successCount: ok, failCount: fail }))
@@ -1023,7 +914,7 @@ const openCaseEditDialog = runCase => {
 
 // 用例保存成功后只同步用例展示字段：不能刷新整个计划，
 // 否则执行弹窗中尚未提交的状态 / 实际结果 / 备注会被冲掉。
-const onCaseEdited = detail => {
+const onCaseEdited = async detail => {
   if (!detail?.id) return
   const patch = {
     title: detail.title,
@@ -1033,16 +924,23 @@ const onCaseEdited = detail => {
     steps: detail.steps || [],
     priority: detail.priority,
     test_type: detail.test_type,
+    automatability: detail.automatability,
     author: detail.author,
     module: detail.module
   }
+  const affectedRuns = []
   for (const run of testPlan.value.test_runs || []) {
+    let affected = String(run.project?.id) === String(detail.project?.id)
     for (const runCase of run.run_cases || []) {
       if (!runCase.testcase || String(runCase.testcase.id) !== String(detail.id)) continue
+      affected = true
       Object.assign(runCase.testcase, patch)
       if (detail.project?.name) runCase.testcase.project_name = detail.project.name
     }
+    if (affected) affectedRuns.push(run)
   }
+  // 只刷新受编辑影响的项目，其他运行记录继续复用原有分页和统计。
+  await Promise.all(affectedRuns.map(run => pages[run.id]?.reload()))
 }
 
 const viewCaseHistory = async (runCase) => {
@@ -1055,127 +953,113 @@ const viewCaseHistory = async (runCase) => {
   }
 }
 
-// 点击用例行打开执行弹窗；复选框点击只改变批量选择状态。
-// 导航范围取当前表格可见数据（筛选后即筛选结果），保证弹窗里前后切换与列表一致。
-const openCaseExecution = (run, runCase, column, event) => {
+// 导航使用当前筛选结果的完整 ID 快照，因此不受滚动已加载页数限制。
+let dialogRequest = 0
+const openCaseExecution = async (run, runCase, column, event) => {
   if (event.target.closest('.el-checkbox, .el-table__expand-icon')) return
-  const list = buildDialogCases(run)
-  const index = list.findIndex(item => item.runCase.id === runCase.id)
-  if (index < 0) return
-  dialogCases.value = list
-  currentCaseIndex.value = index
-  caseExecutionDialogVisible.value = true
-}
-
-// 在当前弹窗的用例列表中前后切换。
-const navigateCase = (offset) => {
-  const nextIndex = currentCaseIndex.value + offset
-  if (nextIndex >= 0 && nextIndex < dialogCases.value.length) currentCaseIndex.value = nextIndex
-}
-
-// 弹窗保存沿用用例执行接口，由服务端返回执行人和执行时间。
-const saveCurrentCase = async () => {
-  await saveRunCase(currentCase.value, currentRun.value)
-}
-
-const saveCurrentAndNext = async () => {
-  const saved = isRowDirty(currentCase.value)
-    ? await saveRunCase(currentCase.value, currentRun.value)
-    : true
-  if (saved && currentCaseIndex.value < dialogCases.value.length - 1) navigateCase(1)
-}
-
-// 处理选择变化（按 run 分别记录）
-const handleSelectionChange = (run, selection) => {
-  selectionByRun[run.id] = selection
-}
-
-const selectedCount = (run) => (selectionByRun[run.id] || []).length
-
-// 清空某个 run 的表格选择
-const clearSelection = (run) => {
-  const table = tableRefs[run.id]
-  if (table?.clearSelection) table.clearSelection()
-  selectionByRun[run.id] = []
-}
-
-// 批量删除：本地移除 + 重算进度（不整页刷新，保留其他行未提交草稿）
-const batchDeleteCases = async (run) => {
-  const selected = selectionByRun[run.id] || []
-  if (selected.length === 0) {
-    ElMessage.warning(t('execution.selectCasesFirst'))
-    return
-  }
-
+  const request = ++dialogRequest
+  const generation = planGeneration
   try {
-    await ElMessageBox.confirm(
-      t('execution.batchDeleteCasesConfirm', { count: selected.length }),
-      t('common.warning'),
-      {
-        confirmButtonText: t('common.confirm'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning'
-      }
-    )
-
-    isDeleting.value = true
-    let successCount = 0
-    let failCount = 0
-    const deletedIds = new Set()
-
-    for (const runCase of selected) {
-      try {
-        await api.delete(`/executions/run_cases/${runCase.id}/`)
-        successCount++
-        deletedIds.add(runCase.id)
-      } catch (error) {
-        console.error(`删除用例 ${runCase.id} 失败:`, error)
-        failCount++
-      }
-    }
-
-    // 本地移除已删除用例并重算进度
-    if (deletedIds.size > 0 && testPlan.value.test_runs) {
-      for (const item of testPlan.value.test_runs) {
-        if (item.run_cases) {
-          item.run_cases = item.run_cases.filter(rc => !deletedIds.has(rc.id))
-          recomputeProgress(item)
-        }
-      }
-      for (const id of deletedIds) delete savedState.value[id]
-    }
-
-    selectionByRun[run.id] = []
-    clearSelection(run)
-
-    if (successCount > 0) {
-      if (failCount > 0) {
-        ElMessage.success(t('execution.batchDeleteCasesPartialSuccess', { successCount, failCount }))
-      } else {
-        ElMessage.success(t('execution.batchDeleteCasesSuccess', { successCount }))
-      }
-    } else {
-      ElMessage.error(t('execution.batchDeleteFailed'))
-    }
-  } catch (error) {
-    if (error !== 'cancel') {
-      console.error('批量删除失败:', error)
-      ElMessage.error(t('execution.batchDeleteFailed'))
-    }
+    const ui = ensureUi(run)
+    const filtered = Boolean(ui.module || ui.search.trim() || ui.status || ui.executor || ui.automatability)
+    // 保持原有语义：有筛选时在当前运行结果中导航，否则覆盖整个计划。
+    const runs = filtered ? [run] : testPlan.value.test_runs
+    const lists = await Promise.all(runs.map(async item => (await pages[item.id].getIds(!filtered))
+      .map(row => ({ run: item, runCase: rowCache.get(row.id) || { id: row.id } }))))
+    if (request !== dialogRequest || disposed || generation !== planGeneration) return
+    dialogCases.value = lists.flat()
+    currentCaseIndex.value = dialogCases.value.findIndex(item => item.runCase.id === runCase.id)
+    if (currentCaseIndex.value < 0) return
+    caseExecutionDialogVisible.value = true
+  } catch { ElMessage.error(t('execution.fetchTestcasesFailed')) }
+}
+const loadCurrentCaseDetail = async () => {
+  const entry = dialogCases.value[currentCaseIndex.value]
+  if (!entry || !caseExecutionDialogVisible.value) return
+  const id = entry.runCase.id
+  const generation = planGeneration
+  caseDetailError.value = false
+  if (detailLoaded.has(id)) { caseDetailLoading.value = false; return }
+  caseDetailLoading.value = true
+  try {
+    if (!detailRequests.has(id)) detailRequests.set(id, api.get(`/executions/run_cases/${id}/`))
+    const { data } = await detailRequests.get(id)
+    if (disposed || generation !== planGeneration) return
+    entry.runCase = mergeRunRow(entry.run, data)
+    detailLoaded.add(id)
+  } catch {
+    if (currentCase.value?.id === id) caseDetailError.value = true
   } finally {
-    isDeleting.value = false
+    if (generation === planGeneration) detailRequests.delete(id)
+    if (currentCase.value?.id === id) caseDetailLoading.value = false
   }
 }
+watch([currentCaseIndex, caseExecutionDialogVisible], loadCurrentCaseDetail)
+const navigateCase = offset => {
+  const index = currentCaseIndex.value + offset
+  if (index >= 0 && index < dialogCases.value.length) currentCaseIndex.value = index
+}
+const saveCurrentCase = () => saveRunCase(currentCase.value, currentRun.value)
+const saveCurrentAndNext = async () => {
+  const entry = currentCase.value
+  const saved = isRowDirty(entry) ? await saveRunCase(entry, currentRun.value) : true
+  if (saved && currentCase.value === entry) navigateCase(1)
+}
 
-// 批量操作后表格数据会重新计算，这里按 id 还原选中项，方便连续批量操作
-const reselectRows = (run, ids) => {
-  nextTick(() => {
-    const table = tableRefs[run?.id]
-    if (!table || !ids.length) return
-    const rows = (visibleCasesMap.value[run.id] || []).filter(runCase => ids.includes(runCase.id))
-    table.clearSelection()
-    rows.forEach(row => table.toggleRowSelection(row, true))
+// 表头全选覆盖全部匹配页，单行取消勾选记录为排除项。
+const selectedCount = run => pages[run.id]?.selectedCount || 0
+const clearSelection = run => { pages[run.id]?.clearSelection(); syncTableSelection(run) }
+const handleRowSelect = (run, selection, row) => pages[run.id].selectRow(row, selection.some(item => item.id === row.id))
+const handleSelectAll = (run, selection) => pages[run.id].selectAll(selection.length > 0)
+const syncTableSelection = async run => {
+  await nextTick()
+  const table = tableRefs[run.id]
+  const page = pages[run.id]
+  if (!table || !page) return
+  table.clearSelection()
+  page.state.rows.forEach(row => { if (page.isSelected(row)) table.toggleRowSelection(row, true) })
+}
+const setSentinel = (run, element) => {
+  const previous = sentinelObservers.get(run.id)
+  if (previous?.element === element) return
+  previous?.observer.disconnect()
+  if (!element) { sentinelObservers.delete(run.id); return }
+  const observer = new IntersectionObserver(entries => {
+    const page = pages[run.id]
+    if (entries.some(entry => entry.isIntersecting) && !page?.state.error) page?.loadRows(true)
   })
+  sentinelObservers.set(run.id, { observer, element })
+  observer.observe(element)
+}
+const observeSentinel = run => {
+  const entry = sentinelObservers.get(run.id)
+  if (entry) { entry.observer.unobserve(entry.element); entry.observer.observe(entry.element) }
+}
+
+// 全选操作按筛选快照取全部 ID，未加载的页同样参与批量删除。
+const batchDeleteCases = async run => {
+  if (!selectedCount(run)) return
+  try {
+    const ids = await pages[run.id].resolveSelectedIds()
+    if (!ids.length) return
+    await ElMessageBox.confirm(t('execution.batchDeleteCasesConfirm', { count: ids.length }), t('common.warning'),
+      { confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel'), type: 'warning' })
+    isDeleting.value = true
+    const deleted = new Set()
+    for (const id of ids) {
+      try { await api.delete(`/executions/run_cases/${id}/`); deleted.add(id) } catch { /* 失败项保留并汇总提示。 */ }
+    }
+    run.run_cases = run.run_cases.filter(row => !deleted.has(row.id))
+    deleted.forEach(id => { rowCache.delete(id); detailLoaded.delete(id); delete savedState.value[id] })
+    clearSelection(run)
+    await pages[run.id]?.reload()
+    const failed = ids.length - deleted.size
+    if (!deleted.size) ElMessage.error(t('execution.batchDeleteFailed'))
+    else ElMessage.success(t(failed ? 'execution.batchDeleteCasesPartialSuccess' : 'execution.batchDeleteCasesSuccess',
+      { successCount: deleted.size, failCount: failed }))
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(t('execution.batchDeleteFailed'))
+  } finally { isDeleting.value = false }
 }
 
 // 打开「更改执行人」：加载该 run 所属项目的成员
@@ -1198,31 +1082,26 @@ const openAssignDialog = async (run) => {
   }
 }
 
-// 批量更改执行人：只改执行人，不改执行结果与执行时间
+// 解析跨页选择后统一提交 ID，响应后刷新当前列表与统计。
 const confirmAssign = async () => {
   const run = batchRun.value
-  const selected = selectionByRun[run?.id] || []
-  if (!run || selected.length === 0 || !assignUserId.value) return
+  if (!run || !selectedCount(run) || !assignUserId.value) return
   batchOperating.value = true
   try {
-    await api.post('/executions/run_cases/batch_update/', {
-      ids: selected.map(runCase => runCase.id),
-      executed_by: assignUserId.value
-    })
+    const ids = await pages[run.id].resolveSelectedIds()
+    if (!ids.length) return
+    await api.post('/executions/run_cases/batch_update/', { ids, executed_by: assignUserId.value })
     const member = memberOptions.value.find(item => item.id === assignUserId.value)
-    if (member) {
-      selected.forEach(runCase => {
-        runCase.executed_by = { id: member.id, username: member.username }
-      })
-    }
+    if (member) ids.forEach(id => {
+      const row = rowCache.get(id)
+      if (row) row.executed_by = { id: member.id, username: member.username }
+    })
     assignDialogVisible.value = false
-    reselectRows(run, selected.map(runCase => runCase.id))
-    ElMessage.success(t('execution.batchAssignSuccess', { count: selected.length }))
-  } catch (error) {
-    ElMessage.error(t('execution.batchOperationFailed'))
-  } finally {
-    batchOperating.value = false
-  }
+    clearSelection(run)
+    await pages[run.id]?.reload()
+    ElMessage.success(t('execution.batchAssignSuccess', { count: ids.length }))
+  } catch { ElMessage.error(t('execution.batchOperationFailed')) }
+  finally { batchOperating.value = false }
 }
 
 const openStatusDialog = (run) => {
@@ -1232,41 +1111,31 @@ const openStatusDialog = (run) => {
   statusDialogVisible.value = true
 }
 
-// 批量更改执行结果：写历史记录，同时把本地快照对齐，避免误判为未保存
+// 只同步本次提交的状态，其他行或字段的未保存草稿继续保留。
 const confirmBatchStatus = async () => {
   const run = batchRun.value
-  const selected = selectionByRun[run?.id] || []
-  if (!run || selected.length === 0) return
+  if (!run || !selectedCount(run)) return
   batchOperating.value = true
   try {
-    await api.post('/executions/run_cases/batch_update/', {
-      ids: selected.map(runCase => runCase.id),
-      status: batchStatus.value
-    })
-    const now = new Date().toISOString()
-    const currentUser = userStore.user
-      ? { id: userStore.user.id, username: userStore.user.username }
-      : null
-    for (const runCase of selected) {
-      runCase.status = batchStatus.value
-      runCase.executed_at = now
-      // 与后端一致：保留已有执行人，未指派时才使用当前操作用户。
-      if (!runCase.executed_by?.id && currentUser) runCase.executed_by = currentUser
-      savedState.value[runCase.id] = {
-        status: runCase.status,
-        actual_result: runCase.actual_result || '',
-        comments: runCase.comments || ''
+    const ids = await pages[run.id].resolveSelectedIds()
+    if (!ids.length) return
+    await api.post('/executions/run_cases/batch_update/', { ids, status: batchStatus.value })
+    ids.forEach(id => {
+      const row = rowCache.get(id)
+      if (row) {
+        row.status = batchStatus.value
+        row.executed_at = new Date().toISOString()
+        if (!row.executed_by && userStore.user) row.executed_by = userStore.user
+        if (savedState.value[id]) savedState.value[id].status = batchStatus.value
+        detailLoaded.delete(id)
       }
-    }
-    recomputeProgress(run)
+    })
     statusDialogVisible.value = false
-    reselectRows(run, selected.map(runCase => runCase.id))
-    ElMessage.success(t('execution.batchStatusSuccess', { count: selected.length }))
-  } catch (error) {
-    ElMessage.error(t('execution.batchOperationFailed'))
-  } finally {
-    batchOperating.value = false
-  }
+    clearSelection(run)
+    await pages[run.id]?.reload()
+    ElMessage.success(t('execution.batchStatusSuccess', { count: ids.length }))
+  } catch { ElMessage.error(t('execution.batchOperationFailed')) }
+  finally { batchOperating.value = false }
 }
 
 const formatDate = (dateString) => {
@@ -1332,12 +1201,28 @@ const getPriorityText = (priority) => {
   return textMap[priority] || '-'
 }
 
-onMounted(() => {
+onMounted(fetchTestPlan)
+watch(() => route.params.id, () => {
+  caseExecutionDialogVisible.value = false
+  disposePages()
+  testPlan.value = {}
   fetchTestPlan()
+})
+onUnmounted(() => {
+  disposed = true
+  planGeneration++
+  dialogRequest++
+  disposePages()
 })
 </script>
 
 <style scoped>
+.load-message {
+  padding: 16px;
+  text-align: center;
+  color: var(--el-text-color-secondary);
+}
+
 .execution-detail {
   /* 配色全部走 Element 变量（页面底色由 el-main 提供），不再自定义令牌 */
   /* 整页固定为一屏高，由 run-card / run-body 自适应剩余空间，避免整页滚动与底部留白 */

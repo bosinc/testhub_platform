@@ -90,11 +90,54 @@ def get_user_accessible_projects(user):
     ).distinct()
 
 
-def serialize_module_tree(project_id):
+class TestCaseFilterMixin:
+    """列表与模块统计共用非模块筛选，保证分页、目录选择不影响各目录的匹配数量。"""
+
+    filter_backends = [DjangoFilterBackend, TestCaseSearchFilter, TestCaseOrderingFilter]
+    filterset_fields = ['id', 'priority', 'test_type', 'automatability']
+    search_fields = ['title']
+    ordering_fields = ['id', 'created_at', 'updated_at', 'priority']
+    ordering = ['-created_at']
+
+    def get_queryset(self):
+        # 权限通过子查询过滤，不产生重复行，也不需要对含 TEXT 的列做 distinct。
+        queryset = TestCase.objects.filter(project__in=get_user_accessible_projects(self.request.user))
+        params = self.request.query_params
+        project_param = params.get('project')
+        if project_param:
+            project_ids = [int(pid) for pid in project_param.split(',') if pid.strip().isdigit()]
+            if project_ids:
+                queryset = queryset.filter(project_id__in=project_ids)
+        maintainer_param = params.get('maintainer')
+        if maintainer_param and maintainer_param.isdigit():
+            queryset = queryset.filter(author_id=int(maintainer_param))
+        # 含首尾两天；不用 created_at__date，避免依赖 MySQL 时区表。
+        for param_name, lookup in (('date_from', 'gte'), ('date_to', 'lt')):
+            raw_value = params.get(param_name)
+            if not raw_value:
+                continue
+            try:
+                parsed_date = parse_date(raw_value)
+            except ValueError:
+                parsed_date = None
+            if not parsed_date:
+                raise serializers.ValidationError({param_name: '日期格式应为 YYYY-MM-DD'})
+            day_start = timezone.make_aware(datetime.combine(parsed_date, time.min))
+            boundary = day_start if lookup == 'gte' else day_start + timedelta(days=1)
+            queryset = queryset.filter(**{f'created_at__{lookup}': boundary})
+        return queryset
+
+
+def serialize_module_tree(project_id, queryset=None, *, include_counts=True):
     """返回 (模块树, 未分配模块的用例数量)，两者共用同一条按模块分组的统计查询。"""
     modules = list(TestCaseModule.objects.filter(project_id=project_id).order_by('sort_order', 'name', 'id'))
-    counts = dict(TestCase.objects.filter(project_id=project_id)
-                  .values_list('module_id').annotate(count=models.Count('id')))
+    if queryset is None:
+        queryset = TestCase.objects.all()
+    # 聚合前清除列表排序，避免排序字段进入 GROUP BY 后拆散同一模块的计数。
+    # 计划详情使用自身执行用例统计，只请求目录结构时跳过全项目用例聚合。
+    counts = (dict(queryset.filter(project_id=project_id).order_by()
+                   .values_list('module_id').annotate(count=models.Count('id')))
+              if include_counts else {})
     nodes = {module.id: {'id': module.id, 'name': module.name, 'project_id': module.project_id,
                          'parent_id': module.parent_id, 'count': counts.get(module.id, 0), 'children': []}
              for module in modules}
@@ -151,14 +194,16 @@ class TestCasesByProjectsView(APIView):
         return Response({'results': list(testcases)})
 
 
-class TestCaseModuleListCreateView(APIView):
+class TestCaseModuleListCreateView(TestCaseFilterMixin, generics.GenericAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
         project_id = request.query_params.get('project')
         if not project_id or not project_id.isdigit() or not get_user_accessible_projects(request.user).filter(pk=project_id).exists():
             return Response({'detail': '项目不存在或无权访问'}, status=status.HTTP_404_NOT_FOUND)
-        roots, unassigned_count = serialize_module_tree(int(project_id))
+        queryset = self.filter_queryset(self.get_queryset())
+        roots, unassigned_count = serialize_module_tree(
+            int(project_id), queryset, include_counts=request.query_params.get('include_counts') != 'false')
         # 默认仍返回模块树数组；include_unassigned=true 时附带未分配模块的用例数量，
         # 避免前端为这一个数字再请求一次用例列表。
         if request.query_params.get('include_unassigned') == 'true':
@@ -424,16 +469,10 @@ def is_module_descendant(candidate, module):
 def module_subtree_height(module):
     return 1 + max((module_subtree_height(child) for child in module.children.all()), default=0)
 
-class TestCaseListCreateView(generics.ListCreateAPIView):
+class TestCaseListCreateView(TestCaseFilterMixin, generics.ListCreateAPIView):
     queryset = TestCase.objects.all()
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = TestCasePagination
-    filter_backends = [DjangoFilterBackend, TestCaseSearchFilter, TestCaseOrderingFilter]
-    # 新建后按 ID 查询当前筛选下的单条记录，供前端增量插入，无需重新加载列表。
-    filterset_fields = ['id', 'priority', 'test_type', 'automatability']
-    search_fields = ['title']
-    ordering_fields = ['id', 'created_at', 'updated_at', 'priority']
-    ordering = ['-created_at']
 
     def get_serializer_class(self):
         if self.request.method == 'POST':
@@ -441,23 +480,11 @@ class TestCaseListCreateView(generics.ListCreateAPIView):
         return TestCaseListSerializer
 
     def get_queryset(self):
-        user = self.request.user
-        accessible_projects = get_user_accessible_projects(user)
-        # 权限通过 project__in 子查询过滤，不会产生重复行，无需 distinct()
-        # （distinct 会让 MySQL 对含 TEXT 的全部列做临时表去重，COUNT 和取页都明显变慢）。
-        queryset = TestCase.objects.filter(
-            project__in=accessible_projects
-        ).select_related(
+        queryset = super().get_queryset().select_related(
             'author', 'assignee', 'project'
         ).prefetch_related(
             'versions', 'module', 'step_details'
         )
-        # 支持多项目过滤：project=1,2,3（单值 project=1 同样兼容）
-        project_param = self.request.query_params.get('project')
-        if project_param:
-            project_ids = [int(pid) for pid in project_param.split(',') if pid.strip().isdigit()]
-            if project_ids:
-                queryset = queryset.filter(project_id__in=project_ids)
         module_param = self.request.query_params.get('module')
         if module_param == 'none':
             queryset = queryset.filter(module__isnull=True)
@@ -471,24 +498,6 @@ class TestCaseListCreateView(generics.ListCreateAPIView):
                     frontier = list(TestCaseModule.objects.filter(parent_id__in=frontier).values_list('id', flat=True))
                 module_ids.extend(descendant_ids)
             queryset = queryset.filter(module_id__in=module_ids)
-        maintainer_param = self.request.query_params.get('maintainer')
-        if maintainer_param and maintainer_param.isdigit():
-            queryset = queryset.filter(author_id=int(maintainer_param))
-        # 按创建日期范围过滤（含首尾两天），格式 YYYY-MM-DD。
-        # 注意：不用 created_at__date，MySQL 未加载时区表时 CONVERT_TZ 会返回 NULL 导致查不到数据。
-        for param_name, lookup in (('date_from', 'gte'), ('date_to', 'lt')):
-            raw_value = self.request.query_params.get(param_name)
-            if not raw_value:
-                continue
-            try:
-                parsed_date = parse_date(raw_value)
-            except ValueError:
-                parsed_date = None
-            if not parsed_date:
-                raise serializers.ValidationError({param_name: '日期格式应为 YYYY-MM-DD'})
-            day_start = timezone.make_aware(datetime.combine(parsed_date, time.min))
-            boundary = day_start if lookup == 'gte' else day_start + timedelta(days=1)
-            queryset = queryset.filter(**{f'created_at__{lookup}': boundary})
         return queryset
 
     def list(self, request, *args, **kwargs):

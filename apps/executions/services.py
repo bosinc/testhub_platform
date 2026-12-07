@@ -1,4 +1,4 @@
-"""测试计划的可见范围、详情预取与写入逻辑。
+"""测试计划的可见范围、执行用例查询、详情预取与写入逻辑。
 
 REST 视图（TestPlanViewSet）与 MCP 工具共用本模块：
 计划的创建、更新、执行记录同步和结果写入只在这里实现一份。
@@ -7,11 +7,11 @@ import hashlib
 import json
 
 from django.db import transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Case, Count, IntegerField, Prefetch, Q, Value, When
 from django.utils import timezone
 
 from apps.projects.models import Project
-from apps.testcases.models import TestCase
+from apps.testcases.models import TestCase, TestCaseAutomationLink, TestCaseModule
 from apps.versions.models import Version
 from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
 
@@ -146,6 +146,78 @@ def update_run_case_results(*, user, results, plan_id=None, expected_snapshots=N
             fields.add('executed_by')
         run_case.save(update_fields=sorted(fields | {'updated_at'}))
     return [targets[item['run_case_id']] for item in results]
+
+
+def filter_run_cases(queryset, params, *, include_module=True, project_id=None):
+    """执行列表、全选 ID 和统计共用筛选条件。"""
+    search = params.get('search', '').strip()
+    if search:
+        condition = Q(testcase__title__icontains=search)
+        if search.isascii() and search.isdigit() and len(search) <= 19 and 0 < int(search) <= 9223372036854775807:
+            condition |= Q(testcase_id=int(search))
+        queryset = queryset.filter(condition)
+    for param, field in [('status', 'status'), ('executor', 'executed_by__username')]:
+        if params.get(param):
+            queryset = queryset.filter(**{field: params[param]})
+    if params.get('automatability') in ('true', 'false'):
+        queryset = queryset.filter(testcase__automatability=params['automatability'] == 'true')
+    module = params.get('module', '') if include_module else ''
+    if module == 'none':
+        queryset = queryset.filter(testcase__module__isnull=True)
+    elif module:
+        if not module.isdigit() or len(module) > 19 or int(module) > 9223372036854775807:
+            return queryset.none()
+        # 从完整项目目录确定后代，不能受当前搜索/分页裁剪影响。
+        children = {}
+        for mid, parent in TestCaseModule.objects.filter(project_id=project_id).values_list('id', 'parent_id'):
+            children.setdefault(parent, []).append(mid)
+        ids, pending = set(), [int(module)]
+        while pending:
+            mid = pending.pop()
+            if mid not in ids:
+                ids.add(mid)
+                pending.extend(children.get(mid, []))
+        queryset = queryset.filter(testcase__module_id__in=ids)
+    return queryset
+
+
+def order_run_cases(queryset, params):
+    """列表和导航 ID 使用相同的排序，以用例 ID 和执行记录 ID 处理同值。"""
+    ordering = params.get('ordering', 'id')
+    field = ordering.lstrip('-')
+    prefix = '-' if ordering.startswith('-') else ''
+    ranks = {'priority': ('critical', 'high', 'medium', 'low'),
+             'status': ('failed', 'blocked', 'skipped', 'untested', 'passed')}
+    if field in ranks:
+        source = 'testcase__priority' if field == 'priority' else 'status'
+        queryset = queryset.annotate(_rank=Case(*[
+            When(**{source: value}, then=Value(index)) for index, value in enumerate(ranks[field])
+        ], default=Value(9), output_field=IntegerField()))
+        return queryset.order_by(f'{prefix}_rank', 'testcase_id', 'id')
+    if field == 'executed_at':
+        return queryset.order_by(f'{prefix}executed_at', 'testcase_id', 'id')
+    return queryset.order_by(f'{prefix}testcase_id', 'id')
+
+
+def run_case_automation_summary(queryset):
+    # 独立子查询避免一条用例关联多个自动化记录时重复计数。
+    counts = queryset.aggregate(
+        automatable_total=Count('id', filter=Q(testcase__automatability=True)),
+        **{name: Count('id', filter=Q(testcase_id__in=TestCaseAutomationLink.objects.filter(
+            case_type=kind).values('test_case_id'))) for name, kind in
+           [('ui_linked', 'ui_test_case'), ('api_linked', 'api_scenario_case')]})
+    total = counts['automatable_total']
+    counts.update(ui_rate=round(counts['ui_linked'] / total * 100, 1) if total else 0,
+                  api_rate=round(counts['api_linked'] / total * 100, 1) if total else 0)
+    return counts
+
+
+def plan_overview_queryset():
+    """首屏进度只需状态，避免为标题和进度加载全部用例正文。"""
+    return TestPlan.objects.select_related('creator', 'version').prefetch_related(
+        'assignees', Prefetch('test_runs', queryset=TestRun.objects.select_related(
+            'project', 'assignee').prefetch_related(Prefetch(
+                'run_cases', queryset=TestRunCase.objects.only('id', 'test_run_id', 'status')))))
 
 
 def plan_detail_queryset():

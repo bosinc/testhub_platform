@@ -45,6 +45,16 @@ class TestRunCaseSimpleSerializer(serializers.ModelSerializer):
         model = TestRunCase
         fields = ('id', 'testcase', 'status', 'priority', 'actual_result', 'comments', 'executed_by', 'executed_at')
 
+
+class TestCaseExecutionListSerializer(TestCaseExecutionSerializer):
+    """分页列表不携带步骤等正文，点击用例后再读取完整详情。"""
+    class Meta(TestCaseExecutionSerializer.Meta):
+        fields = ('id', 'title', 'priority', 'automatability', 'automation_links', 'author', 'module')
+
+
+class TestRunCasePageSerializer(TestRunCaseSimpleSerializer):
+    testcase = TestCaseExecutionListSerializer(read_only=True)
+
 class TestRunCaseDetailSerializer(serializers.ModelSerializer):
     """执行用例详情，供 update_status 的响应使用。
     """
@@ -157,6 +167,11 @@ class TestPlanDetailSerializer(serializers.ModelSerializer):
             {'id': project_id, 'name': name}
             for project_id, name in obj.projects.values_list('id', 'name')
         ]
+
+class TestPlanOverviewSerializer(TestPlanDetailSerializer):
+    """首屏只返回计划和运行进度，列表与模块分别加载。"""
+    test_runs = TestRunListSerializer(many=True, read_only=True)
+
 
 class TestRunCaseSerializer(serializers.ModelSerializer):
     """仅作为 TestRunCaseViewSet 的 serializer_class 占位。"""
