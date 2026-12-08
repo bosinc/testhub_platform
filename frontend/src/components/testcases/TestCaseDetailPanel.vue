@@ -22,8 +22,11 @@
     </div>
     <div class="case-section">
       <h3>{{ $t('execution.steps') }}</h3>
-      <TestCaseStepEditor v-if="testCase.steps?.length" :model-value="testCase.steps" readonly />
-      <p v-else>{{ $t('execution.noData') }}</p>
+      <!-- 执行页面提供步骤结果表，其他入口仍使用原只读步骤展示。 -->
+      <slot name="steps">
+        <TestCaseStepEditor v-if="testCase.steps?.length" :model-value="testCase.steps" readonly />
+        <p v-else>{{ $t('execution.noData') }}</p>
+      </slot>
     </div>
     <div class="case-section">
       <h3>{{ $t('execution.testcaseNotes') }}</h3>

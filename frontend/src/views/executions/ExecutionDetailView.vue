@@ -152,6 +152,7 @@
                       size="small"
                       type="primary"
                       :loading="batchRunId === run.id"
+                      :disabled="executionBusy || leaving"
                       @click="saveAllInRun(run)">
                       {{ $t('execution.batchSaveAll') }} ({{ dirtyCount(run) }})
                     </el-button>
@@ -297,7 +298,7 @@
                     <el-table-column :label="$t('execution.executedBy')" width="100">
                       <template #default="scope">{{ scope.row.executed_by?.username || '-' }}</template>
                     </el-table-column>
-                    <el-table-column prop="status" :label="$t('execution.executionResult')" width="90" sortable="custom">
+                    <el-table-column prop="status" :label="$t('execution.executionResult')" width="100" sortable="custom">
                       <template #default="scope">
                         <span class="case-status" :class="'case-status--' + scope.row.status">
                           <span class="case-status__dot"></span>{{ getStatusText(scope.row.status) }}
@@ -310,7 +311,7 @@
                     <template #empty>
                       <div v-if="pages[run.id]?.state.error" class="table-empty">
                         {{ $t('execution.fetchTestcasesFailed') }}
-                        <el-button link type="primary" @click="pages[run.id].loadRows()">{{ $t('execution.retry') }}</el-button>
+                        <el-button link type="primary" @click="retryRunList(run)">{{ $t('execution.retry') }}</el-button>
                       </div>
                       <div v-else class="table-empty">{{ $t('execution.noCasesInModule') }}</div>
                     </template>
@@ -430,86 +431,102 @@
     <el-dialog
       v-model="caseExecutionDialogVisible"
       :title="$t('execution.caseExecutionDetail')"
-      width="min(1440px, 96vw)"
-      align-center
+      fullscreen
+      append-to-body
+      :show-close="false"
+      :before-close="closeCaseExecution"
+      modal-class="case-execution-overlay"
       class="case-execution-dialog"
       :close-on-click-modal="false">
       <template #header>
         <div class="case-dialog-header">
           <div class="case-dialog-heading">
-            <span class="case-dialog-title">{{ $t('execution.caseExecutionDetail') }}</span>
+            <el-button :icon="Back" :disabled="executionBusy || leaving" @click="closeCaseExecution()">
+              {{ $t('execution.backToList') }}
+            </el-button>
+            <span class="case-dialog-plan" :title="testPlan.name">{{ $t('execution.testPlan') }}：{{ testPlan.name }}</span>
           </div>
           <div v-if="currentCase" class="case-dialog-toolbar">
             <el-button
               class="case-nav-button"
               :icon="ArrowUp"
               :aria-label="$t('testcase.previousCase')"
-              :disabled="currentCaseIndex <= 0"
+              :disabled="currentCaseIndex <= 0 || executionBusy || leaving || caseDetailLoading"
               @click="navigateCase(-1)" />
             <span class="case-dialog-count">{{ currentCaseIndex + 1 }} / {{ dialogCases.length }}</span>
             <el-button
               class="case-nav-button"
               :icon="ArrowDown"
               :aria-label="$t('testcase.nextCase')"
-              :disabled="currentCaseIndex >= dialogCases.length - 1"
+              :disabled="currentCaseIndex >= dialogCases.length - 1 || executionBusy || leaving || caseDetailLoading"
               @click="navigateCase(1)" />
             <el-divider direction="vertical" />
             <el-button
               type="primary"
               :loading="savingId === currentCase?.id"
-              :disabled="caseDetailLoading || caseDetailError || !isRowDirty(currentCase)"
+              :disabled="caseSaveDisabled"
               @click="saveCurrentCase">
               {{ $t('common.save') }}
             </el-button>
             <el-button
               type="primary"
               :loading="savingId === currentCase?.id"
-              :disabled="caseDetailLoading || caseDetailError"
+              :disabled="caseSaveDisabled"
               @click="saveCurrentAndNext">
               {{ $t('execution.saveAndNext') }}
             </el-button>
           </div>
         </div>
       </template>
-      <el-skeleton v-if="caseDetailLoading" :rows="8" animated />
-      <div v-else-if="caseDetailError" class="load-message">
-        {{ $t('execution.fetchTestcasesFailed') }}
-        <el-button @click="loadCurrentCaseDetail">{{ $t('execution.retry') }}</el-button>
-      </div>
-      <div v-else-if="currentCase" class="case-execution-layout">
-        <section class="case-information">
-          <TestCaseDetailPanel :test-case="currentCase.testcase">
-            <template #actions>
-              <el-button link type="primary" :icon="EditPen" @click="openCaseEditDialog(currentCase)">
-                {{ $t('execution.editCase') }}
-              </el-button>
-              <el-button link type="primary" :icon="Clock" @click="viewCaseHistory(currentCase)">
-                {{ $t('execution.viewHistory') }}
-              </el-button>
-            </template>
-          </TestCaseDetailPanel>
-        </section>
-        <aside class="case-result-panel">
-          <h3>{{ $t('execution.executionResult') }}</h3>
-          <el-radio-group v-model="currentCase.status" class="result-status-group">
-            <el-radio-button value="passed" class="result-option--passed">{{ $t('execution.passed') }}</el-radio-button>
-            <el-radio-button value="failed" class="result-option--failed">{{ $t('execution.failed') }}</el-radio-button>
-            <el-radio-button value="blocked" class="result-option--blocked">{{ $t('execution.blocked') }}</el-radio-button>
-            <el-radio-button value="skipped" class="result-option--skipped">{{ $t('execution.skipped') }}</el-radio-button>
-          </el-radio-group>
-          <div class="result-field">
-            <label>{{ $t('execution.actualResult') }}</label>
-            <el-input v-model="currentCase.actual_result" type="textarea" :rows="6" resize="vertical" />
-          </div>
-          <div class="result-field">
-            <label>{{ $t('execution.comments') }}</label>
-            <el-input v-model="currentCase.comments" type="textarea" :rows="5" resize="vertical" :placeholder="$t('execution.commentsPlaceholder')" />
-          </div>
-          <div class="last-execution-meta">
-            <div><span>{{ $t('execution.lastExecutedAt') }}</span>{{ formatDate(currentCase.executed_at) }}</div>
-            <div><span>{{ $t('execution.executedBy') }}</span>{{ currentCase.executed_by?.username || '-' }}</div>
-          </div>
-        </aside>
+      <div
+        v-loading="caseDetailLoading"
+        :element-loading-text="$t('common.loading')"
+        :aria-busy="caseDetailLoading"
+        class="case-execution-content">
+        <div v-if="caseDetailError" class="case-detail-error load-message" role="alert">
+          {{ $t('execution.fetchTestcasesFailed') }}
+          <el-button @click="loadCurrentCaseDetail">{{ $t('execution.retry') }}</el-button>
+        </div>
+        <div v-if="displayedCase" class="case-execution-layout">
+          <section ref="caseInformationPanel" class="case-information">
+            <TestCaseDetailPanel :test-case="displayedCase.testcase">
+              <template #actions>
+                <el-button link type="primary" :icon="EditPen" :disabled="caseContentDisabled" @click="openCaseEditDialog(displayedCase)">
+                  {{ $t('execution.editCase') }}
+                </el-button>
+                <el-button link type="primary" :icon="Clock" :disabled="caseContentDisabled" @click="viewCaseHistory(displayedCase)">
+                  {{ $t('execution.viewHistory') }}
+                </el-button>
+              </template>
+              <template #steps>
+                <ExecutionStepResults
+                  v-model="displayedCase.step_results" :steps="displayedCase.testcase.steps || []"
+                  :disabled="caseContentDisabled" @status-change="preselectCaseStatus" />
+              </template>
+            </TestCaseDetailPanel>
+          </section>
+          <aside ref="caseResultPanel" class="case-result-panel">
+            <h3>{{ $t('execution.executionResult') }}</h3>
+            <el-radio-group v-model="displayedCase.status" :disabled="caseContentDisabled" class="result-status-group">
+              <el-radio-button value="passed" class="result-option--passed">{{ $t('execution.passed') }}</el-radio-button>
+              <el-radio-button value="failed" class="result-option--failed">{{ $t('execution.failed') }}</el-radio-button>
+              <el-radio-button value="blocked" class="result-option--blocked">{{ $t('execution.blocked') }}</el-radio-button>
+              <el-radio-button value="skipped" class="result-option--skipped">{{ $t('execution.skipped') }}</el-radio-button>
+            </el-radio-group>
+            <div class="result-field">
+              <label>{{ $t('execution.actualResult') }}</label>
+              <el-input v-model="displayedCase.actual_result" :disabled="caseContentDisabled" type="textarea" :rows="6" resize="vertical" />
+            </div>
+            <div class="result-field">
+              <label>{{ $t('execution.comments') }}</label>
+              <el-input v-model="displayedCase.comments" :disabled="caseContentDisabled" type="textarea" :rows="5" resize="vertical" :placeholder="$t('execution.commentsPlaceholder')" />
+            </div>
+            <div class="last-execution-meta">
+              <div><span>{{ $t('execution.lastExecutedAt') }}</span>{{ formatDate(displayedCase.executed_at) }}</div>
+              <div><span>{{ $t('execution.executedBy') }}</span>{{ displayedCase.executed_by?.username || '-' }}</div>
+            </div>
+          </aside>
+        </div>
       </div>
     </el-dialog>
 
@@ -524,14 +541,15 @@
 
 <script setup>
 import { ref, reactive, shallowReactive, computed, nextTick, onMounted, onUnmounted, watch, defineAsyncComponent } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Clock, Stamp, Folder, Files, FolderOpened, Search, Link, Monitor, ArrowUp, ArrowDown, EditPen, Loading
+  Clock, Stamp, Folder, Files, FolderOpened, Search, Link, Monitor, ArrowUp, ArrowDown, EditPen, Loading, Back
 } from '@element-plus/icons-vue'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import TestCaseDetailPanel from '@/components/testcases/TestCaseDetailPanel.vue'
+import ExecutionStepResults from '@/components/executions/ExecutionStepResults.vue'
 // 首屏不加载关联/编辑弹窗及其编辑器依赖。
 const TestCaseSelectorDialog = defineAsyncComponent(() => import('@/components/testcases/TestCaseSelectorDialog.vue'))
 const TestCaseFormDialog = defineAsyncComponent(() => import('@/components/testcases/TestCaseFormDialog.vue'))
@@ -539,6 +557,8 @@ import { useUserStore } from '@/stores/user'
 import api from '@/utils/api'
 import UserSelect from '@/components/UserSelect.vue'
 import { useExecutionRunPage } from '@/utils/executionRunPage.mjs'
+import { caseResultState, stepResultState, hasCaseChanges, changedStepResults, executionSavePayload,
+  suggestedCaseStatus, resolveExecutionDrafts } from '@/utils/executionResults.mjs'
 
 const { t } = useI18n()
 const userStore = useUserStore()
@@ -604,17 +624,31 @@ const projectNames = computed(() => planProjects.value.map(project => project.na
 // 关联弹窗打开时读取完整 ID，不能只使用当前已加载的页。
 const linkedCaseIds = ref([])
 
-// 已保存快照：row.id -> { status, comments }，用于判断某行是否有未提交的改动
+// 仅在页面内保存比较基线；步骤不写数据库快照或历史。
 const savedState = ref({})
+const savedSteps = ref({})
+const leaving = ref(false)
 // 单行保存中的用例 id；批量保存中的 run.id
 const savingId = ref(null)
 const batchRunId = ref(null)
+const executionBusy = computed(() => savingId.value !== null || batchRunId.value !== null || batchOperating.value)
 
 // 执行详情弹窗的导航列表：打开弹窗时按当前表格的筛选/排序结果快照，
 // 之后不再随筛选条件变化（否则弹窗内改执行结果会让当前用例从列表里消失）
 const dialogCases = ref([])
 const currentCase = computed(() => dialogCases.value[currentCaseIndex.value]?.runCase || null)
 const currentRun = computed(() => dialogCases.value[currentCaseIndex.value]?.run || null)
+// 加载下一条时保留已展示的用例，详情返回后再一次性更新，避免骨架屏反复卸载左右面板。
+const displayedCase = ref(null)
+const caseInformationPanel = ref(null)
+const caseResultPanel = ref(null)
+const caseContentDisabled = computed(() => executionBusy.value || leaving.value ||
+  caseDetailLoading.value || caseDetailError.value || displayedCase.value !== currentCase.value)
+// 保留面板节点后，仅在新用例展示完成时重置滚动，加载过程中不移动旧内容。
+watch(() => displayedCase.value?.id, () => {
+  if (caseInformationPanel.value) caseInformationPanel.value.scrollTop = 0
+  if (caseResultPanel.value) caseResultPanel.value.scrollTop = 0
+}, { flush: 'post' })
 
 // 页面头部的整体状态：聚合所有 run 的进度
 const overallProgress = computed(() => {
@@ -671,7 +705,7 @@ const initRunUi = () => {
     run.run_cases = []
     const page = useExecutionRunPage({ run, ui: ensureUi(run), get: api.get,
       getModules: () => moduleTreeByProject.value[run.project?.id] || [],
-      mergeRow: row => mergeRunRow(run, row), isDirty: isRowDirty })
+      mergeRow: row => mergeRunRow(run, row), isDirty: isCaseDirty })
     pages[run.id] = page
     pageStops.push(watch(() => [page.state.rows, page.state.allSelected,
       [...page.state.selectedIds], [...page.state.excludedIds]], () => syncTableSelection(run), { flush: 'post' }))
@@ -731,6 +765,7 @@ const executorOptions = run => pages[run.id].state.summary.executor_options
 
 // —— 关联用例：复用用例选择弹窗，保存后同步各项目的执行记录 ——
 const openLinkDialog = async () => {
+  if (!await confirmUnsaved()) return
   if (!planProjects.value.length) {
     ElMessage.warning(t('execution.linkNoProject'))
     return
@@ -770,21 +805,23 @@ const handleTableSort = (run, { prop, order }) => {
   ui.sortOrder = order || 'ascending'
 }
 
-// 保留行对象及执行草稿，列表刷新只同步未编辑的行；正文按需缓存。
+// 分别保留用例和步骤草稿；分页响应没有步骤字段时不改变步骤基线。
 const mergeRunRow = (run, incoming) => {
   let row = rowCache.get(incoming.id)
-  const keepDraft = row && isRowDirty(row)
+  const keepCase = row && isCaseDirty(row)
+  const keepSteps = row && isStepDirty(row)
   if (!row) {
     row = reactive(incoming)
     rowCache.set(row.id, row)
     run.run_cases.push(row)
   } else {
-    const draft = keepDraft ? { status: row.status, actual_result: row.actual_result, comments: row.comments } : null
+    const draft = keepCase ? caseResultState(row) : {}
+    const steps = keepSteps ? { step_results: row.step_results } : {}
     const testcase = { ...row.testcase, ...incoming.testcase }
-    Object.assign(row, incoming, { testcase }, draft || {})
+    Object.assign(row, incoming, { testcase }, draft, steps)
   }
-  if (!keepDraft) savedState.value[row.id] = {
-    status: row.status, actual_result: row.actual_result || '', comments: row.comments || '' }
+  if (!keepCase) savedState.value[row.id] = caseResultState(row)
+  if ('step_results' in incoming && !keepSteps) savedSteps.value[row.id] = stepResultState(row)
   return row
 }
 const disposePages = () => {
@@ -803,6 +840,7 @@ const refreshPlan = async () => {
   detailLoaded.clear()
   detailRequests.clear()
   savedState.value = {}
+  savedSteps.value = {}
   testPlan.value = data
   initRunUi()
   // 主体先显示，项目目录各自返回后立即更新，不等待最慢的项目。
@@ -836,79 +874,98 @@ const retryModules = run => {
   if (pages[run.id].state.summaryError) pages[run.id].loadSummary()
 }
 
-// 行是否有未提交改动（状态或备注与快照不一致）
-const isRowDirty = (runCase) => {
-  if (!runCase) return false
-  const saved = savedState.value[runCase.id]
-  if (!saved) return false
-  return runCase.status !== saved.status ||
-    (runCase.actual_result || '') !== saved.actual_result ||
-    (runCase.comments || '') !== saved.comments
-}
-
-// 某 run 内未提交的用例数
+// 列表批量保存只关注用例级改动，单条保存和站内离开检查两种草稿。
+const isCaseDirty = row => hasCaseChanges(row, row && savedState.value[row.id])
+const isStepDirty = row => Boolean(row && changedStepResults(row, savedSteps.value[row.id]).length)
+const isRowDirty = row => isCaseDirty(row) || isStepDirty(row)
+// 两个保存入口使用同一条件；只查看用例时不能触发保存或保存后切换。
+const caseSaveDisabled = computed(() => caseDetailLoading.value || caseDetailError.value ||
+  executionBusy.value || leaving.value || !isRowDirty(currentCase.value))
 const dirtyCount = run => pages[run.id]?.dirtyRows.length || 0
 const rowClassName = ({ row }) => (isRowDirty(row) ? 'row-dirty' : '')
+const preselectCaseStatus = results => {
+  const status = suggestedCaseStatus(results)
+  if (status && currentCase.value) currentCase.value.status = status
+}
 
-// 保存单个用例：状态 + 备注一次提交，只产生一条历史记录
-const saveRunCase = async (runCase, run) => {
-  if (!runCase || !isRowDirty(runCase)) return false
+const saveRunCase = async (runCase, run, { includeSteps = true, refresh = true, notify = true } = {}) => {
+  if (!runCase || savingId.value !== null) return false
+  const payload = executionSavePayload(runCase, savedState.value[runCase.id], savedSteps.value[runCase.id], { includeSteps })
+  if (!payload) return true
   savingId.value = runCase.id
   try {
-    const response = await api.patch(`/executions/run_cases/${runCase.id}/update_status/`, {
-      status: runCase.status,
-      actual_result: runCase.actual_result || '',
-      comments: runCase.comments || ''
-    })
-    Object.assign(runCase, response.data)
-    savedState.value[runCase.id] = {
-      status: runCase.status,
-      actual_result: runCase.actual_result || '',
-      comments: runCase.comments || ''
+    const { data } = await api.patch(`/executions/run_cases/${runCase.id}/update_status/`, payload)
+    if (includeSteps) {
+      Object.assign(runCase, data)
+      savedSteps.value[runCase.id] = stepResultState(runCase)
+    } else {
+      // 批量保存响应含已落库步骤，不能用它覆盖本地尚未保存的步骤内容。
+      Object.assign(runCase, caseResultState(data), { executed_at: data.executed_at, executed_by: data.executed_by })
     }
-    if (run) await pages[run.id]?.reload()
-    ElMessage.success(t('execution.statusUpdateSuccess'))
+    savedState.value[runCase.id] = caseResultState(data)
+    if (refresh && run) await pages[run.id]?.reload()
+    if (notify) ElMessage.success(t('execution.statusUpdateSuccess'))
     return true
   } catch (error) {
-    ElMessage.error(t('execution.statusUpdateFailed'))
+    ElMessage.error(error.response?.data?.error || t('execution.statusUpdateFailed'))
     return false
   } finally {
     savingId.value = null
   }
 }
 
-// 批量保存某 run 内所有未提交用例
-const saveAllInRun = async (run) => {
+const saveAllInRun = async run => {
+  if (executionBusy.value || leaving.value) return
   const dirty = [...pages[run.id].dirtyRows]
   if (!dirty.length) return
   batchRunId.value = run.id
   let ok = 0
-  let fail = 0
-  for (const rc of dirty) {
-    try {
-      await api.patch(`/executions/run_cases/${rc.id}/update_status/`, {
-        status: rc.status,
-        actual_result: rc.actual_result || '',
-        comments: rc.comments || ''
-      })
-      savedState.value[rc.id] = {
-        status: rc.status,
-        actual_result: rc.actual_result || '',
-        comments: rc.comments || ''
-      }
-      ok++
-    } catch (error) {
-      fail++
+  try {
+    for (const row of dirty) {
+      if (await saveRunCase(row, run, { includeSteps: false, refresh: false, notify: false })) ok++
     }
-  }
-  await pages[run.id]?.reload()
-  batchRunId.value = null
-  if (fail > 0) {
-    ElMessage.success(t('execution.batchSavePartialSuccess', { successCount: ok, failCount: fail }))
-  } else {
-    ElMessage.success(t('execution.batchSaveSuccess', { count: ok }))
-  }
+    await pages[run.id]?.reload()
+    const fail = dirty.length - ok
+    if (fail) ElMessage.warning(t('execution.batchSavePartialSuccess', { successCount: ok, failCount: fail }))
+    else ElMessage.success(t('execution.batchSaveSuccess', { count: ok }))
+  } finally { batchRunId.value = null }
 }
+
+const discardDraft = row => {
+  Object.assign(row, savedState.value[row.id])
+  row.step_results = stepResultState({ ...row, step_results: savedSteps.value[row.id] || [] })
+}
+const confirmUnsaved = async (rows = [...rowCache.values()]) => {
+  if (executionBusy.value || leaving.value) return false
+  leaving.value = true
+  try {
+    return await resolveExecutionDrafts({
+      rows, isDirty: isRowDirty, discard: discardDraft,
+      ask: async () => {
+        try {
+          await ElMessageBox.confirm(t('execution.unsavedMessage'), t('execution.unsavedTitle'), {
+            confirmButtonText: t('execution.saveYes'), cancelButtonText: t('execution.saveNo'),
+            distinguishCancelAndClose: true, closeOnClickModal: false
+          })
+          return 'save'
+        } catch (action) { return action === 'cancel' ? 'discard' : 'stay' }
+      },
+      save: row => saveRunCase(row, testPlan.value.test_runs?.find(run => run.run_cases.includes(row)), { notify: false })
+    })
+  } finally { leaving.value = false }
+}
+const closeCaseExecution = async done => {
+  if (!await confirmUnsaved()) return
+  if (typeof done === 'function') done()
+  else caseExecutionDialogVisible.value = false
+}
+const retryRunList = async run => {
+  if (await confirmUnsaved(run.run_cases)) await pages[run.id].reload()
+}
+
+// 只拦截站内导航，不注册 beforeunload，浏览器刷新和关闭不提示。
+onBeforeRouteLeave(() => confirmUnsaved())
+onBeforeRouteUpdate((to, from) => to.params.id === from.params.id ? true : confirmUnsaved())
 
 const openCaseEditDialog = runCase => {
   const caseId = runCase?.testcase?.id
@@ -975,16 +1032,26 @@ const openCaseExecution = async (run, runCase, column, event) => {
     dialogCases.value = lists.flat()
     currentCaseIndex.value = dialogCases.value.findIndex(item => item.runCase.id === runCase.id)
     if (currentCaseIndex.value < 0) return
+    displayedCase.value = null
     caseExecutionDialogVisible.value = true
   } catch { ElMessage.error(t('execution.fetchTestcasesFailed')) }
 }
+let caseDetailRequest = 0
 const loadCurrentCaseDetail = async () => {
+  const request = ++caseDetailRequest
   const entry = dialogCases.value[currentCaseIndex.value]
-  if (!entry || !caseExecutionDialogVisible.value) return
+  if (!entry || !caseExecutionDialogVisible.value) {
+    caseDetailLoading.value = false
+    return
+  }
   const id = entry.runCase.id
   const generation = planGeneration
   caseDetailError.value = false
-  if (detailLoaded.has(id)) { caseDetailLoading.value = false; return }
+  if (detailLoaded.has(id)) {
+    displayedCase.value = entry.runCase
+    caseDetailLoading.value = false
+    return
+  }
   caseDetailLoading.value = true
   try {
     if (!detailRequests.has(id)) detailRequests.set(id, api.get(`/executions/run_cases/${id}/`))
@@ -992,22 +1059,26 @@ const loadCurrentCaseDetail = async () => {
     if (disposed || generation !== planGeneration) return
     entry.runCase = mergeRunRow(entry.run, data)
     detailLoaded.add(id)
+    // 已关闭或已切到其他用例的旧响应只更新缓存，不覆盖当前显示内容。
+    if (request === caseDetailRequest) displayedCase.value = entry.runCase
   } catch {
-    if (currentCase.value?.id === id) caseDetailError.value = true
+    if (request === caseDetailRequest) caseDetailError.value = true
   } finally {
     if (generation === planGeneration) detailRequests.delete(id)
-    if (currentCase.value?.id === id) caseDetailLoading.value = false
+    if (request === caseDetailRequest) caseDetailLoading.value = false
   }
 }
 watch([currentCaseIndex, caseExecutionDialogVisible], loadCurrentCaseDetail)
-const navigateCase = offset => {
+const navigateCase = async offset => {
   const index = currentCaseIndex.value + offset
-  if (index >= 0 && index < dialogCases.value.length) currentCaseIndex.value = index
+  if (index < 0 || index >= dialogCases.value.length || caseDetailLoading.value) return
+  if (await confirmUnsaved([currentCase.value].filter(Boolean))) currentCaseIndex.value = index
 }
 const saveCurrentCase = () => saveRunCase(currentCase.value, currentRun.value)
 const saveCurrentAndNext = async () => {
+  if (caseSaveDisabled.value) return
   const entry = currentCase.value
-  const saved = isRowDirty(entry) ? await saveRunCase(entry, currentRun.value) : true
+  const saved = await saveRunCase(entry, currentRun.value)
   if (saved && currentCase.value === entry) navigateCase(1)
 }
 
@@ -1065,7 +1136,7 @@ const batchDeleteCases = async run => {
       try { await api.delete(`/executions/run_cases/${id}/`); deleted.add(id) } catch { /* 失败项保留并汇总提示。 */ }
     }
     run.run_cases = run.run_cases.filter(row => !deleted.has(row.id))
-    deleted.forEach(id => { rowCache.delete(id); detailLoaded.delete(id); delete savedState.value[id] })
+    deleted.forEach(id => { rowCache.delete(id); detailLoaded.delete(id); delete savedState.value[id]; delete savedSteps.value[id] })
     await reloadAfterBatchOperation(run)
     const failed = ids.length - deleted.size
     if (!deleted.size) ElMessage.error(t('execution.batchDeleteFailed'))
@@ -1287,9 +1358,6 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 
-.version-chip__icon {
-  font-size: 13px;
-}
 
 .plan-header__actions {
   margin-left: auto;
@@ -1304,7 +1372,7 @@ onUnmounted(() => {
   gap: 16px;
   flex-wrap: wrap;
   margin-top: 10px;
-  font-size: 13px;
+  /* font-size: 13px; */
   color: var(--el-text-color-secondary);
 }
 
@@ -1494,7 +1562,7 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 8px;
   flex: 0 0 auto;
-  padding: 12px 12px 10px;
+  padding: 8px;
   background: var(--el-bg-color);
   border-bottom: 1px solid var(--el-border-color-light);
 }
@@ -1531,7 +1599,7 @@ onUnmounted(() => {
   min-width: 0;
   overflow: hidden;
   padding-right: 22px;
-  color: var(--el-text-color-regular);
+  /* color: var(--el-text-color-regular); */
 }
 
 .tree-node > .el-icon {
@@ -1544,7 +1612,7 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
+  /* font-size: 13px; */
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1574,7 +1642,7 @@ onUnmounted(() => {
   border-radius: 4px;
   cursor: pointer;
   color: var(--el-text-color-regular);
-  font-size: 13px;
+  /* font-size: 13px; */
 }
 
 .tree-entry > .el-icon {
@@ -1696,7 +1764,7 @@ onUnmounted(() => {
 .table-empty {
   padding: 32px 0;
   color: var(--el-text-color-secondary);
-  font-size: 13px;
+  /* font-size: 13px; */
 }
 
 /* —— 批量操作弹窗 —— */
@@ -1708,7 +1776,7 @@ onUnmounted(() => {
 
 .batch-dialog-hint {
   margin: 0;
-  font-size: 13px;
+  /* font-size: 13px; */
   color: var(--el-text-color-secondary);
 }
 
@@ -1721,7 +1789,7 @@ onUnmounted(() => {
 }
 
 :deep(.execution-table .el-table__header th) {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--el-text-color-secondary);
   background: var(--el-bg-color) !important;
@@ -1732,10 +1800,10 @@ onUnmounted(() => {
   width: 14px;
 }
 
-:deep(.execution-table .el-table__body td) {
+/* :deep(.execution-table .el-table__body td) {
   font-size: 13px;
   color: var(--el-text-color-primary);
-}
+} */
 
 :deep(.execution-table .el-table__body tr) {
   cursor: pointer;
@@ -1864,6 +1932,15 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.case-dialog-plan {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--el-text-color-secondary);
 }
 
 .case-dialog-title {
@@ -1886,32 +1963,61 @@ onUnmounted(() => {
 
 .case-dialog-count {
   color: var(--el-text-color-secondary);
-  font-size: 13px;
+  /* font-size: 13px; */
 }
 
-:global(.case-execution-dialog) {
+/* 覆盖公共弹窗的居中留白，执行页面真正占满视口。 */
+:global(.case-execution-overlay .el-overlay-dialog) {
+  padding: 0;
+}
+
+:global(.el-overlay-dialog .el-dialog.case-execution-dialog) {
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 10px);
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  padding: 0;
 }
 
 :global(.case-execution-dialog .el-dialog__header) {
   flex: 0 0 auto;
+  padding: 10px;
+  margin: 0;
+  border-bottom: 1px solid var(--el-border-color-light);
 }
 
 :global(.case-execution-dialog .el-dialog__body) {
+  flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  padding: 0;
+  overflow: hidden;
+}
+
+.case-execution-content {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 出错时也保留原布局，覆盖提示并禁用旧用例，避免误改上一条结果。 */
+.case-detail-error {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--el-bg-color);
 }
 
 .case-execution-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  height: min(80vh, 820px);
-  min-height: min(76vh, 820px);
-  max-height: 80vh;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 26vw, 460px);
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -1927,7 +2033,7 @@ onUnmounted(() => {
   gap: 8px;
   min-width: 0;
   color: var(--el-text-color-primary);
-  font-size: 13px;
+  /* font-size: 13px; */
   overflow-wrap: anywhere;
 }
 
@@ -2066,6 +2172,10 @@ onUnmounted(() => {
     min-height: 0;
     max-height: none;
     overflow: visible;
+  }
+
+  :global(.case-execution-dialog .el-dialog__body) {
+    overflow-y: auto;
   }
 
   .case-information,

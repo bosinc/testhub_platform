@@ -354,7 +354,7 @@ def list_test_plans(ctx: Context, project_id: int = 0, is_active: bool | None = 
 
 
 def get_test_plan(ctx: Context, plan_id: int, case_limit: int = 50,
-                  case_offset: int = 0) -> dict:
+                  case_offset: int = 0, include_step_results: bool = False) -> dict:
     """获取测试计划详情：基本信息、各项目执行记录的进度，以及分页的执行用例。
 
     返回 {id, name, description, is_active, version: {id, name} | null,
@@ -367,6 +367,8 @@ def get_test_plan(ctx: Context, plan_id: int, case_limit: int = 50,
     progress 含 total/untested/passed/failed/blocked/skipped/tested 计数与 progress 百分比。
     执行用例按 case_limit/case_offset 分页（默认 50，上限 100），只带轻量字段，
     actual_result / comments 各截断到 500 字符；用例的步骤与预期结果请用 get_testcase 读取。
+    include_step_results=true 时附带已保存的 step_results（step_id/status/actual_result，文本不截断），
+    没有结果记录的步骤视为未测试；默认不加载步骤结果。
     修改执行结果请将 run_case_id 传给 preview_update_test_plan_results，再确认执行；
     不要把 testcase_id 当作 run_case_id，也不要回传截断的文本覆盖完整结果。
     """
@@ -422,6 +424,16 @@ def get_test_plan(ctx: Context, plan_id: int, case_limit: int = 50,
             'executed_at': row['executed_at'],
         } for row in rows]
 
+        if include_step_results:
+            # 仅加载当前页的步骤结果，默认轻量列表保持原有开销。
+            from apps.executions.models import TestRunCaseStepResult
+            grouped = {item['run_case_id']: [] for item in items}
+            for result in TestRunCaseStepResult.objects.filter(run_case_id__in=grouped).values(
+                    'run_case_id', 'step_id', 'status', 'actual_result'):
+                grouped[result.pop('run_case_id')].append(result)
+            for item in items:
+                item['step_results'] = grouped[item['run_case_id']]
+
         return {
             'id': plan.id,
             'name': plan.name,
@@ -441,6 +453,7 @@ def get_test_plan(ctx: Context, plan_id: int, case_limit: int = 50,
 
     return _run_tool(ctx, 'get_test_plan', {
         'plan_id': plan_id, 'case_limit': case_limit, 'case_offset': case_offset,
+        'include_step_results': include_step_results,
     }, run)
 
 
@@ -2089,9 +2102,11 @@ def preview_update_test_plan_results(ctx: Context, plan_id: int, results: list[d
     """预览修改测试计划中单条或批量用例执行结果，本步骤不写执行结果和历史。
 
     先用 get_test_plan 获取 run_cases.items[].run_case_id（不是 testcase_id）。
-    results 为 1～100 项数组，每项 {run_case_id, status?, actual_result?, comments?}，
+    results 为 1～100 项数组，每项 {run_case_id, status?, actual_result?, comments?, step_results?}，
     至少提供一个结果字段；status 仅支持 untested/passed/failed/blocked/skipped。
     未传字段保持原值，文本传空字符串清空，不接受 null；可只修改实际结果或备注。
+    step_results 为 [{step_id, status?, actual_result?}]，step_id 来自 get_testcase。
+    步骤仅更新显式字段，不保存快照或历史；untested 只允许初始化，不能重置已有结果。
     每个目标必须属于 plan_id；计划创建者/指派人可修改整份计划，其他用户仅限自己的项目。
     返回修改前后预览与 5 分钟有效的 confirm_token，使用 confirm_update_test_plan_results 确认。
     确认时如结果、执行信息或归属在预览后发生变化，整批拒绝并要求重新预览。

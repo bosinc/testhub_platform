@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from . import services
-from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
+from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory, TestRunCaseStepResult
 from apps.testcases.models import TestCase
 from apps.testcases.serializers import TestCaseStepSerializer, TestCaseModuleSimpleSerializer
 from apps.projects.serializers import ProjectSimpleSerializer
@@ -55,17 +55,25 @@ class TestCaseExecutionListSerializer(TestCaseExecutionSerializer):
 class TestRunCasePageSerializer(TestRunCaseSimpleSerializer):
     testcase = TestCaseExecutionListSerializer(read_only=True)
 
+class TestRunCaseStepResultSerializer(serializers.ModelSerializer):
+    """步骤明细仅由执行详情返回，分页列表不加载。"""
+    class Meta:
+        model = TestRunCaseStepResult
+        fields = ('step_id', 'status', 'actual_result')
+
+
 class TestRunCaseDetailSerializer(serializers.ModelSerializer):
     """执行用例详情，供 update_status 的响应使用。
     """
     testcase = TestCaseExecutionSerializer(read_only=True)
     executed_by = UserSimpleSerializer(read_only=True)
+    step_results = TestRunCaseStepResultSerializer(many=True, read_only=True)
 
     class Meta:
         model = TestRunCase
         fields = ('id', 'testcase', 'status', 'priority', 'actual_result', 'comments',
                  'defects', 'elapsed_time', 'executed_by', 'executed_at', 'created_at',
-                 'updated_at')
+                 'updated_at', 'step_results')
 
 class TestRunListSerializer(serializers.ModelSerializer):
     """执行记录列表：只返回 run 自身字段 + 进度，不内嵌 run_cases 明细。"""

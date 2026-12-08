@@ -246,7 +246,7 @@ class TestRunCaseViewSet(mixins.RetrieveModelMixin, mixins.DestroyModelMixin, vi
         if self.action == 'retrieve':
             return queryset.select_related('testcase__module', 'testcase__author', 'testcase__assignee',
                                            'testcase__project', 'executed_by').prefetch_related(
-                                               'testcase__step_details', 'testcase__automation_links')
+                                               'testcase__step_details', 'testcase__automation_links', 'step_results')
         return queryset
 
     @action(detail=True, methods=['patch'])
@@ -255,10 +255,10 @@ class TestRunCaseViewSet(mixins.RetrieveModelMixin, mixins.DestroyModelMixin, vi
         更新单个用例的执行状态，并自动创建历史记录
         """
         run_case = self.get_object()
-        if 'status' not in request.data:
+        if 'status' not in request.data and 'step_results' not in request.data:
             return Response({'error': 'Status is required'}, status=status.HTTP_400_BAD_REQUEST)
         # 仅更新显式提交的字段，避免状态更新意外清空已有结果和备注。
-        changes = {key: request.data[key] for key in ('status', 'actual_result', 'comments')
+        changes = {key: request.data[key] for key in ('status', 'actual_result', 'comments', 'step_results')
                    if key in request.data}
         try:
             run_case, = services.update_run_case_results(
@@ -272,6 +272,9 @@ class TestRunCaseViewSet(mixins.RetrieveModelMixin, mixins.DestroyModelMixin, vi
         """
         批量更新执行用例：支持统一设置执行人 / 执行结果。
         """
+        # 列表批量操作只处理用例级字段，防止意外套用同一组步骤结果。
+        if 'step_results' in request.data:
+            return Response({'error': '批量操作不支持步骤结果'}, status=status.HTTP_400_BAD_REQUEST)
         ids = request.data.get('ids') or []
         if not isinstance(ids, list) or not ids:
             return Response({'error': 'ids is required'}, status=status.HTTP_400_BAD_REQUEST)

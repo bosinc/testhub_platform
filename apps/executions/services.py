@@ -13,7 +13,7 @@ from django.utils import timezone
 from apps.projects.models import Project
 from apps.testcases.models import TestCase, TestCaseAutomationLink, TestCaseModule
 from apps.versions.models import Version
-from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory, build_run_progress
+from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory, TestRunCaseStepResult, build_run_progress
 
 #: 「未传该参数」的占位：区别于显式传 None（清空）
 UNSET = object()
@@ -48,10 +48,10 @@ def validate_result_updates(results, *, allow_assignment_only=False):
     if not isinstance(results, list) or not results:
         raise ExecutionResultError('results 必须是非空数组')
     seen = set()
-    allowed = {'run_case_id', 'status', 'actual_result', 'comments'}
+    allowed = {'run_case_id', 'status', 'actual_result', 'comments', 'step_results'}
     for item in results:
         if not isinstance(item, dict) or set(item) - allowed:
-            raise ExecutionResultError('results 每项只支持 run_case_id/status/actual_result/comments')
+            raise ExecutionResultError('results 每项只支持 run_case_id/status/actual_result/comments/step_results')
         case_id = item.get('run_case_id')
         if isinstance(case_id, bool) or not isinstance(case_id, int) or case_id <= 0:
             raise ExecutionResultError('run_case_id 必须是正整数')
@@ -67,7 +67,49 @@ def validate_result_updates(results, *, allow_assignment_only=False):
         for field in ('actual_result', 'comments'):
             if field in item and not isinstance(item[field], str):
                 raise ExecutionResultError(f'{field} 必须是字符串，清空请传空字符串')
+        if 'step_results' in item:
+            validate_step_result_updates(item['step_results'])
+            if not item['step_results'] and set(item) == {'run_case_id', 'step_results'} and not allow_assignment_only:
+                raise ExecutionResultError('至少提供一条步骤结果或一个用例结果字段')
     return results
+
+
+def validate_step_result_updates(updates):
+    """步骤只做部分更新；未提交的步骤和字段保持原值。"""
+    if not isinstance(updates, list):
+        raise ExecutionResultError('step_results 必须是数组')
+    seen = set()
+    for item in updates:
+        if not isinstance(item, dict) or set(item) - {'step_id', 'status', 'actual_result'}:
+            raise ExecutionResultError('步骤结果只支持 step_id/status/actual_result')
+        step_id = item.get('step_id')
+        if isinstance(step_id, bool) or not isinstance(step_id, int) or step_id <= 0:
+            raise ExecutionResultError('step_id 必须是正整数')
+        if step_id in seen:
+            raise ExecutionResultError(f'step_id {step_id} 重复')
+        seen.add(step_id)
+        if len(item) == 1:
+            raise ExecutionResultError(f'步骤 {step_id} 至少提供一个结果字段')
+        if 'status' in item and (
+                not isinstance(item['status'], str)
+                or item['status'] not in dict(TestRunCase.STATUS_CHOICES)):
+            raise ExecutionResultError('步骤状态必须是 untested/passed/failed/blocked/skipped')
+        if 'actual_result' in item and not isinstance(item['actual_result'], str):
+            raise ExecutionResultError('步骤 actual_result 必须是字符串')
+
+
+def validate_step_result_targets(run_case, updates):
+    """预览与实际保存共用归属校验；未测试仅用于初始化，不能重置已有结果。"""
+    if not updates:
+        return
+    ids = {item['step_id'] for item in updates}
+    allowed = set(run_case.testcase.step_details.filter(id__in=ids).values_list('id', flat=True))
+    if ids - allowed:
+        raise ExecutionResultError('步骤不存在或不属于当前执行用例')
+    existing = dict(run_case.step_results.filter(step_id__in=ids).values_list('step_id', 'status'))
+    for item in updates:
+        if item.get('status') == 'untested' and existing.get(item['step_id'], 'untested') != 'untested':
+            raise ExecutionResultError('已有步骤结果不能恢复为未测试')
 
 
 def resolve_result_targets(user, results, *, plan_id=None, lock=False):
@@ -122,24 +164,36 @@ def update_run_case_results(*, user, results, plan_id=None, expected_snapshots=N
         if current != expected_snapshots:
             raise ExecutionResultError('执行结果在预览后已发生变化，请重新预览后确认')
 
+    # 所有步骤先校验再写入；父执行用例行锁串行化同一用例的保存，不引入版本校验。
+    for item in results:
+        validate_step_result_targets(targets[item['run_case_id']], item.get('step_results', []))
+
     now = timezone.now()
     for item in results:
         run_case = targets[item['run_case_id']]
-        fields = set(item) - {'run_case_id'}
+        fields = set(item) - {'run_case_id', 'step_results'}
         for field in fields:
             setattr(run_case, field, item[field])
-        if fields:
+        step_updates = item.get('step_results', [])
+        for step_result in step_updates:
+            TestRunCaseStepResult.objects.update_or_create(
+                run_case=run_case, step_id=step_result['step_id'],
+                defaults={key: value for key, value in step_result.items() if key != 'step_id'},
+            )
+        if fields or step_updates:
             # 结果更新不覆盖已有指派；页面显式更改执行人时仍使用指定用户。
             if assignee is not UNSET:
                 run_case.executed_by = assignee
             elif run_case.executed_by_id is None:
                 run_case.executed_by = user
             run_case.executed_at = now
-            TestRunCaseHistory.objects.create(
-                run_case=run_case, status=run_case.status,
-                actual_result=run_case.actual_result, comments=run_case.comments,
-                executed_by=run_case.executed_by, executed_at=now,
-            )
+            # 单独保存步骤不制造用例历史；既有用例级历史仍只记录整体结果。
+            if fields:
+                TestRunCaseHistory.objects.create(
+                    run_case=run_case, status=run_case.status,
+                    actual_result=run_case.actual_result, comments=run_case.comments,
+                    executed_by=run_case.executed_by, executed_at=now,
+                )
             fields.update({'executed_by', 'executed_at'})
         elif assignee is not UNSET:
             run_case.executed_by = assignee

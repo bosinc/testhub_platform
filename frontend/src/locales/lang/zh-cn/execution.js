@@ -1,4 +1,12 @@
 export default {
+  // 步骤执行与站内未保存提示。
+  stepExecutionResult: '步骤执行结果',
+  stepActualResultPlaceholder: '填写实际结果',
+  backToList: '返回',
+  unsavedTitle: '你有未保存的内容',
+  unsavedMessage: '你正在离开当前页面。是否保存已修改的内容？',
+  saveYes: '是',
+  saveNo: '否',
   retry: '重试',
   // Page titles
   title: '执行记录',

@@ -137,6 +137,7 @@ _TOOLS = [
                     '执行用例按 case_limit/case_offset 分页（默认 50，上限 100），只带轻量字段'
                     '（run_case_id/testcase_id/title/status/priority/actual_result/comments/'
                     'executed_by/executed_at），用例的步骤与预期结果请用 get_testcase 读取。'
+                    'include_step_results=true 时附带已保存的 step_results（step_id/status/actual_result），步骤文本不截断。'
                     '修改执行结果请使用 preview_update_test_plan_results，传入 run_case_id。'
                     'actual_result/comments 各截断到 500 字符，勿将截断文本回传覆盖完整结果。',
         examples=({'plan_id': 42}, {'plan_id': 42, 'case_limit': 100, 'case_offset': 100}),
@@ -869,7 +870,9 @@ _TOOLS = [
         category=CATEGORY_PREVIEW, domain='executions',
         summary='预览单条或批量修改执行状态、实际结果与备注',
         description='传入 plan_id 和 results（1～100 项），每项包含 run_case_id 及至少一个结果字段：'
-                    'status（untested/passed/failed/blocked/skipped）、actual_result、comments。'
+                    'status（untested/passed/failed/blocked/skipped）、actual_result、comments、step_results。'
+                    'step_results 为 [{step_id, status?, actual_result?}]，step_id 来自 get_testcase；'
+                    '步骤只记录当前结果，未测试仅用于初始化，不支持重置，不要求填写原因。'
                     'run_case_id 来自 get_test_plan，不是功能用例 testcase_id。'
                     '未传字段保持原值，空字符串清空文本，不接受 null、重复 ID 或跨计划目标。'
                     '计划创建者/指派人可更新整个计划，项目成员仅可更新自己项目的执行用例。'

@@ -117,6 +117,21 @@ class TestRunCase(models.Model):
         verbose_name_plural = '测试执行用例'
         ordering = ['testcase__id']
 
+class TestRunCaseStepResult(models.Model):
+    """计划内的步骤结果：直接关联原步骤，不保存步骤快照或历史。"""
+    run_case = models.ForeignKey(TestRunCase, on_delete=models.CASCADE, related_name='step_results')
+    step = models.ForeignKey('testcases.TestCaseStep', on_delete=models.CASCADE, related_name='execution_results')
+    status = models.CharField(max_length=20, choices=TestRunCase.STATUS_CHOICES, default='untested')
+    actual_result = models.TextField(blank=True, default='')
+
+    class Meta:
+        db_table = 'test_run_case_step_results'
+        constraints = [models.UniqueConstraint(fields=['run_case', 'step'], name='unique_run_case_step_result')]
+        ordering = ['step__sort_order', 'step_id']
+        verbose_name = '步骤执行结果'
+        verbose_name_plural = '步骤执行结果'
+
+
 class TestRunCaseHistory(models.Model):
     """测试执行历史"""
     run_case = models.ForeignKey(TestRunCase, on_delete=models.CASCADE, related_name='history', verbose_name='执行用例')

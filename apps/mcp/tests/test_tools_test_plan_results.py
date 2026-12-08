@@ -13,7 +13,7 @@ from apps.mcp.confirm import ConfirmError, approve_pending
 from apps.mcp.models import McpCallLog, McpPendingConfirm
 from apps.mcp.tests.test_tools_test_plans import PlanToolBase
 from apps.projects.models import Project
-from apps.testcases.models import TestCase as FunctionalTestCase
+from apps.testcases.models import TestCase as FunctionalTestCase, TestCaseStep
 
 
 @override_settings(MCP_HUMAN_APPROVAL=False)
@@ -77,6 +77,32 @@ class TestPlanResultsToolsTests(PlanToolBase):
         row.refresh_from_db()
         self.assertEqual((row.status, row.actual_result, row.comments), ('failed', full_text, ''))
         self.assertEqual(row.history.get().actual_result, full_text)
+
+    def test_step_preview_confirm_and_optional_read_without_history(self):
+        """MCP 明确预览步骤写入，默认详情仍轻量，步骤单独保存不生成历史。"""
+        row = self.rows[0]
+        step = TestCaseStep.objects.create(testcase=row.testcase, action='点击登录')
+        preview = self.preview([{'run_case_id': row.id, 'step_results': [
+            {'step_id': step.id, 'status': 'failed', 'actual_result': '提示未出现'},
+        ]}])
+        self.assertIn(f'步骤 {step.id}', preview['preview'])
+        self.assertIn('提示未出现', preview['preview'])
+        self.assertFalse(row.step_results.exists())
+        result = self.confirm(preview)
+        self.assertEqual(result['items'][0]['step_results'][0]['status'], 'failed')
+        self.assertFalse(row.history.exists())
+        default = tools.get_test_plan(self.ctx, self.plan_id)
+        self.assertNotIn('step_results', default['run_cases']['items'][0])
+        detail = tools.get_test_plan(self.ctx, self.plan_id, include_step_results=True)
+        item = next(item for item in detail['run_cases']['items'] if item['run_case_id'] == row.id)
+        self.assertEqual(item['step_results'][0]['actual_result'], '提示未出现')
+
+    def test_step_preview_rejects_foreign_steps(self):
+        step = TestCaseStep.objects.create(testcase=self.rows[1].testcase, action='其他用例步骤')
+        with self.assertRaises(ToolError):
+            self.preview([{'run_case_id': self.rows[0].id, 'step_results': [
+                {'step_id': step.id, 'status': 'passed'},
+            ]}])
 
     def test_result_update_preserves_executor_and_fills_only_unassigned(self):
         self.project.members.add(self.other)

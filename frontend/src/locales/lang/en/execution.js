@@ -1,4 +1,12 @@
 export default {
+  // Step execution and unsaved changes within the application.
+  stepExecutionResult: 'Step result',
+  stepActualResultPlaceholder: 'Enter actual result',
+  backToList: 'Back',
+  unsavedTitle: 'You have unsaved changes',
+  unsavedMessage: 'You are leaving this page. Save your changes?',
+  saveYes: 'Yes',
+  saveNo: 'No',
   retry: 'Retry',
   // Page titles
   title: 'Execution Records',

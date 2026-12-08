@@ -1875,6 +1875,8 @@ def _resolve_test_plan_results(arguments, user):
     try:
         services.validate_result_updates(results)
         targets = services.resolve_result_targets(user, results, plan_id=plan_id)
+        for item in results:
+            services.validate_step_result_targets(targets[item['run_case_id']], item.get('step_results', []))
     except services.ExecutionResultError as exc:
         raise McpActionError(str(exc)) from exc
     return results, targets
@@ -1889,7 +1891,7 @@ def _preview_update_test_plan_results(arguments, user):
         str(case_id): services.result_snapshot(row) for case_id, row in targets.items()
     }
     lines = [f'将更新测试计划 {arguments["plan_id"]} 的 {len(results)} 条执行结果，'
-             '每条记录执行历史；保留已有执行人，未指派时使用操作发起人。']
+             '用例级结果记录执行历史，步骤只保存当前结果；保留已有执行人，未指派时使用操作发起人。']
     labels = {'status': '状态', 'actual_result': '实际结果', 'comments': '备注'}
 
     def display(value):
@@ -1902,6 +1904,10 @@ def _preview_update_test_plan_results(arguments, user):
         row = targets[item['run_case_id']]
         changes = [f'{label}: {display(getattr(row, field))} → {display(item[field])}'
                    for field, label in labels.items() if field in item]
+        # 步骤预览明确列出每项修改，避免只显示整体结果而隐藏步骤写入。
+        for step in item.get('step_results', []):
+            fields = '，'.join(f'{key}: {display(value)}' for key, value in step.items() if key != 'step_id')
+            changes.append(f'步骤 {step["step_id"]}：{fields}')
         lines.append(f'执行用例 {row.id}（功能用例 {row.testcase_id}，'
                      f'{display(row.testcase.title)}）：' + '；'.join(changes))
     return '\n'.join(lines)
@@ -1930,7 +1936,9 @@ def update_test_plan_results_action(arguments, user):
             'actual_result': row.actual_result, 'comments': row.comments,
             'executed_by_id': row.executed_by_id,
             'executed_at': row.executed_at.isoformat(),
-        } for row in rows],
+            **({'step_results': list(row.step_results.values('step_id', 'status', 'actual_result'))}
+               if 'step_results' in item else {}),
+        } for row, item in zip(rows, results)],
     }
 
 
