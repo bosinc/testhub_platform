@@ -39,56 +39,6 @@
     <!-- 测试执行区 -->
     <template v-if="testPlan.test_runs && testPlan.test_runs.length > 0">
       <section v-for="run in testPlan.test_runs" :key="run.id" class="run-card">
-        <!-- 运行头部：指标条 + 批量保存 -->
-        <div class="run-card__head">
-          <div class="run-metrics">
-            <span v-if="pages[run.id]?.state.progressLoading" class="run-metrics__loading run-metrics__label" role="status">
-              <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
-              {{ $t('common.loading') }}
-            </span>
-            <template v-else-if="listProgress(run)">
-              <div class="run-metrics__stat">
-                <span class="run-metrics__label">{{ $t('execution.passRate') }}</span>
-                <span class="run-metrics__value">{{ passRate(listProgress(run)) }}%</span>
-              </div>
-              <div class="run-metrics__stat">
-                <span class="run-metrics__label">{{ $t('execution.testedCount') }}</span>
-                <span class="run-metrics__value">
-                  {{ listProgress(run).tested || 0 }}/{{ listProgress(run).total }}
-                </span>
-              </div>
-              <div class="run-metrics__track" :title="progressTooltip(listProgress(run))">
-                <div
-                  v-for="segment in progressSegments(listProgress(run))"
-                  :key="segment.key"
-                  class="run-metrics__segment"
-                  :class="segment.class"
-                  :style="{ flexGrow: segment.value }">
-                </div>
-              </div>
-              <div class="run-metrics__legend">
-                <span class="legend legend--passed">{{ $t('execution.passed') }} {{ listProgress(run).passed }}</span>
-                <span class="legend legend--failed">{{ $t('execution.failed') }} {{ listProgress(run).failed }}</span>
-                <span class="legend legend--blocked">{{ $t('execution.blocked') }} {{ listProgress(run).blocked }}</span>
-                <span v-if="listProgress(run).skipped" class="legend legend--skipped">
-                  {{ $t('execution.skipped') }} {{ listProgress(run).skipped }}
-                </span>
-                <span class="legend legend--untested">{{ $t('execution.untested') }} {{ listProgress(run).untested }}</span>
-              </div>
-            </template>
-            <span v-else class="run-metrics__label">{{ $t('execution.noData') }}</span>
-            <el-button
-              v-if="dirtyCount(run) > 0"
-              class="run-metrics__action"
-              size="small"
-              type="primary"
-              :loading="batchRunId === run.id"
-              @click="saveAllInRun(run)">
-                    {{ $t('execution.batchSaveAll') }} ({{ dirtyCount(run) }})
-            </el-button>
-          </div>
-        </div>
-
         <!-- 模块树 + 用例列表 -->
         <div class="run-body">
           <ResizableSplitPane
@@ -100,19 +50,6 @@
             <template #first>
               <aside class="module-sidebar">
                 <div class="sidebar-header">
-                  <div class="sidebar-title-row">
-                    <span class="sidebar-title">{{ $t('execution.moduleTree') }}</span>
-                    <div class="automation-summary">
-                      <span class="automation-summary-item">
-                        <el-icon class="automation-summary-icon-ui"><Monitor /></el-icon>
-                        {{ $t('testcase.uiAutomationSummary', { linked: automationSummary(run).ui_linked, total: automationSummary(run).automatable_total, rate: automationSummary(run).ui_rate }) }}
-                      </span>
-                      <span class="automation-summary-item">
-                        <el-icon class="automation-summary-icon-api"><Link /></el-icon>
-                        {{ $t('testcase.apiAutomationSummary', { linked: automationSummary(run).api_linked, total: automationSummary(run).automatable_total, rate: automationSummary(run).api_rate }) }}
-                      </span>
-                    </div>
-                  </div>
                   <el-input
                     v-model="ensureUi(run).moduleSearch"
                     size="small"
@@ -172,6 +109,63 @@
             <template #second>
               <div class="run-main">
                 <div class="run-main__head">
+                  <!-- 指标条位于右侧列表顶部，下方保留批量操作和筛选。 -->
+                  <div class="run-metrics">
+                    <span v-if="pages[run.id]?.state.progressLoading" class="run-metrics__loading run-metrics__label" role="status">
+                      <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
+                      {{ $t('common.loading') }}
+                    </span>
+                    <template v-else-if="listProgress(run)">
+                      <div class="run-metrics__stat">
+                        <span class="run-metrics__label">{{ $t('execution.passRate') }}</span>
+                        <span class="run-metrics__value">{{ passRate(listProgress(run)) }}%</span>
+                      </div>
+                      <div class="run-metrics__stat">
+                        <span class="run-metrics__label">{{ $t('execution.testedCount') }}</span>
+                        <span class="run-metrics__value">
+                          {{ listProgress(run).tested || 0 }}/{{ listProgress(run).total }}
+                        </span>
+                      </div>
+                      <div class="run-metrics__track" :title="progressTooltip(listProgress(run))">
+                        <div
+                          v-for="segment in progressSegments(listProgress(run))"
+                          :key="segment.key"
+                          class="run-metrics__segment"
+                          :class="segment.class"
+                          :style="{ flexGrow: segment.value }">
+                        </div>
+                      </div>
+                      <div class="run-metrics__legend">
+                        <span class="legend legend--passed">{{ $t('execution.passed') }} {{ listProgress(run).passed }}</span>
+                        <span class="legend legend--failed">{{ $t('execution.failed') }} {{ listProgress(run).failed }}</span>
+                        <span class="legend legend--blocked">{{ $t('execution.blocked') }} {{ listProgress(run).blocked }}</span>
+                        <span v-if="listProgress(run).skipped" class="legend legend--skipped">
+                          {{ $t('execution.skipped') }} {{ listProgress(run).skipped }}
+                        </span>
+                        <span class="legend legend--untested">{{ $t('execution.untested') }} {{ listProgress(run).untested }}</span>
+                      </div>
+                    </template>
+                    <span v-else class="run-metrics__label">{{ $t('execution.noData') }}</span>
+                    <el-button
+                      v-if="dirtyCount(run) > 0"
+                      class="run-metrics__action"
+                      size="small"
+                      type="primary"
+                      :loading="batchRunId === run.id"
+                      @click="saveAllInRun(run)">
+                      {{ $t('execution.batchSaveAll') }} ({{ dirtyCount(run) }})
+                    </el-button>
+                    <div class="automation-summary">
+                      <span class="automation-summary-item">
+                        <el-icon class="automation-summary-icon-ui"><Monitor /></el-icon>
+                        {{ $t('testcase.uiAutomationSummary', { linked: automationSummary(run).ui_linked, total: automationSummary(run).automatable_total, rate: automationSummary(run).ui_rate }) }}
+                      </span>
+                      <span class="automation-summary-item">
+                        <el-icon class="automation-summary-icon-api"><Link /></el-icon>
+                        {{ $t('testcase.apiAutomationSummary', { linked: automationSummary(run).api_linked, total: automationSummary(run).automatable_total, rate: automationSummary(run).api_rate }) }}
+                      </span>
+                    </div>
+                  </div>
                   <div class="run-main__actions">
                     <el-button
                       size="small"
@@ -321,8 +315,11 @@
                       <div v-else class="table-empty">{{ $t('execution.noCasesInModule') }}</div>
                     </template>
                     <template #append>
-                      <div :ref="el => setSentinel(run, el)" class="load-message">
-                        <template v-if="pages[run.id]?.state.loadingMore">{{ $t('testcase.loadingMore') }}</template>
+                      <div :ref="el => setSentinel(run, el)" class="load-more-sentinel">
+                        <template v-if="pages[run.id]?.state.loadingMore">
+                          <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
+                          <span>{{ $t('testcase.loadingMore') }}</span>
+                        </template>
                         <el-button v-else-if="pages[run.id]?.state.error && pages[run.id]?.state.rows.length" link type="primary"
                           @click="pages[run.id].loadRows(true)">{{ $t('execution.retry') }}</el-button>
                         <span v-else-if="pages[run.id]?.state.hasMore">{{ $t('testcase.scrollToLoadMore') }}</span>
@@ -1016,7 +1013,12 @@ const saveCurrentAndNext = async () => {
 
 // 表头全选覆盖全部匹配页，单行取消勾选记录为排除项。
 const selectedCount = run => pages[run.id]?.selectedCount || 0
-const clearSelection = run => { pages[run.id]?.clearSelection(); syncTableSelection(run) }
+const clearSelection = run => {
+  pages[run.id]?.clearSelection()
+  // 同步清除当前表格的行勾选和表头全选，再等待渲染后的状态同步。
+  tableRefs[run.id]?.clearSelection()
+  return syncTableSelection(run)
+}
 const handleRowSelect = (run, selection, row) => pages[run.id].selectRow(row, selection.some(item => item.id === row.id))
 const handleSelectAll = (run, selection) => pages[run.id].selectAll(selection.length > 0)
 const syncTableSelection = async run => {
@@ -1026,6 +1028,11 @@ const syncTableSelection = async run => {
   if (!table || !page) return
   table.clearSelection()
   page.state.rows.forEach(row => { if (page.isSelected(row)) table.toggleRowSelection(row, true) })
+}
+
+const reloadAfterBatchOperation = async run => {
+  await clearSelection(run)
+  await pages[run.id]?.reload()
 }
 const setSentinel = (run, element) => {
   const previous = sentinelObservers.get(run.id)
@@ -1059,8 +1066,7 @@ const batchDeleteCases = async run => {
     }
     run.run_cases = run.run_cases.filter(row => !deleted.has(row.id))
     deleted.forEach(id => { rowCache.delete(id); detailLoaded.delete(id); delete savedState.value[id] })
-    clearSelection(run)
-    await pages[run.id]?.reload()
+    await reloadAfterBatchOperation(run)
     const failed = ids.length - deleted.size
     if (!deleted.size) ElMessage.error(t('execution.batchDeleteFailed'))
     else ElMessage.success(t(failed ? 'execution.batchDeleteCasesPartialSuccess' : 'execution.batchDeleteCasesSuccess',
@@ -1105,8 +1111,7 @@ const confirmAssign = async () => {
       if (row) row.executed_by = { id: member.id, username: member.username }
     })
     assignDialogVisible.value = false
-    clearSelection(run)
-    await pages[run.id]?.reload()
+    await reloadAfterBatchOperation(run)
     ElMessage.success(t('execution.batchAssignSuccess', { count: ids.length }))
   } catch { ElMessage.error(t('execution.batchOperationFailed')) }
   finally { batchOperating.value = false }
@@ -1139,8 +1144,7 @@ const confirmBatchStatus = async () => {
       }
     })
     statusDialogVisible.value = false
-    clearSelection(run)
-    await pages[run.id]?.reload()
+    await reloadAfterBatchOperation(run)
     ElMessage.success(t('execution.batchStatusSuccess', { count: ids.length }))
   } catch { ElMessage.error(t('execution.batchOperationFailed')) }
   finally { batchOperating.value = false }
@@ -1179,7 +1183,8 @@ const headerStatusText = computed(() => (isPlanClosed.value ? t('execution.close
 
 const getStatusType = (status) => {
   const typeMap = {
-    'untested': 'info',
+    // 未测试统一使用主题主色，与列表和进度条保持一致。
+    'untested': 'primary',
     'passed': 'success',
     'failed': 'danger',
     'blocked': 'warning',
@@ -1226,7 +1231,7 @@ onUnmounted(() => {
 
 <style scoped>
 .load-message {
-  padding: 16px;
+  padding: 10px;
   text-align: center;
   color: var(--el-text-color-secondary);
 }
@@ -1335,10 +1340,6 @@ onUnmounted(() => {
   margin-bottom: 0;
 }
 
-.run-card__head {
-  margin-bottom: 14px;
-}
-
 /* 状态 chip：中性底 + 语义色圆点 */
 .status-chip {
   display: inline-flex;
@@ -1375,11 +1376,15 @@ onUnmounted(() => {
 
 /* —— 运行指标条：通过率 / 已测 / 进度 / 状态图例 —— */
 .run-metrics {
+  /* 在列表头部独占一行，随右侧面板宽度换行。 */
+  flex: 0 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 15px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 10px;
   background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
@@ -1399,7 +1404,7 @@ onUnmounted(() => {
 }
 
 .run-metrics__label {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--el-text-color-secondary);
 }
@@ -1414,8 +1419,9 @@ onUnmounted(() => {
   display: flex;
   align-items: stretch;
   gap: 2px;
-  flex: 1 1 160px;
-  min-width: 110px;
+  /* 填满指标条的剩余空间，窄面板下仍可收缩。 */
+  flex: 1 1 60px;
+  min-width: 60px;
   height: 8px;
 }
 
@@ -1430,7 +1436,7 @@ onUnmounted(() => {
 .run-metrics__segment.seg--failed { background: var(--el-color-danger); }
 .run-metrics__segment.seg--blocked { background: var(--el-color-warning); }
 .run-metrics__segment.seg--skipped { background: var(--el-text-color-disabled); }
-.run-metrics__segment.seg--untested { background: var(--el-text-color-disabled); }
+.run-metrics__segment.seg--untested { background: var(--el-color-primary); }
 
 .run-metrics__legend {
   display: flex;
@@ -1459,10 +1465,11 @@ onUnmounted(() => {
 .legend--failed::before { background: var(--el-color-danger); }
 .legend--blocked::before { background: var(--el-color-warning); }
 .legend--skipped::before { background: var(--el-text-color-disabled); }
-.legend--untested::before { background: var(--el-text-color-disabled); }
+.legend--untested::before { background: var(--el-color-primary); }
 
 .run-metrics__action {
-  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 14px;
 }
 
 /* —— 模块树 + 用例列表 —— */
@@ -1490,12 +1497,6 @@ onUnmounted(() => {
   padding: 12px 12px 10px;
   background: var(--el-bg-color);
   border-bottom: 1px solid var(--el-border-color-light);
-}
-
-.sidebar-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--el-text-color-secondary);
 }
 
 .collection-tree {
@@ -1643,23 +1644,24 @@ onUnmounted(() => {
 }
 
 .automation-summary {
+  /* 自动化统计固定在指标条末尾，窄面板换行后仍靠右对齐。 */
+  padding-left: 20px;
+  margin-left: auto;
+  max-width: 100%;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
-  color: #606266;
-}
-
-.sidebar-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+  font-size: 14px;
+  color: var(--el-text-color-secondary);
 }
 
 .automation-summary-item {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
 }
 
 .automation-summary-icon-ui {
@@ -1677,6 +1679,18 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+/* 与用例列表统一底部加载提示，最小高度允许长文案换行。 */
+.load-more-sentinel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--el-text-color-secondary);
 }
 
 .table-empty {
@@ -1810,6 +1824,8 @@ onUnmounted(() => {
 .case-status--blocked .case-status__dot { background: var(--el-color-warning); }
 .case-status--skipped { color: var(--el-text-color-disabled); }
 .case-status--skipped .case-status__dot { background: var(--el-text-color-disabled); }
+.case-status--untested { color: var(--el-color-primary); }
+.case-status--untested .case-status__dot { background: var(--el-color-primary); }
 
 /* —— 空态 —— */
 .empty-state {

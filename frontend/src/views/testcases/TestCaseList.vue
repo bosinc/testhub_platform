@@ -1617,11 +1617,11 @@ onMounted(async () => {
 
 .resizable-split-pane { flex: 1; min-height: 0; }
 .module-sidebar { width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid #e4e7ed; background: #fff; box-shadow: 2px 0 6px rgba(0, 0, 0, 0.05); }
-.sidebar-header { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-bottom: 1px solid #e4e7ed; background: #fff; }
+.sidebar-header { display: flex; flex-direction: column; gap: 12px; padding: 10px; border-bottom: 1px solid #e4e7ed; background: #fff; }
 .sidebar-title-row { display: flex; align-items: center; gap: 8px; }
 .sidebar-title-row .el-input { flex: 1; min-width: 0; }
 .sidebar-title-row .el-button { flex: 0 0 36px; width: 36px; }
-.collection-tree { flex: 1; min-width: 0; overflow: auto; padding: 10px; }
+.collection-tree { flex: 1; min-width: 0; overflow: auto; padding: 8px; }
 .move-module-tree {
   width: 100%;
   max-height: 360px;
@@ -1640,13 +1640,14 @@ onMounted(async () => {
 .tree-node:hover .node-actions { display: flex; }
 .node-actions .el-button { padding: 2px; color: #909399; }
 .node-actions .el-button:hover { color: #409eff; }
-.tree-entry { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 8px; border-radius: 3px; cursor: pointer; color: #303133; }
+.tree-entry { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px; border-radius: 3px; cursor: pointer; color: #303133; }
 .tree-entry.root-module-level { padding-left: 24px; }
 .tree-entry:hover, .tree-entry.active { color: #409eff; background: #ecf5ff; }
 .tree-entry-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-count { position: absolute; right: 8px; flex-shrink: 0; color: #909399; font-size: 12px; text-align: right; }
 .filter-bar {
   padding: 0px 0px 10px 0px;
+  margin-bottom: 0;
   border-bottom: 1px solid #ebeef5;
   flex-shrink: 0;
 }
@@ -1744,6 +1745,7 @@ onMounted(async () => {
   align-items: center;
   gap: 5px;
   white-space: nowrap;
+  font-size: 14px;
 }
 
 .automation-summary-item :deep(.automation-summary-icon-ui) {
@@ -1765,14 +1767,16 @@ onMounted(async () => {
   color: #303133;
 }
 
+/* 与计划详情统一底部加载提示，最小高度允许长文案换行。 */
 .load-more-sentinel {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 40px;
+  min-height: 40px;
   font-size: 13px;
-  color: #909399;
+  text-align: center;
+  color: var(--el-text-color-secondary);
 }
 
 .import-alert {
