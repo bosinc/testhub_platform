@@ -210,11 +210,22 @@ def filter_run_cases(queryset, params, *, include_module=True, project_id=None):
         if search.isascii() and search.isdigit() and len(search) <= 19 and 0 < int(search) <= 9223372036854775807:
             condition |= Q(testcase_id=int(search))
         queryset = queryset.filter(condition)
-    for param, field in [('status', 'status'), ('executor', 'executed_by__username')]:
-        if params.get(param):
-            queryset = queryset.filter(**{field: params[param]})
-    if params.get('automatability') in ('true', 'false'):
-        queryset = queryset.filter(testcase__automatability=params['automatability'] == 'true')
+    def multi_values(key):
+        return [value for value in params.get(key, '').split(',') if value]
+
+    statuses = multi_values('status')
+    if statuses:
+        queryset = queryset.filter(status__in=statuses)
+    executors = multi_values('executor')
+    if executors:
+        queryset = queryset.filter(executed_by__username__in=executors)
+    priorities = multi_values('priority')
+    if priorities:
+        queryset = queryset.filter(testcase__priority__in=priorities)
+    automatability = set(multi_values('automatability')) & {'true', 'false'}
+    # 同时勾选“是/否”等于不限制，只在只选一边时过滤。
+    if len(automatability) == 1:
+        queryset = queryset.filter(testcase__automatability='true' in automatability)
     module = params.get('module', '') if include_module else ''
     if module == 'none':
         queryset = queryset.filter(testcase__module__isnull=True)
@@ -250,6 +261,8 @@ def order_run_cases(queryset, params):
         return queryset.order_by(f'{prefix}_rank', 'testcase_id', 'id')
     if field == 'executed_at':
         return queryset.order_by(f'{prefix}executed_at', 'testcase_id', 'id')
+    if field == 'executed_by':
+        return queryset.order_by(f'{prefix}executed_by__username', 'testcase_id', 'id')
     return queryset.order_by(f'{prefix}testcase_id', 'id')
 
 

@@ -10,9 +10,10 @@ export const filterRunCases = (cases, ui) => {
     const testcase = runCase.testcase || {}
     if (keyword && !(testcase.title || '').toLowerCase().includes(keyword)
       && (caseId === null || String(testcase.id ?? '') !== caseId)) return false
-    if (ui.status && runCase.status !== ui.status) return false
-    if (ui.executor && runCase.executed_by?.username !== ui.executor) return false
-    if (ui.automatability && Boolean(testcase.automatability) !== (ui.automatability === 'true')) return false
+    if (ui.status?.length && !ui.status.includes(runCase.status)) return false
+    if (ui.executor?.length && !ui.executor.includes(runCase.executed_by?.username)) return false
+    if (ui.priority?.length && !ui.priority.includes(testcase.priority)) return false
+    if (ui.automatability?.length && !ui.automatability.includes(String(Boolean(testcase.automatability)))) return false
     return true
   })
 }

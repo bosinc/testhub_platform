@@ -7,11 +7,13 @@ export const RUN_PAGE_SIZE = 50
 export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirty }) => {
   const state = reactive({ rows: [], count: 0, page: 0, hasMore: false,
     loading: false, loadingMore: false, error: false, summaryLoading: false, summaryError: false,
+    summaryLoaded: false,
     summary: { total: 0, unassigned: 0, module_counts: {}, executor_options: [] }, progress: null, progressLoading: false,
     automation: { automatable_total: 0, ui_linked: 0, api_linked: 0, ui_rate: 0, api_rate: 0 },
     allSelected: false, selectedIds: new Set(), excludedIds: new Set() })
-  const filters = computed(() => ({ search: ui.search, status: ui.status, executor: ui.executor,
-    automatability: ui.automatability }))
+  const filters = computed(() => ({ search: ui.search, status: ui.status.join(','),
+    executor: ui.executor.join(','), priority: ui.priority.join(','),
+    automatability: ui.automatability.join(',') }))
   const params = computed(() => ({ ...filters.value, module: ui.module,
     ordering: `${ui.sortOrder === 'descending' ? '-' : ''}${ui.sort || 'id'}` }))
   let rowGeneration = 0
@@ -19,11 +21,10 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
   let disposed = false
   const lastSummaryKey = ref('')
   const summaryKey = computed(() => JSON.stringify({ ...filters.value, module: ui.module }))
-  const listProgress = computed(() => {
-    // 只展示与当前筛选匹配的进度。未筛选时可先展示计划概览中的进度。
-    if (lastSummaryKey.value === summaryKey.value) return state.progress
-    return ui.module || ui.search.trim() || ui.status || ui.executor || ui.automatability ? null : run.progress
-  })
+  const filtersActive = computed(() => Boolean(ui.module || ui.search.trim() || ui.status.length ||
+    ui.executor.length || ui.priority.length || ui.automatability.length))
+  // 筛选请求返回前保留上一份统计，避免指标条和进度条先消失再出现造成闪烁。
+  const listProgress = computed(() => state.progress || (!filtersActive.value ? run.progress : null))
   const clearSelection = () => {
     state.allSelected = false
     state.selectedIds.clear()
@@ -89,6 +90,7 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
       const { data } = await get(`/executions/runs/${run.id}/summary/`, { params: filters.value })
       if (disposed || generation !== summaryGeneration) return
       state.summary = data
+      state.summaryLoaded = true
       // 计划状态仍取整组进度，列表进度由分页接口按当前筛选返回。
       run.progress = data.progress
     } catch {
@@ -126,15 +128,43 @@ export const useExecutionRunPage = ({ run, ui, get, getModules, mergeRow, isDirt
     return collect(filteredTree.value)
   })
   const dirtyRows = computed(() => (run.run_cases || []).filter(isDirty))
-  const stopRows = watch(params, () => {
+  // 连续勾选筛选项时合并请求，并让旧请求立即失效；旧数据保留到新响应返回。
+  let rowsTimer = null
+  let summaryTimer = null
+  const stopRows = watch(params, (_, previous) => {
     clearSelection()
-    state.rows = []
-    state.count = 0
-    state.hasMore = false
-    loadRows()
+    rowGeneration++
+    if (rowsTimer) clearTimeout(rowsTimer)
+    if (previous === undefined) {
+      loadRows()
+      return
+    }
+    rowsTimer = setTimeout(() => {
+      rowsTimer = null
+      loadRows()
+    }, 120)
   }, { immediate: true })
-  const stopSummary = watch(filters, loadSummary, { immediate: true })
-  const dispose = () => { disposed = true; rowGeneration++; summaryGeneration++; stopRows(); stopSummary() }
+  const stopSummary = watch(filters, (_, previous) => {
+    summaryGeneration++
+    if (summaryTimer) clearTimeout(summaryTimer)
+    if (previous === undefined) {
+      loadSummary()
+      return
+    }
+    summaryTimer = setTimeout(() => {
+      summaryTimer = null
+      loadSummary()
+    }, 120)
+  }, { immediate: true })
+  const dispose = () => {
+    disposed = true
+    rowGeneration++
+    summaryGeneration++
+    if (rowsTimer) clearTimeout(rowsTimer)
+    if (summaryTimer) clearTimeout(summaryTimer)
+    stopRows()
+    stopSummary()
+  }
   return reactive({ state, filteredTree, expandedKeys, dirtyRows, selectedCount, listProgress,
     loadRows, loadSummary, getIds, resolveSelectedIds, clearSelection, selectRow, selectAll, isSelected,
     reload: () => Promise.all([loadRows(false, true), loadSummary()]), dispose })

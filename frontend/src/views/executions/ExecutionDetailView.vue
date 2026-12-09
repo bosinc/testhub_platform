@@ -52,15 +52,19 @@
                 <div class="sidebar-header">
                   <el-input
                     v-model="ensureUi(run).moduleSearch"
-                    size="small"
                     clearable
                     :placeholder="$t('testcase.searchModulesByNameOrId')">
                     <template #prefix><el-icon><Search /></el-icon></template>
                   </el-input>
                 </div>
                 <div class="collection-tree">
-                  <el-skeleton v-if="moduleLoading[run.project?.id] || pages[run.id]?.state.summaryLoading" :rows="5" animated />
-                  <div v-else-if="moduleErrors[run.project?.id] || pages[run.id]?.state.summaryError" class="load-message">
+                  <el-skeleton
+                    v-if="moduleLoading[run.project?.id] || (pages[run.id]?.state.summaryLoading && !pages[run.id]?.state.summaryLoaded)"
+                    :rows="5"
+                    animated />
+                  <div
+                    v-else-if="moduleErrors[run.project?.id] || (pages[run.id]?.state.summaryError && !pages[run.id]?.state.summaryLoaded)"
+                    class="load-message">
                     {{ $t('testcase.fetchModulesFailed') }}
                     <el-button link type="primary" @click="retryModules(run)">{{ $t('execution.retry') }}</el-button>
                   </div>
@@ -111,7 +115,10 @@
                 <div class="run-main__head">
                   <!-- 指标条位于右侧列表顶部，下方保留批量操作和筛选。 -->
                   <div class="run-metrics">
-                    <span v-if="pages[run.id]?.state.progressLoading" class="run-metrics__loading run-metrics__label" role="status">
+                    <span
+                      v-if="pages[run.id]?.state.progressLoading && !listProgress(run)"
+                      class="run-metrics__loading run-metrics__label"
+                      role="status">
                       <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
                       {{ $t('common.loading') }}
                     </span>
@@ -149,7 +156,6 @@
                     <el-button
                       v-if="dirtyCount(run) > 0"
                       class="run-metrics__action"
-                      size="small"
                       type="primary"
                       :loading="batchRunId === run.id"
                       :disabled="executionBusy || leaving"
@@ -169,19 +175,16 @@
                   </div>
                   <div class="run-main__actions">
                     <el-button
-                      size="small"
                       :disabled="selectedCount(run) === 0"
                       @click="openAssignDialog(run)">
                       {{ $t('execution.batchAssign') }}
                     </el-button>
                     <el-button
-                      size="small"
                       :disabled="selectedCount(run) === 0"
                       @click="openStatusDialog(run)">
                       {{ $t('execution.batchChangeStatus') }}
                     </el-button>
                     <el-button
-                      size="small"
                       :disabled="selectedCount(run) === 0 || isDeleting"
                       @click="batchDeleteCases(run)">
                       {{ $t('execution.batchRemove') }}
@@ -190,7 +193,7 @@
                       <span class="run-main__selected">
                         {{ $t('execution.selectedCount', { count: selectedCount(run) }) }}
                       </span>
-                      <el-button link type="primary" size="small" @click="clearSelection(run)">
+                      <el-button link type="primary" @click="clearSelection(run)">
                         {{ $t('execution.clearSelection') }}
                       </el-button>
                     </template>
@@ -199,45 +202,132 @@
                     <el-input
                       v-model="ensureUi(run).search"
                       class="tool-search"
-                      size="small"
                       clearable
                       :placeholder="$t('testcase.searchPlaceholder')">
                       <template #prefix><el-icon><Search /></el-icon></template>
                     </el-input>
-                    <el-select
-                      v-model="ensureUi(run).executor"
-                      class="tool-select"
-                      size="small"
-                      clearable
-                      filterable
-                      :placeholder="$t('execution.filterExecutor')">
-                      <el-option
-                        v-for="name in executorOptions(run)"
-                        :key="name"
-                        :label="name"
-                        :value="name" />
-                    </el-select>
-                    <el-select
-                      v-model="ensureUi(run).status"
-                      class="tool-select"
-                      size="small"
-                      clearable
-                      :placeholder="$t('execution.executionResult')">
-                      <el-option :label="$t('execution.passed')" value="passed" />
-                      <el-option :label="$t('execution.failed')" value="failed" />
-                      <el-option :label="$t('execution.blocked')" value="blocked" />
-                      <el-option :label="$t('execution.skipped')" value="skipped" />
-                      <el-option :label="$t('execution.untested')" value="untested" />
-                    </el-select>
-                    <el-select
-                      v-model="ensureUi(run).automatability"
-                      class="tool-select"
-                      size="small"
-                      clearable
-                      :placeholder="$t('execution.filterAutomatability')">
-                      <el-option :label="$t('common.yes')" value="true" />
-                      <el-option :label="$t('common.no')" value="false" />
-                    </el-select>
+                    <span class="tool-label">{{ $t('execution.sortBy') }}</span>
+                    <el-dropdown
+                      trigger="click"
+                      placement="bottom-end"
+                      popper-class="execution-sort-popper"
+                      @visible-change="visible => openSortRunId = visible ? run.id : null"
+                      @command="value => setSortField(run, value)">
+                      <el-button>
+                        {{ sortFieldLabel(run) }}
+                        <el-icon>
+                          <ArrowUp v-if="openSortRunId === run.id" />
+                          <ArrowDown v-else />
+                        </el-icon>
+                      </el-button>
+                      <template #dropdown>
+                        <el-dropdown-menu class="execution-sort-menu">
+                          <el-dropdown-item
+                            v-for="option in sortOptions"
+                            :key="option.value"
+                            :command="option.value"
+                            :class="{ 'is-current-sort': ensureUi(run).sort === option.value }">
+                            <span>{{ option.label }}</span>
+                            <span v-if="ensureUi(run).sort === option.value" class="sort-order-actions">
+                              <el-button
+                                text
+                                class="sort-order-action"
+                                :aria-label="$t('execution.sortAscending')"
+                                :class="{ 'is-active': ensureUi(run).sortOrder === 'ascending' }"
+                                @click.stop="setSortOrder(run, 'ascending')">
+                                <el-icon><Top /></el-icon>
+                              </el-button>
+                              <el-button
+                                text
+                                class="sort-order-action"
+                                :aria-label="$t('execution.sortDescending')"
+                                :class="{ 'is-active': ensureUi(run).sortOrder === 'descending' }"
+                                @click.stop="setSortOrder(run, 'descending')">
+                                <el-icon><Bottom /></el-icon>
+                              </el-button>
+                            </span>
+                          </el-dropdown-item>
+                        </el-dropdown-menu>
+                      </template>
+                    </el-dropdown>
+                    <el-popover
+                      v-model:visible="ensureUi(run).columnsExpanded"
+                      trigger="click"
+                      placement="bottom-end"
+                      :width="180">
+                      <template #reference>
+                        <el-button :aria-expanded="ensureUi(run).columnsExpanded">
+                          {{ $t('execution.displayColumns') }}
+                          <el-icon><ArrowUp v-if="ensureUi(run).columnsExpanded" /><ArrowDown v-else /></el-icon>
+                        </el-button>
+                      </template>
+                      <el-checkbox-group
+                        :model-value="visibleColumns"
+                        class="column-options"
+                        :aria-label="$t('execution.displayColumns')"
+                        @update:model-value="updateVisibleColumns">
+                        <el-checkbox
+                          v-for="column in columnOptions"
+                          :key="column.value"
+                          :value="column.value"
+                          :disabled="column.required">
+                          {{ column.label }}
+                        </el-checkbox>
+                      </el-checkbox-group>
+                    </el-popover>
+                    <el-button @click="ensureUi(run).filtersExpanded = !ensureUi(run).filtersExpanded">
+                      {{ $t('execution.filters') }}
+                      <span v-if="activeFilterCount(run)" class="filter-count">{{ activeFilterCount(run) }}</span>
+                      <el-icon><ArrowUp v-if="ensureUi(run).filtersExpanded" /><ArrowDown v-else /></el-icon>
+                    </el-button>
+                  </div>
+                  <div v-if="ensureUi(run).filtersExpanded" class="run-main__filters">
+                    <div class="filter-panel__title">{{ $t('execution.filterConditions') }}</div>
+                    <div class="filter-row">
+                      <span class="filter-row__label">{{ $t('execution.filterExecutor') }}</span>
+                      <el-select
+                        v-model="ensureUi(run).executor"
+                        class="filter-executor"
+                        multiple
+                        clearable
+                        filterable
+                        :placeholder="$t('execution.filterExecutorPlaceholder')">
+                        <el-option v-for="name in executorOptions(run)" :key="name" :label="name" :value="name" />
+                      </el-select>
+                    </div>
+                    <div class="filter-row">
+                      <span class="filter-row__label">{{ $t('execution.executionResult') }}</span>
+                      <el-checkbox-group v-model="ensureUi(run).status" class="filter-options">
+                        <el-checkbox
+                          v-for="option in statusFilterOptions"
+                          :key="option.value"
+                          :value="option.value">
+                          {{ option.label }}
+                        </el-checkbox>
+                      </el-checkbox-group>
+                    </div>
+                    <div class="filter-row">
+                      <span class="filter-row__label">{{ $t('execution.testcasePriority') }}</span>
+                      <el-checkbox-group v-model="ensureUi(run).priority" class="filter-options">
+                        <el-checkbox
+                          v-for="option in priorityOptions"
+                          :key="option.value"
+                          :value="option.value">
+                          {{ option.label }}
+                        </el-checkbox>
+                      </el-checkbox-group>
+                    </div>
+                    <div class="filter-row">
+                      <span class="filter-row__label">{{ $t('execution.filterAutomatability') }}</span>
+                      <el-checkbox-group v-model="ensureUi(run).automatability" class="filter-options">
+                        <el-checkbox
+                          v-for="option in automatabilityFilterOptions"
+                          :key="option.value"
+                          :value="option.value">
+                          {{ option.label }}
+                        </el-checkbox>
+                      </el-checkbox-group>
+                    </div>
                   </div>
                 </div>
 
@@ -252,36 +342,36 @@
                     :row-class-name="rowClassName"
                     @select="(selection, row) => handleRowSelect(run, selection, row)"
                     @select-all="selection => handleSelectAll(run, selection)"
-                    @sort-change="sort => handleTableSort(run, sort)"
                     @row-click="(row, column, event) => openCaseExecution(run, row, column, event)"
                     :row-key="(row) => row.id">
-                    <el-table-column type="selection" width="30" />
-                    <el-table-column prop="testcase_id" :label="$t('execution.testcaseId')" width="60" sortable="custom">
+                    <!-- 固定列标识，切换展示列时避免把不同字段的单元格按位置复用。 -->
+                    <el-table-column column-key="selection" type="selection" width="30" />
+                    <el-table-column column-key="id" prop="testcase_id" :label="$t('execution.testcaseId')" width="60">
                       <template #default="scope">{{ scope.row.testcase?.id ?? '-' }}</template>
                     </el-table-column>
-                    <el-table-column :label="$t('execution.testcaseTitle')" min-width="200" show-overflow-tooltip>
+                    <el-table-column column-key="title" :label="$t('execution.testcaseTitle')" min-width="200" show-overflow-tooltip>
                       <template #default="scope">
                         {{ scope.row.testcase?.title || scope.row.testcase || '-' }}
                       </template>
                     </el-table-column>
-                    <el-table-column :label="$t('execution.maintainer')" width="100">
+                    <el-table-column v-if="visibleColumns.includes('maintainer')" column-key="maintainer" :label="$t('execution.maintainer')" width="100">
                       <template #default="scope">{{ scope.row.testcase?.author?.username || '-' }}</template>
                     </el-table-column>
-                    <el-table-column prop="testcase_priority" :label="$t('execution.testcasePriority')" width="80" sortable="custom">
+                    <el-table-column v-if="visibleColumns.includes('priority')" column-key="priority" prop="testcase_priority" :label="$t('execution.testcasePriority')" width="80">
                       <template #default="scope">
                         <span class="priority-tag" :class="'priority-tag--' + (scope.row.testcase?.priority || 'medium')">
                           {{ getPriorityText(scope.row.testcase?.priority) }}
                         </span>
                       </template>
                     </el-table-column>
-                    <el-table-column :label="$t('execution.automatability')" width="90">
+                    <el-table-column v-if="visibleColumns.includes('automatability')" column-key="automatability" :label="$t('execution.automatability')" width="90">
                       <template #default="scope">
                         <el-tag :type="scope.row.testcase?.automatability ? 'success' : 'info'" size="small">
                           {{ scope.row.testcase?.automatability ? $t('common.yes') : $t('common.no') }}
                         </el-tag>
                       </template>
                     </el-table-column>
-                    <el-table-column :label="$t('execution.automation')" width="80">
+                    <el-table-column v-if="visibleColumns.includes('automation')" column-key="automation" :label="$t('execution.automation')" width="80">
                       <template #default="scope">
                         <span v-if="scope.row.testcase?.automatability" class="execution-automation-links">
                           <el-icon
@@ -295,17 +385,17 @@
                         <span v-else class="automation-disabled-mark" aria-label="不可自动化">×</span>
                       </template>
                     </el-table-column>
-                    <el-table-column :label="$t('execution.executedBy')" width="100">
+                    <el-table-column v-if="visibleColumns.includes('executed_by')" column-key="executed_by" :label="$t('execution.executedBy')" width="100">
                       <template #default="scope">{{ scope.row.executed_by?.username || '-' }}</template>
                     </el-table-column>
-                    <el-table-column prop="status" :label="$t('execution.executionResult')" width="100" sortable="custom">
+                    <el-table-column v-if="visibleColumns.includes('status')" column-key="status" prop="status" :label="$t('execution.executionResult')" width="100">
                       <template #default="scope">
                         <span class="case-status" :class="'case-status--' + scope.row.status">
                           <span class="case-status__dot"></span>{{ getStatusText(scope.row.status) }}
                         </span>
                       </template>
                     </el-table-column>
-                    <el-table-column prop="executed_at" :label="$t('execution.lastExecutedAt')" width="140" sortable="custom">
+                    <el-table-column v-if="visibleColumns.includes('executed_at')" column-key="executed_at" prop="executed_at" :label="$t('execution.lastExecutedAt')" width="140">
                       <template #default="scope">{{ formatDate(scope.row.executed_at) }}</template>
                     </el-table-column>
                     <template #empty>
@@ -453,7 +543,9 @@
               :aria-label="$t('testcase.previousCase')"
               :disabled="currentCaseIndex <= 0 || executionBusy || leaving || caseDetailLoading"
               @click="navigateCase(-1)" />
-            <span class="case-dialog-count">{{ currentCaseIndex + 1 }} / {{ dialogCases.length }}</span>
+            <span class="case-dialog-count" :style="{ minWidth: `${String(dialogCases.length).length * 2 + 3}ch` }">
+              {{ displayedCasePosition }} / {{ dialogCases.length }}
+            </span>
             <el-button
               class="case-nav-button"
               :icon="ArrowDown"
@@ -479,15 +571,18 @@
         </div>
       </template>
       <div
-        v-loading="caseDetailLoading"
-        :element-loading-text="$t('common.loading')"
         :aria-busy="caseDetailLoading"
         class="case-execution-content">
+        <!-- 快速切换不显示遮罩；慢请求只提示加载，保留原面板样式和布局。 -->
+        <div v-if="caseLoadingIndicator" class="case-detail-loading" role="status">
+          <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
+          {{ $t('common.loading') }}
+        </div>
         <div v-if="caseDetailError" class="case-detail-error load-message" role="alert">
           {{ $t('execution.fetchTestcasesFailed') }}
           <el-button @click="loadCurrentCaseDetail">{{ $t('execution.retry') }}</el-button>
         </div>
-        <div v-if="displayedCase" class="case-execution-layout">
+        <div v-if="displayedCase" :inert="caseContentBlocked" class="case-execution-layout">
           <section ref="caseInformationPanel" class="case-information">
             <TestCaseDetailPanel :test-case="displayedCase.testcase">
               <template #actions>
@@ -545,7 +640,8 @@ import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Clock, Stamp, Folder, Files, FolderOpened, Search, Link, Monitor, ArrowUp, ArrowDown, EditPen, Loading, Back
+  Clock, Stamp, Folder, Files, FolderOpened, Search, Link, Monitor, ArrowUp, ArrowDown,
+  Top, Bottom, EditPen, Loading, Back
 } from '@element-plus/icons-vue'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import TestCaseDetailPanel from '@/components/testcases/TestCaseDetailPanel.vue'
@@ -578,12 +674,43 @@ const planLoading = ref(true)
 const planError = ref(false)
 const caseDetailLoading = ref(false)
 const caseDetailError = ref(false)
+const caseLoadingIndicator = ref(false)
 const pages = shallowReactive({})
 const moduleLoading = reactive({})
 const moduleErrors = reactive({})
 const rowCache = new Map()
-const detailLoaded = new Set()
-const detailRequests = new Map()
+// 当前用例与相邻预加载共用请求；失效后的旧响应不得回写缓存或覆盖执行草稿。
+const createExecutionCaseDetails = ({ fetchDetail, mergeDetail }) => {
+  const loaded = new Map()
+  const pending = new Map()
+
+  const load = (run, id) => {
+    if (loaded.has(id)) return Promise.resolve(loaded.get(id))
+    if (pending.has(id)) return pending.get(id)
+    const request = Promise.resolve().then(() => fetchDetail(id)).then(data => {
+      if (pending.get(id) !== request) return null
+      const row = mergeDetail(run, data)
+      loaded.set(id, row)
+      return row
+    }).finally(() => {
+      if (pending.get(id) === request) pending.delete(id)
+    })
+    pending.set(id, request)
+    return request
+  }
+
+  return {
+    load,
+    get: id => loaded.get(id),
+    invalidate: id => { loaded.delete(id); pending.delete(id) },
+    cancelPending: () => pending.clear(),
+    clear: () => { loaded.clear(); pending.clear() }
+  }
+}
+const caseDetails = createExecutionCaseDetails({
+  fetchDetail: async id => (await api.get(`/executions/run_cases/${id}/`)).data,
+  mergeDetail: (run, data) => mergeRunRow(run, data)
+})
 const pageStops = []
 const sentinelObservers = new Map()
 let planGeneration = 0
@@ -592,6 +719,8 @@ const sidebarWidth = ref(260)
 
 // 每个 run 独立保存模块选择、展开路径和列表筛选，切换模块时保留树的展开状态。
 const uiState = reactive({})
+// 排序按钮使用默认样式，仅根据菜单展开状态切换箭头，与展示列、筛选按钮保持一致。
+const openSortRunId = ref(null)
 // 项目模块树缓存：projectId -> 模块树
 const moduleTreeByProject = ref({})
 // 每个 run 的表格实例，用于清空选择
@@ -613,6 +742,72 @@ const statusOptions = computed(() => [
   { value: 'skipped', label: t('execution.skipped') },
   { value: 'untested', label: t('execution.untested') }
 ])
+const priorityOptions = computed(() => [
+  { value: 'critical', label: t('execution.priorityCritical') },
+  { value: 'high', label: t('execution.priorityHigh') },
+  { value: 'medium', label: t('execution.priorityMedium') },
+  { value: 'low', label: t('execution.priorityLow') }
+])
+// 筛选面板按“未执行 → 通过 → 失败 → 阻塞 → 跳过”的顺序展示。
+const statusFilterOptions = computed(() => [
+  { value: 'untested', label: t('execution.untested') },
+  { value: 'passed', label: t('execution.passed') },
+  { value: 'failed', label: t('execution.failed') },
+  { value: 'blocked', label: t('execution.blocked') },
+  { value: 'skipped', label: t('execution.skipped') }
+])
+const automatabilityFilterOptions = computed(() => [
+  { value: 'true', label: t('common.yes') },
+  { value: 'false', label: t('common.no') }
+])
+const sortOptions = computed(() => [
+  { value: 'id', label: t('execution.sortId') },
+  { value: 'priority', label: t('execution.sortPriority') },
+  { value: 'executed_by', label: t('execution.sortExecutor') },
+  { value: 'status', label: t('execution.sortStatus') },
+  { value: 'executed_at', label: t('execution.sortExecutedAt') }
+])
+// 展示列选项与表格顺序保持一致，ID 和标题为不可隐藏的必选列。
+const columnOptions = computed(() => [
+  { value: 'id', label: t('execution.testcaseId'), required: true },
+  { value: 'title', label: t('execution.testcaseTitle'), required: true },
+  { value: 'maintainer', label: t('execution.maintainer') },
+  { value: 'priority', label: t('execution.testcasePriority') },
+  { value: 'automatability', label: t('execution.automatability') },
+  { value: 'automation', label: t('execution.automation') },
+  { value: 'executed_by', label: t('execution.executedBy') },
+  { value: 'status', label: t('execution.executionResult') },
+  { value: 'executed_at', label: t('execution.lastExecutedAt') }
+])
+// 同一用户的所有计划共用展示偏好，首次渲染前恢复，避免先展示全部列再收起。
+const columnsStorageKey = computed(() => `execution-display-columns:${userStore.user?.id || 'anonymous'}`)
+const normalizeVisibleColumns = saved => columnOptions.value
+  .filter(column => column.required || !Array.isArray(saved) || saved.includes(column.value))
+  .map(column => column.value)
+const restoreVisibleColumns = () => {
+  try {
+    return normalizeVisibleColumns(JSON.parse(localStorage.getItem(columnsStorageKey.value) || 'null'))
+  } catch (error) {
+    console.warn('读取测试计划展示列失败:', error)
+    return normalizeVisibleColumns(null)
+  }
+}
+const visibleColumns = ref(restoreVisibleColumns())
+const updateVisibleColumns = columns => {
+  // 仅保存稳定的列标识；恢复时过滤过期值，并始终补齐 ID、标题。
+  visibleColumns.value = normalizeVisibleColumns(columns)
+  try {
+    localStorage.setItem(columnsStorageKey.value, JSON.stringify(visibleColumns.value))
+  } catch (error) {
+    console.warn('保存测试计划展示列失败:', error)
+  }
+}
+watch(columnsStorageKey, () => { visibleColumns.value = restoreVisibleColumns() })
+watch(visibleColumns, async () => {
+  // 等待列注册/移除完成后立即重算宽度，避免表格默认延迟布局造成表头、内容跳动。
+  await nextTick()
+  Object.values(tableRefs).forEach(table => table.doLayout())
+}, { flush: 'post' })
 const batchSelectionCount = computed(() => pages[batchRun.value?.id]?.selectedCount || 0)
 
 // 关联用例
@@ -642,8 +837,21 @@ const currentRun = computed(() => dialogCases.value[currentCaseIndex.value]?.run
 const displayedCase = ref(null)
 const caseInformationPanel = ref(null)
 const caseResultPanel = ref(null)
-const caseContentDisabled = computed(() => executionBusy.value || leaving.value ||
+const caseContentDisabled = computed(() => executionBusy.value || leaving.value)
+// 加载期间用 inert 阻止鼠标和键盘修改旧用例，避免反复切换 disabled 导致所有控件变灰闪烁。
+const caseContentBlocked = computed(() =>
   caseDetailLoading.value || caseDetailError.value || displayedCase.value !== currentCase.value)
+const displayedCasePosition = computed(() => displayedCase.value
+  ? dialogCases.value.findIndex(entry => entry.runCase.id === displayedCase.value.id) + 1
+  : currentCaseIndex.value + 1)
+let caseLoadingTimer = null
+watch(caseDetailLoading, (loading, _, onCleanup) => {
+  caseLoadingIndicator.value = false
+  if (loading) {
+    caseLoadingTimer = setTimeout(() => { caseLoadingIndicator.value = true }, 200)
+    onCleanup(() => clearTimeout(caseLoadingTimer))
+  }
+}, { flush: 'sync' })
 // 保留面板节点后，仅在新用例展示完成时重置滚动，加载过程中不移动旧内容。
 watch(() => displayedCase.value?.id, () => {
   if (caseInformationPanel.value) caseInformationPanel.value.scrollTop = 0
@@ -717,7 +925,10 @@ const initRunUi = () => {
 
 const ensureUi = (run) => {
   if (!uiState[run.id]) {
-    uiState[run.id] = { module: '', moduleSearch: '', expandedModuleKeys: [], search: '', status: '', executor: '', automatability: '', sort: 'id', sortOrder: 'ascending' }
+    uiState[run.id] = {
+      module: '', moduleSearch: '', search: '', status: [], executor: [], priority: [], automatability: [],
+      filtersExpanded: false, columnsExpanded: false, sort: 'id', sortOrder: 'ascending', expandedModuleKeys: []
+    }
   }
   return uiState[run.id]
 }
@@ -750,6 +961,7 @@ const handleModuleCollapse = (run, module) => {
 
 const setTableRef = (runId, el) => {
   if (el) tableRefs[runId] = el
+  else delete tableRefs[runId]
 }
 
 // 统计来自各自的响应缓存，模板多次读取不会重新遍历用例。
@@ -793,16 +1005,19 @@ const confirmLinkCases = async (testcaseIds) => {
   }
 }
 
-const handleTableSort = (run, { prop, order }) => {
-  const sortMap = {
-    testcase_id: 'id',
-    testcase_priority: 'priority',
-    status: 'status',
-    executed_at: 'executed_at'
-  }
+const setSortOrder = (run, order) => {
+  ensureUi(run).sortOrder = order
+}
+
+const setSortField = (run, field) => {
+  ensureUi(run).sort = field
+}
+
+const sortFieldLabel = run => sortOptions.value.find(option => option.value === ensureUi(run).sort)?.label || t('execution.sortId')
+
+const activeFilterCount = run => {
   const ui = ensureUi(run)
-  ui.sort = sortMap[prop] || 'id'
-  ui.sortOrder = order || 'ascending'
+  return [ui.executor.length, ui.status.length, ui.priority.length, ui.automatability.length].filter(Boolean).length
 }
 
 // 分别保留用例和步骤草稿；分页响应没有步骤字段时不改变步骤基线。
@@ -833,12 +1048,12 @@ const disposePages = () => {
 }
 const refreshPlan = async () => {
   const generation = ++planGeneration
+  // 新计划请求发起时立即失效旧预加载，避免等待概览响应期间回写旧运行记录。
+  caseDetails.clear()
   const { data } = await api.get(`/executions/plans/${route.params.id}/`, { params: { overview: 'true' } })
   if (disposed || generation !== planGeneration) return
   disposePages()
   rowCache.clear()
-  detailLoaded.clear()
-  detailRequests.clear()
   savedState.value = {}
   savedSteps.value = {}
   testPlan.value = data
@@ -937,6 +1152,8 @@ const discardDraft = row => {
 }
 const confirmUnsaved = async (rows = [...rowCache.values()]) => {
   if (executionBusy.value || leaving.value) return false
+  // 纯浏览切换直接通过，避免无草稿时也短暂禁用整个详情面板。
+  if (!rows.some(isRowDirty)) return true
   leaving.value = true
   try {
     return await resolveExecutionDrafts({
@@ -1023,7 +1240,8 @@ const openCaseExecution = async (run, runCase, column, event) => {
   const generation = planGeneration
   try {
     const ui = ensureUi(run)
-    const filtered = Boolean(ui.module || ui.search.trim() || ui.status || ui.executor || ui.automatability)
+    const filtered = Boolean(ui.module || ui.search.trim() || ui.status.length || ui.executor.length ||
+      ui.priority.length || ui.automatability.length)
     // 保持原有语义：有筛选时在当前运行结果中导航，否则覆盖整个计划。
     const runs = filtered ? [run] : testPlan.value.test_runs
     const lists = await Promise.all(runs.map(async item => (await pages[item.id].getIds(!filtered))
@@ -1037,34 +1255,45 @@ const openCaseExecution = async (run, runCase, column, event) => {
   } catch { ElMessage.error(t('execution.fetchTestcasesFailed')) }
 }
 let caseDetailRequest = 0
+const prefetchAdjacentCases = () => {
+  // 仅预取前后一条，命中缓存时直接切换；失败留给用户真正打开时重试。
+  for (const offset of [-1, 1]) {
+    const entry = dialogCases.value[currentCaseIndex.value + offset]
+    if (entry) caseDetails.load(entry.run, entry.runCase.id).catch(() => {})
+  }
+}
 const loadCurrentCaseDetail = async () => {
   const request = ++caseDetailRequest
   const entry = dialogCases.value[currentCaseIndex.value]
   if (!entry || !caseExecutionDialogVisible.value) {
     caseDetailLoading.value = false
+    caseDetails.cancelPending()
     return
   }
   const id = entry.runCase.id
   const generation = planGeneration
   caseDetailError.value = false
-  if (detailLoaded.has(id)) {
+  const cached = caseDetails.get(id)
+  if (cached) {
+    entry.runCase = cached
     displayedCase.value = entry.runCase
     caseDetailLoading.value = false
+    prefetchAdjacentCases()
     return
   }
   caseDetailLoading.value = true
   try {
-    if (!detailRequests.has(id)) detailRequests.set(id, api.get(`/executions/run_cases/${id}/`))
-    const { data } = await detailRequests.get(id)
-    if (disposed || generation !== planGeneration) return
-    entry.runCase = mergeRunRow(entry.run, data)
-    detailLoaded.add(id)
+    const row = await caseDetails.load(entry.run, id)
+    if (!row || disposed || generation !== planGeneration) return
+    entry.runCase = row
     // 已关闭或已切到其他用例的旧响应只更新缓存，不覆盖当前显示内容。
-    if (request === caseDetailRequest) displayedCase.value = entry.runCase
+    if (request === caseDetailRequest) {
+      displayedCase.value = row
+      prefetchAdjacentCases()
+    }
   } catch {
     if (request === caseDetailRequest) caseDetailError.value = true
   } finally {
-    if (generation === planGeneration) detailRequests.delete(id)
     if (request === caseDetailRequest) caseDetailLoading.value = false
   }
 }
@@ -1136,7 +1365,7 @@ const batchDeleteCases = async run => {
       try { await api.delete(`/executions/run_cases/${id}/`); deleted.add(id) } catch { /* 失败项保留并汇总提示。 */ }
     }
     run.run_cases = run.run_cases.filter(row => !deleted.has(row.id))
-    deleted.forEach(id => { rowCache.delete(id); detailLoaded.delete(id); delete savedState.value[id]; delete savedSteps.value[id] })
+    deleted.forEach(id => { rowCache.delete(id); caseDetails.invalidate(id); delete savedState.value[id]; delete savedSteps.value[id] })
     await reloadAfterBatchOperation(run)
     const failed = ids.length - deleted.size
     if (!deleted.size) ElMessage.error(t('execution.batchDeleteFailed'))
@@ -1211,7 +1440,7 @@ const confirmBatchStatus = async () => {
         row.executed_at = new Date().toISOString()
         if (!row.executed_by && userStore.user) row.executed_by = userStore.user
         if (savedState.value[id]) savedState.value[id].status = batchStatus.value
-        detailLoaded.delete(id)
+        caseDetails.invalidate(id)
       }
     })
     statusDialogVisible.value = false
@@ -1296,6 +1525,9 @@ onUnmounted(() => {
   disposed = true
   planGeneration++
   dialogRequest++
+  caseDetailRequest++
+  clearTimeout(caseLoadingTimer)
+  caseDetails.clear()
   disposePages()
 })
 </script>
@@ -1599,22 +1831,24 @@ onUnmounted(() => {
   min-width: 0;
   overflow: hidden;
   padding-right: 22px;
-  /* color: var(--el-text-color-regular); */
 }
 
 .tree-node > .el-icon {
   flex-shrink: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 15px;
+  color: var(--el-text-color-regular);
+  font-size: 16px;
 }
 
+/* 与测试用例页模块树一致：模块名称使用 14px 主文字色，悬停和选中时切换为主色。 */
 .node-label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  /* font-size: 13px; */
+  color: var(--el-text-color-primary);
+  font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.2s;
 }
 
 .tree-node:hover .node-label,
@@ -1641,13 +1875,7 @@ onUnmounted(() => {
   padding: 6px 34px 6px 8px;
   border-radius: 4px;
   cursor: pointer;
-  color: var(--el-text-color-regular);
-  /* font-size: 13px; */
-}
-
-.tree-entry > .el-icon {
-  color: var(--el-text-color-secondary);
-  font-size: 15px;
+  color: var(--el-text-color-primary);
 }
 
 .tree-entry.root-module-level {
@@ -1709,6 +1937,188 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.run-main__tools :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.column-options {
+  display: flex;
+  flex-direction: column;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.column-options :deep(.el-checkbox) {
+  flex-shrink: 0;
+  margin-right: 0;
+}
+
+.run-main__filters {
+  width: 100%;
+  margin-top: 2px;
+  padding: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+}
+
+.filter-panel__title {
+  margin-bottom: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 16px;
+  padding: 5px 0;
+}
+
+.filter-row__label {
+  flex: 0 0 88px;
+  font-size: 14px;
+  line-height: 32px;
+  color: var(--el-text-color-regular);
+}
+
+.filter-options {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  gap: 20px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 4px;
+  background: var(--el-fill-color-lighter);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.filter-options::-webkit-scrollbar {
+  display: none;
+}
+
+.filter-options :deep(.el-checkbox) {
+  flex: 0 0 auto;
+  height: 32px;
+  margin-right: 0;
+}
+
+.filter-executor {
+  /* 保留最小宽度；宽度随已选标签增长，并优先占用行内剩余空间，空间不足时才换行。 */
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 240px;
+  max-width: 100%;
+}
+
+/* 多选输入框默认带有约 150px 的内在宽度，会撑出右侧空白；只保留一小段输入区。 */
+.filter-executor :deep(.el-select__input-wrapper) {
+  flex: 0 0 20px;
+  width: 20px;
+  min-width: 20px;
+}
+
+.tool-label {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+/* 与 UI 自动化“登录态管理”按钮一致：数量直接跟在按钮文字后，使用主色。 */
+.filter-count {
+  margin-left: 6px;
+  color: var(--el-color-primary);
+}
+
+.sort-order-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  /* gap: 2px; */
+  min-width: 30px;
+  margin-left: auto;
+}
+
+.sort-order-action {
+  width: 17px;
+  height: 20px;
+  padding: 0;
+  color: var(--el-text-color-regular);
+}
+
+.sort-order-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.sort-order-action :deep(.el-icon) {
+  width: 16px;
+  height: 16px;
+}
+
+/* 下拉菜单里的升/降序图标是实心图形，加粗描边让箭头和参考稿一样醒目。 */
+.sort-order-action :deep(.el-icon svg) {
+  stroke: currentColor;
+  stroke-width: 120;
+}
+
+.sort-order-action:hover,
+.sort-order-action:focus {
+  color: var(--el-text-color-regular);
+  background-color: transparent;
+}
+
+.sort-order-action.is-active,
+.sort-order-action.is-active:hover,
+.sort-order-action.is-active:focus {
+  color: var(--el-color-primary);
+}
+
+/* 菜单通过 teleport 挂到 body，必须用 popper-class + 全局选择器才能命中。 */
+:global(.execution-sort-popper.el-popper) {
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+}
+
+:global(.execution-sort-popper .el-popper__arrow) {
+  width: 12px;
+  height: 12px;
+}
+
+:global(.execution-sort-popper .execution-sort-menu) {
+  min-width: 180px;
+  padding: 6px 0;
+}
+
+:global(.execution-sort-popper .el-dropdown-menu__item) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 42px;
+  padding: 0 16px;
+  font-size: 14px;
+  color: var(--el-text-color-primary);
+}
+
+:global(.execution-sort-popper .el-dropdown-menu__item:not(.is-disabled):hover) {
+  color: var(--el-text-color-primary);
+  background-color: var(--el-fill-color-light);
+}
+
+:global(.execution-sort-popper .el-dropdown-menu__item.is-current-sort),
+:global(.execution-sort-popper .el-dropdown-menu__item.is-current-sort:hover) {
+  color: var(--el-color-primary);
 }
 
 .automation-summary {
@@ -1741,7 +2151,6 @@ onUnmounted(() => {
 }
 
 .tool-search { width: 168px; }
-.tool-select { width: 100px; }
 
 .run-main__table {
   flex: 1;
@@ -1795,6 +2204,11 @@ onUnmounted(() => {
   background: var(--el-bg-color) !important;
 }
 
+/* 表头和内容保持单行，避免长文案换行后在切换展示列时改变整张列表的行高。 */
+:deep(.execution-table .cell) {
+  white-space: nowrap;
+}
+
 /* 缩窄排序箭头占位，避免 Element Plus 默认 24px 宽度挤压表头文字。 */
 :deep(.execution-table .el-table__header .caret-wrapper) {
   width: 14px;
@@ -1806,6 +2220,8 @@ onUnmounted(() => {
 } */
 
 :deep(.execution-table .el-table__body tr) {
+  /* 执行结果标签略高于纯文字，统一行高以保持滚动位置稳定。 */
+  height: 42px;
   cursor: pointer;
 }
 
@@ -1962,6 +2378,9 @@ onUnmounted(() => {
 }
 
 .case-dialog-count {
+  flex: 0 0 auto;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
   color: var(--el-text-color-secondary);
   /* font-size: 13px; */
 }
@@ -2001,6 +2420,23 @@ onUnmounted(() => {
   min-height: 0;
 }
 
+.case-detail-loading {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-secondary);
+  pointer-events: none;
+}
+
 /* 出错时也保留原布局，覆盖提示并禁用旧用例，避免误改上一条结果。 */
 .case-detail-error {
   position: absolute;
@@ -2026,6 +2462,13 @@ onUnmounted(() => {
   min-height: 0;
   overflow-y: auto;
   padding: 22px 24px;
+}
+
+/* 长短用例切换时预留滚动条空间，并关闭浏览器滚动锚定，避免面板横移和自动跳滚。 */
+.case-information,
+.case-result-panel {
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
 }
 
 .last-execution-meta div {
@@ -2071,7 +2514,8 @@ onUnmounted(() => {
   border: 1px solid var(--el-border-color);
   border-radius: 4px !important;
   box-shadow: none !important;
-  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  /* 展示另一条用例的结果时直接呈现最终颜色，避免旧状态向新状态过渡闪烁。 */
+  transition: none;
 }
 
 :deep(.result-option--passed .el-radio-button__inner) {
@@ -2140,6 +2584,22 @@ onUnmounted(() => {
 }
 
 /* —— 响应式 —— */
+/* 中等宽度下压缩间距，保证执行结果 5 个选项仍能单行完整显示。 */
+@media (max-width: 1200px) {
+  .filter-row {
+    gap: 8px;
+  }
+
+  .filter-row__label {
+    flex-basis: 64px;
+  }
+
+  .filter-options {
+    gap: 6px;
+    padding: 0 4px;
+  }
+}
+
 @media (max-width: 768px) {
   .execution-detail {
     padding: 16px;
@@ -2164,6 +2624,7 @@ onUnmounted(() => {
     flex: 1 1 auto;
     width: auto;
   }
+
 
   .case-execution-layout {
     display: flex;
