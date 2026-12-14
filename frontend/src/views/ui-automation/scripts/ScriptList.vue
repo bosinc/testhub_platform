@@ -233,7 +233,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, View, Edit, Delete, VideoPlay, Clock, Upload, Search } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getTestCaseTreeNodes, getElementLibraryNodes, mergeStepElementOptions } from '@/utils/ui-automation'
+import { getTestCaseTreeNodes, buildElementPageOptions, getElementLibraryNodes, mergeStepElementOptions } from '@/utils/ui-automation'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
 
 import {
@@ -520,7 +520,7 @@ const editScript = async (script) => {
     let rawSteps = stepResponse.data.results || stepResponse.data
     // 元素和页面选项来自同一份完整树，空页面保留，虚拟未关联分组不参与写入。
     editorElements.value = getElementLibraryNodes(treeResponse.data, 'element')
-    editorPages.value = getElementLibraryNodes(treeResponse.data, 'page').map(({ id, name }) => ({ id, name }))
+    editorPages.value = buildElementPageOptions(treeResponse.data)
     if (!rawSteps.length) {
       await parseCode()
       return
@@ -551,6 +551,7 @@ const editScript = async (script) => {
         action_params: actionParams,
         id: step.id,
         element_id: element?.id || step.element_id || '',
+        element_group_id: element?.group_id ?? element?.group?.id ?? step.element_group_id ?? null,
         element_page: element?.page || '',
         locator_strategy: strategyName,
         locator_value: locator.value || element?.locator_value || '',
@@ -688,6 +689,7 @@ const parseCode = async () => {
       ...step, id: `parsed-${index}-${Date.now()}`, action_type: normalizeAction(step.action_type),
       description: localizeGeneratedStepDescription({ ...step, action_type: normalizeAction(step.action_type) }, t),
       element_id: step.element_id || step.target_element?.id || '',
+      element_group_id: step.target_element?.group_id ?? step.target_element?.group?.id ?? step.element_group_id ?? null,
       element_page: step.target_element?.page || '', target_element: step.target_element || null,
       locator_strategy: step.action_params?.locator?.strategy || step.target_element?.locator_strategy?.name?.toLowerCase() || 'role',
       locator_value: step.action_params?.locator?.value || '',

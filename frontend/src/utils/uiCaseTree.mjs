@@ -6,9 +6,9 @@ export function cloneCaseTree(nodes) {
   }))
 }
 
-export function canDropCaseTreeNode(source, target, position) {
+export function canDropCaseTreeNode(source, target, position, containerType = 'folder') {
   if (!source || !target || source.key === target.key) return false
-  if (position === 'inner' && target.type !== 'folder') return false
+  if (position === 'inner' && target.type !== containerType) return false
   // 拖到后代的前后也会造成循环，不能只限制“移入目录”。
   const pending = [...(source.children || [])]
   while (pending.length) {

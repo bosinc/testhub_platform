@@ -33,6 +33,8 @@ const props = defineProps({
   expandedKeys: { type: Array, required: true },
   disabled: Boolean,
   panelClass: String,
+  // 元素树的容器是页面，还需区分真实页面和固定的未关联分组。
+  canDrop: { type: Function, default: canDropCaseTreeNode },
   move: { type: Function, required: true }
 })
 const emit = defineEmits(['drag-start'])
@@ -49,7 +51,7 @@ const displayedNodes = computed(() => {
   return cloneCaseTree(props.nodes)
 })
 const allowDrop = (source, target, position) =>
-  !props.disabled && canDropCaseTreeNode(source.data, target.data, position)
+  !props.disabled && props.canDrop(source.data, target.data, position)
 const onDragStart = node => {
   sourceKey = node.data.key
   droppedOnNode = false

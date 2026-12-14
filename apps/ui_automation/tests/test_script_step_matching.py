@@ -110,7 +110,10 @@ class ScriptStepMatchingTests(TestCase):
     def save_unmatched_steps(self, pages):
         steps, _ = self.parse(['page.get_by_placeholder("Email").fill("demo")'] * len(pages))
         for step, page in zip(steps, pages):
-            step['element_page'] = page
+            if isinstance(page, dict):
+                step.update(element_page=page.get('name', ''), element_group_id=page.get('id'))
+            else:
+                step['element_page'] = page
         response = self.client.put(
             f'/api/ui-automation/test-scripts/{self.script.pk}/editor/',
             {
@@ -170,5 +173,27 @@ class ScriptStepMatchingTests(TestCase):
         ElementGroup.objects.create(project=other, name='Foreign page')
         response = self.save_unmatched_steps(['Foreign page'])
         self.assertEqual(response.status_code, 400)
+        self.assertFalse(Element.objects.exists())
+        self.assertFalse(self.script.steps.exists())
+
+    def test_page_id_disambiguates_same_named_groups_when_saving_editor_steps(self):
+        first_parent = ElementGroup.objects.create(project=self.project, name='Account')
+        second_parent = ElementGroup.objects.create(project=self.project, name='Orders')
+        ElementGroup.objects.create(project=self.project, name='Login', parent_group=first_parent)
+        selected = ElementGroup.objects.create(project=self.project, name='Login', parent_group=second_parent)
+
+        response = self.save_unmatched_steps([{'name': 'Login', 'id': selected.pk}])
+
+        self.assertEqual(response.status_code, 200, response.data)
+        element = Element.objects.get(project=self.project, locator_value='Email')
+        self.assertEqual(element.group_id, selected.pk)
+
+    def test_foreign_page_id_is_rejected_without_partial_save(self):
+        other = UiProject.objects.create(name='Other project', owner=self.user)
+        foreign = ElementGroup.objects.create(project=other, name='Login')
+
+        response = self.save_unmatched_steps([{'name': 'Login', 'id': foreign.pk}])
+
+        self.assertEqual(response.status_code, 400, response.data)
         self.assertFalse(Element.objects.exists())
         self.assertFalse(self.script.steps.exists())

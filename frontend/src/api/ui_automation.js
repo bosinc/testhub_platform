@@ -561,6 +561,15 @@ export function getElementTree(params) {
   })
 }
 
+// 以节点 key 和相对位置移动页面或元素，由服务端同步归属和顺序。
+export function moveElementTreeNode(data) {
+  return request({
+    url: '/ui-automation/elements/tree/move/',
+    method: 'post',
+    data
+  })
+}
+
 export function addBackupLocator(id, data) {
   return request({
     url: `/ui-automation/elements/${id}/add_backup_locator/`,

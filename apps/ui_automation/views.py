@@ -50,7 +50,7 @@ from .serializers import (
     validate_test_case_step_data,
 )
 from .steps import prepare_steps, prepare_step_ops, save_steps, step_data
-from . import case_tree
+from . import case_tree, element_tree
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
 from apps.core.notification_templates import render_notification, render_text
@@ -140,7 +140,8 @@ def _element_metadata(action, locator):
     return element_type, name[:200]
 
 
-def _resolve_element(project, user, action, locator, strategies, element_page=''):
+def _resolve_element(project, user, action, locator, strategies, element_page='', element_group_id=None,
+                     group_id_provided=False):
     """按项目、定位策略和值复用元素；不存在时自动创建元素库记录。"""
     if not locator or not locator.get('value'):
         return None
@@ -166,14 +167,23 @@ def _resolve_element(project, user, action, locator, strategies, element_page=''
     # 手动选择页面时仅复用该页面下的元素，避免同一定位器被归入其他页面。
     selected_page = str(element_page or '').strip()
     selected_group = None
-    if selected_page:
+    if group_id_provided and element_group_id is not None:
+        try:
+            group_id = int(element_group_id)
+        except (TypeError, ValueError):
+            raise ValidationError({'element_group_id': '所选页面 ID 无效'})
+        selected_group = ElementGroup.objects.filter(project=project, pk=group_id).first()
+        if selected_group is None:
+            raise ValidationError({'element_group_id': '所选页面不存在或不属于当前项目'})
+        elements = elements.filter(group=selected_group)
+    elif group_id_provided or not selected_page:
+        # 显式空 ID 表示未关联页面，不从同名页面猜测分组。
+        elements = elements.filter(group__isnull=True, page='')
+    else:
         selected_group = ElementGroup.objects.filter(project=project, name=selected_page).order_by('id').first()
         if selected_group is None:
             raise ValidationError({'element_page': '所选页面不存在或不属于当前项目'})
         elements = elements.filter(group=selected_group)
-    else:
-        # 未选页面只复用未关联页面的记录，避免沿用同定位器在其他页面下的归属。
-        elements = elements.filter(group__isnull=True, page='')
     element = elements.first()
     if element:
         return element
@@ -395,6 +405,18 @@ class LocatorStrategyViewSet(viewsets.ModelViewSet):
     ordering = ['id']
 
 
+def _tree_move_project(request):
+    """两种 UI 树的移动入口统一校验项目范围，节点归属由对应树在锁内校验。"""
+    if not isinstance(request.data, dict):
+        raise ValidationError({'detail': '无效的移动请求'})
+    project_id = str(request.data.get('project', ''))
+    if not re.fullmatch(r'[0-9]{1,19}', project_id) or not 0 < int(project_id) <= 9223372036854775807:
+        raise ValidationError({'project': '需要指定有效的项目ID'})
+    return get_object_or_404(UiProject.objects.filter(
+        models.Q(owner=request.user) | models.Q(members=request.user),
+    ).distinct(), pk=project_id)
+
+
 class ElementViewSet(viewsets.ModelViewSet):
     queryset = Element.objects.all()
     permission_classes = [IsAuthenticated]
@@ -407,7 +429,7 @@ class ElementViewSet(viewsets.ModelViewSet):
         # 所有列表默认使用轻量响应，只有详情需要完整关联信息。
         if self.action == 'list':
             return ElementListSerializer
-        if self.action == 'tree':
+        if self.action in ('tree', 'move_tree_node'):
             return ElementTreeSerializer
         if self.action == 'retrieve':
             return ElementEnhancedSerializer
@@ -420,7 +442,7 @@ class ElementViewSet(viewsets.ModelViewSet):
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         queryset = Element.objects.filter(project__in=accessible_projects).order_by('page', 'order', 'name', 'id')
-        if self.action == 'tree':
+        if self.action in ('tree', 'move_tree_node'):
             # 树只读取展示、排序和步骤选取所需字段，不加载描述、引用统计或详情关联。
             return queryset.select_related('locator_strategy').only(
                 'id', 'name', 'element_type', 'locator_strategy_id', 'locator_strategy__name',
@@ -497,9 +519,24 @@ class ElementViewSet(viewsets.ModelViewSet):
         project_id = request.query_params.get('project', '')
         if not re.fullmatch(r'[0-9]{1,19}', project_id) or not 0 < int(project_id) <= 9223372036854775807:
             raise ValidationError({'project': '需要指定有效的项目ID'})
+        return Response(self._build_tree(project_id))
 
+    @action(detail=False, methods=['post'], url_path='tree/move')
+    def move_tree_node(self, request):
+        """一次返回保存后的树，避免前端自行推算虚拟分组的增删和混排顺序。"""
+        project = _tree_move_project(request)
+        node, parent_id = element_tree.move_node(project.pk, request.data)
+        if isinstance(node, Element):
+            # 一次拖拽只记录被移动的元素，不为同级序号调整逐条写编辑记录。
+            log_operation('edit', 'element', node.pk, node.name, request.user, description=f'移动元素「{node.name}」')
+        return Response({
+            'key': request.data['source'], 'parent': parent_id, 'sort_order': node.order,
+            'tree': self._build_tree(project.pk),
+        })
+
+    def _build_tree(self, project_id):
         accessible_projects = UiProject.objects.filter(
-            models.Q(owner=request.user) | models.Q(members=request.user)
+            models.Q(owner=self.request.user) | models.Q(members=self.request.user)
         )
         groups = ElementGroup.objects.filter(
             project_id=project_id, project__in=accessible_projects,
@@ -533,7 +570,7 @@ class ElementViewSet(viewsets.ModelViewSet):
             (parent['children'] if parent else roots).append(node)
 
         unassigned = []
-        elements = self.get_queryset().filter(project_id=project_id).order_by('page', 'order', 'id')
+        elements = self.get_queryset().filter(project_id=project_id).order_by('order', 'page', 'id')
         for node in self.get_serializer(elements, many=True).data:
             parent = group_nodes.get(node['group_id'])
             if parent:
@@ -542,13 +579,16 @@ class ElementViewSet(viewsets.ModelViewSet):
                 # 未分组或分组失效的元素统一保留，不能暴露其他项目的分组主键。
                 node['group_id'] = None
                 unassigned.append(node)
+        # 稳定排序：序号相同沿用各自查询顺序，子页面排在元素前面。
+        for group in group_nodes.values():
+            group['children'].sort(key=lambda child: child['order'])
         if unassigned:
             roots.insert(0, {
                 'key': 'group:unassigned', 'id': 'unassigned', 'type': 'page',
                 'name': '未关联页面', 'parent_group': None, 'order': 0,
                 'synthetic': True, 'children': unassigned,
             })
-        return Response(roots)
+        return roots
 
     @action(detail=True, methods=['post'])
     def add_backup_locator(self, request, pk=None):
@@ -1029,7 +1069,9 @@ class TestScriptViewSet(viewsets.ModelViewSet):
                     if element is None and locator.get('value'):
                         element = _resolve_element(
                             script.project, request.user, data.get('action_type'), locator,
-                            strategies, element_page=data.get('element_page')
+                            strategies, element_page=data.get('element_page'),
+                            element_group_id=data.get('element_group_id'),
+                            group_id_provided='element_group_id' in data,
                         )
                     action = str(data.get('action_type') or '').strip()
                     if action == 'storageState':
@@ -1897,12 +1939,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='tree/move')
     def move_tree_node(self, request):
         """以节点和锚点表达移动意图，服务端在项目锁内计算最终顺序。"""
-        project_id = str(request.data.get('project', ''))
-        if not re.fullmatch(r'[0-9]{1,19}', project_id) or not 0 < int(project_id) <= 9223372036854775807:
-            raise ValidationError({'project': '需要指定有效的项目ID'})
-        project = get_object_or_404(UiProject.objects.filter(
-            models.Q(owner=request.user) | models.Q(members=request.user),
-        ).distinct(), pk=project_id)
+        project = _tree_move_project(request)
         node = case_tree.move_node(
             project.pk, request.data.get('source'), request.data.get('target'), request.data.get('position'),
         )

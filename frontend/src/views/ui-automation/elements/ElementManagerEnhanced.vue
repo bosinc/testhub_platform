@@ -25,7 +25,7 @@
                 <el-icon><Search /></el-icon>
               </template>
             </el-input>
-            <el-button type="primary" size="small" @click="showCreatePageDialog = true" :title="$t('uiAutomation.element.createPage')">
+            <el-button type="primary" size="small" :disabled="treeMoveLoading" @click="showCreatePageDialog = true" :title="$t('uiAutomation.element.createPage')">
               <el-icon><Folder /></el-icon>
             </el-button>
             <el-button type="success" size="small" @click="createEmptyElement" :title="$t('uiAutomation.element.addElement')">
@@ -34,24 +34,24 @@
           </div>
         </div>
 
-        <div class="page-tree" v-loading="treeLoading">
-          <el-tree
+          <SortableResourceTree
             ref="treeRef"
             :key="treeKey"
-            :data="visibleTreeData"
-            :props="treeProps"
-            node-key="key"
-            :expand-on-click-node="false"
-            :default-expanded-keys="expandedKeys"
-            :empty-text="hasElementSearch ? $t('uiAutomation.element.treeNoResults') : $t('uiAutomation.common.noData')"
-            draggable
+            panel-class="page-tree"
+            v-loading="treeLoading || treeMoveLoading"
+            :nodes="visibleTreeData"
+            :expanded-keys="expandedKeys"
+            :disabled="!canDragElementTree"
+            :move="persistElementTreeMove"
+            :can-drop="canDropElementTreeNode"
             :allow-drag="allowTreeDrag"
-            :allow-drop="allowTreeDrop"
+            :expand-on-click-node="false"
+            :empty-text="hasElementSearch ? $t('uiAutomation.element.treeNoResults') : $t('uiAutomation.common.noData')"
+            @drag-start="showContextMenu = false"
             @node-click="onNodeClick"
             @node-contextmenu="onNodeRightClick"
             @node-expand="onNodeExpand"
             @node-collapse="onNodeCollapse"
-            @node-drop="onNodeDrop"
           >
             <template #default="{ node, data }">
               <div class="tree-node">
@@ -90,8 +90,7 @@
                 </span>
               </div>
             </template>
-          </el-tree>
-        </div>
+          </SortableResourceTree>
           </div>
         </template>
 
@@ -136,7 +135,7 @@
                   <span class="usage-count">{{ selectedElement.usage_count ?? 0 }}</span>
                 </el-form-item>
                 <el-form-item>
-                  <el-button type="primary" @click="saveElement" :loading="saving" ref="saveButtonRef">
+                  <el-button type="primary" @click="saveElement" :disabled="treeMoveLoading" :loading="saving" ref="saveButtonRef">
                     {{ $t('uiAutomation.common.save') }}
                   </el-button>
                 </el-form-item>
@@ -150,14 +149,14 @@
               <el-row :gutter="20">
                 <el-col :span="12">
                   <el-form-item :label="$t('uiAutomation.element.page')">
-                    <el-select v-model="selectedElement.page" :placeholder="$t('uiAutomation.element.selectPage')">
-                      <el-option
-                        v-for="page in pages"
-                        :key="page.id"
-                        :label="page.name"
-                        :value="page.name"
-                      />
-                    </el-select>
+                    <ElementPageSelect
+                      v-model="selectedElement.group_id"
+                      :options="pageOptions"
+                      :disabled="treeMoveLoading || saving"
+                      :placeholder="$t('uiAutomation.element.selectPage')"
+                      style="width: 100%"
+                      @change="(_, name) => selectedElement.page = name"
+                    />
                   </el-form-item>
                 </el-col>
                 <el-col :span="12">
@@ -308,10 +307,12 @@
 
 <script setup>
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
-import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
+import SortableResourceTree from '@/components/SortableResourceTree.vue'
+import ElementPageSelect from '@/components/ui-automation/ElementPageSelect.vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
 import { useI18n } from 'vue-i18n'
-import { filterElementTree, getElementLibraryNodes } from '@/utils/ui-automation'
+import { buildElementPageOptions, canDropElementTreeNode, filterElementTree, getElementLibraryNodes } from '@/utils/ui-automation'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Plus, FolderAdd, Document, Search, Edit, Delete,
@@ -325,6 +326,7 @@ import {
   updateElement,
   deleteElement,
   getElementTree,
+  moveElementTreeNode,
   getElementGroupDetail,
   createElementGroup,
   updateElementGroup,
@@ -345,9 +347,15 @@ useRememberedProject(selectedProject, projects)
 const pages = ref([])
 const locatorStrategies = ref([])
 const treeData = ref([])
+// 使用完整树，左侧的元素搜索不应限制表单可选的页面。
+const pageOptions = computed(() => buildElementPageOptions(treeData.value))
 const searchKeyword = ref('')
 const treeLoading = ref(true)
+const treeMoveLoading = ref(false)
+const detailLoading = ref(false)
 let elementTreeRequestId = 0
+let elementDetailRequestId = 0
+let treeProjectGeneration = 0
 const selectedElement = ref(null)
 const expandedKeys = ref([])
 const treeKey = ref(0) // 用于强制重新渲染树组件
@@ -384,18 +392,12 @@ const editPageForm = reactive({
   parent_page: null
 })
 
-// 树形组件配置
-const treeProps = {
-  children: 'children',
-  label: 'name'
-}
-
 // 搜索只过滤展示树，原始树仍用于拖拽排序、复制及详情编辑。
 const hasElementSearch = computed(() => Boolean(searchKeyword.value.trim()))
 const visibleTreeData = computed(() => filterElementTree(treeData.value, searchKeyword.value))
 
 // 搜索命中深层元素时展开其所在页面/分组，保证结果可见。
-watch(visibleTreeData, async (tree) => {
+watch(visibleTreeData, tree => {
   if (!hasElementSearch.value) return
   const pageKeys = []
   const collect = nodes => nodes.forEach(node => {
@@ -404,8 +406,7 @@ watch(visibleTreeData, async (tree) => {
     collect(node.children || [])
   })
   collect(tree)
-  await nextTick()
-  pageKeys.forEach(key => treeRef.value?.getNode(key)?.expand())
+  expandedKeys.value = [...new Set([...expandedKeys.value, ...pageKeys])]
 })
 
 // 表单验证规则
@@ -620,6 +621,19 @@ const loadLocatorStrategies = async () => {
   }
 }
 
+const setElementTree = (data) => {
+  const hadUnassigned = treeData.value.some(node => node.synthetic)
+  treeData.value = data
+  pages.value = getElementLibraryNodes(data, 'page')
+  const pageKeys = new Set(pages.value.map(page => page.key))
+  // 虚拟分组首次出现时展开；之后尊重用户的折叠状态，不将它加入表单选项。
+  if (data.some(node => node.synthetic)) {
+    pageKeys.add('group:unassigned')
+    if (!hadUnassigned) expandedKeys.value.push('group:unassigned')
+  }
+  expandedKeys.value = expandedKeys.value.filter(key => pageKeys.has(key))
+}
+
 const loadElementTree = async () => {
   const requestId = ++elementTreeRequestId
   const requestedProject = selectedProject.value
@@ -634,17 +648,11 @@ const loadElementTree = async () => {
   try {
     const { data } = await getElementTree({ project: requestedProject })
     if (requestId !== elementTreeRequestId || String(selectedProject.value) !== String(requestedProject)) return
-    treeData.value = data
-    pages.value = getElementLibraryNodes(data, 'page')
-    const pageKeys = new Set(getElementLibraryNodes(data, 'page').map(page => page.key))
-    expandedKeys.value = expandedKeys.value.filter(key => pageKeys.has(key))
-    // 未关联分组由服务端提供，默认展开，且不会进入可编辑分组下拉选项。
-    if (data.some(node => node.synthetic)) expandedKeys.value.push('group:unassigned')
+    setElementTree(data)
   } catch (error) {
     if (requestId !== elementTreeRequestId) return
+    // 同项目刷新失败时保留上次已确认的树，拖拽组件会丢弃临时副本。
     console.error('获取元素树失败:', error)
-    treeData.value = []
-    pages.value = []
   } finally {
     if (requestId === elementTreeRequestId) treeLoading.value = false
   }
@@ -652,6 +660,12 @@ const loadElementTree = async () => {
 
 // 项目切换
 const onProjectChange = async () => {
+  treeProjectGeneration++
+  elementDetailRequestId++
+  detailLoading.value = false
+  treeMoveLoading.value = false
+  showContextMenu.value = false
+  setElementTree([])
   selectedElement.value = null
   suggestions.value = []
   searchKeyword.value = ''
@@ -678,9 +692,12 @@ const onProjectChange = async () => {
 
 // 创建空元素
 const createEmptyElement = () => {
+  elementDetailRequestId++
+  detailLoading.value = false
   selectedElement.value = {
     name: '',
     element_type: 'BUTTON',
+    group_id: null,
     page: '',
     component_name: '',
     locator_strategy_id: null, // 使用null而不是空字符串
@@ -766,22 +783,30 @@ const createPage = async () => {
   }
 }
 
+// 详情接口返回嵌套的 group，树选择器和写入接口使用同一个数值 ID。
+const setElementDetail = data => {
+  selectedElement.value = {
+    ...data,
+    group_id: data.group?.id ?? data.group_id ?? null,
+    locator_options: data.locator_options || {},
+    locator_options_json: JSON.stringify(data.locator_options || {}, null, 2)
+  }
+  formKey.value += 1
+}
+
 // 节点点击
 const onNodeClick = async (data) => {
   if (data.type === 'element') {
+    const requestId = ++elementDetailRequestId
+    detailLoading.value = true
     try {
       const response = await getElementDetail(data.id)
-      selectedElement.value = {
-        ...response.data,
-        locator_options: response.data.locator_options || {},
-        locator_options_json: JSON.stringify(response.data.locator_options || {}, null, 2)
-      }
-
-      // 强制刷新表单，确保下拉框正确显示
-      formKey.value += 1
-      console.log('点击节点时formKey更新为:', formKey.value)
+      if (requestId !== elementDetailRequestId) return
+      setElementDetail(response.data)
     } catch (error) {
       console.error('获取元素详情失败:', error)
+    } finally {
+      if (requestId === elementDetailRequestId) detailLoading.value = false
     }
   }
 }
@@ -800,61 +825,44 @@ const validateLocatorOptions = () => {
   }
 }
 
-// 搜索结果中的节点是展示副本，不能在搜索状态下拖拽排序。
-const allowTreeDrag = (node) => !hasElementSearch.value && node.data?.type === 'element'
+// 过滤结果缺少部分同级节点；详情、保存及移动请求进行中也不能开始新拖拽。
+const canDragElementTree = computed(() => Boolean(selectedProject.value) && !hasElementSearch.value &&
+  !treeLoading.value && !treeMoveLoading.value && !detailLoading.value && !saving.value)
+const allowTreeDrag = node => canDragElementTree.value && !node.data.synthetic
 
-const allowTreeDrop = (draggingNode, dropNode, dropType) => {
-  if (dropNode.data?.type === 'page') return dropType === 'inner'
-  return dropNode.data?.type === 'element' && ['before', 'after'].includes(dropType)
+const syncMovedElement = source => {
+  const selected = selectedElement.value
+  if (!selected?.id || source !== `element:${selected.id}`) return
+  const moved = getElementLibraryNodes(treeData.value, 'element').find(node => node.key === source)
+  if (!moved || moved.group_id === (selected.group?.id ?? null)) return
+  // 仅同步实际变化的归属，不能用树的轻量字段覆盖正在编辑的表单。
+  selected.group = moved.group_id == null ? null : { id: moved.group_id, name: moved.page }
+  selected.group_id = moved.group_id
+  selected.page = moved.page
 }
 
-const getPageNodeForElement = (node) => {
-  let current = node
-  while (current && current.data?.type !== 'page') current = current.parent
-  return current?.data?.type === 'page' ? current.data : null
-}
-
-const saveTreeElementOrders = async () => {
-  const updates = []
-  const collect = (nodes) => {
-    nodes.forEach(page => {
-      if (page.type !== 'page') return
-      page.children
-        ?.filter(child => child.type === 'element')
-        .forEach((element, index) => {
-          const targetGroupId = page.id === 'unassigned' ? null : page.id
-          const targetPage = page.id === 'unassigned' ? '' : page.name
-          if (element.order !== index || element.group_id !== targetGroupId || element.page !== targetPage) {
-            updates.push(updateElement(element.id, {
-              order: index,
-              group_id: targetGroupId,
-              page: targetPage,
-              project_id: selectedProject.value
-            }))
-          }
-        })
-      collect(page.children?.filter(child => child.type === 'page') || [])
-    })
-  }
-
-  collect(treeData.value)
-  await Promise.all(updates)
-}
-
-const onNodeDrop = async (draggingNode, dropNode) => {
-  const targetPage = getPageNodeForElement(dropNode)
-  if (!targetPage) return
-
+const persistElementTreeMove = async (source, target, position) => {
+  const project = selectedProject.value
+  const generation = treeProjectGeneration
+  const isCurrentProject = () => generation === treeProjectGeneration && project === selectedProject.value
+  treeMoveLoading.value = true
   try {
-    await saveTreeElementOrders()
+    const { data } = await moveElementTreeNode({ project, source, target, position })
+    if (!isCurrentProject()) return
+    setElementTree(data.tree)
+    syncMovedElement(source)
+    if (data.parent !== null || source.startsWith('element:')) {
+      onNodeExpand({ key: `group:${data.parent ?? 'unassigned'}` })
+    }
     ElMessage.success(t('uiAutomation.element.messages.orderSaveSuccess'))
-    await loadElementTree()
-    treeKey.value += 1
   } catch (error) {
-    console.error('保存元素排序失败:', error)
-    ElMessage.error(t('uiAutomation.element.messages.orderSaveFailed'))
+    if (!isCurrentProject()) return
+    ElMessage.error(error.response?.data?.detail || t('uiAutomation.element.messages.orderSaveFailed'))
+    // 断网前移动可能已提交，重新读取服务端确认实际归属。
     await loadElementTree()
-    treeKey.value += 1
+    if (isCurrentProject()) syncMovedElement(source)
+  } finally {
+    if (isCurrentProject()) treeMoveLoading.value = false
   }
 }
 
@@ -975,163 +983,39 @@ const saveElement = async () => {
 
   try {
     saving.value = true
-    console.log('=== 保存元素调试 ===')
-    console.log('当前选中的元素:', selectedElement.value)
-
-    if (selectedElement.value.id) {
-      // 更新元素 - 构建正确的API数据格式
-      const elementUpdateData = {
-        name: selectedElement.value.name,
-        element_type: selectedElement.value.element_type,
-        page: selectedElement.value.page,
-        component_name: selectedElement.value.component_name,
-        description: selectedElement.value.description,
-        locator_strategy_id: selectedElement.value.locator_strategy_id,
-        locator_value: selectedElement.value.locator_value,
-        locator_options: selectedElement.value.locator_options || {},
-        wait_timeout: selectedElement.value.wait_timeout,
-        force_action: selectedElement.value.force_action,
-        project_id: selectedProject.value
-      }
-
-      // 如果元素有分组（页面），确保传递正确的 group_id
-      if (selectedElement.value.page) {
-        console.log('更新元素 - 元素关联页面名称:', selectedElement.value.page)
-
-        // 通过遍历树形结构查找对应的页面ID
-        const findPageIdByName = (nodes, pageName) => {
-          for (const node of nodes) {
-            if (node.type === 'page' && !node.synthetic && node.name === pageName) {
-              return node.id
-            }
-            if (node.children) {
-              const foundId = findPageIdByName(node.children, pageName)
-              if (foundId) return foundId
-            }
-          }
-          return null
-        }
-
-        const pageId = findPageIdByName(treeData.value, selectedElement.value.page)
-        if (pageId) {
-          elementUpdateData.group_id = pageId
-        }
-      }
-
-      console.log('更新元素数据:', elementUpdateData)
-      await updateElement(selectedElement.value.id, elementUpdateData)
-
-      // 重新获取完整的元素详情以确保所有关联字段正确显示
-      const detailResponse = await getElementDetail(selectedElement.value.id)
-      selectedElement.value = { ...detailResponse.data, locator_options_json: JSON.stringify(detailResponse.data.locator_options || {}, null, 2) }
-      console.log('更新后获取到完整元素详情:', selectedElement.value)
-      console.log('locator_strategy_id值:', selectedElement.value.locator_strategy_id, '类型:', typeof selectedElement.value.locator_strategy_id)
-      console.log('locator_strategy对象:', selectedElement.value.locator_strategy)
-      console.log('当前locatorStrategies:', locatorStrategies.value)
-      console.log('locatorStrategies中是否包含id=' + selectedElement.value.locator_strategy_id + ':',
-        locatorStrategies.value.find(s => s.id === selectedElement.value.locator_strategy_id))
-
-      // 强制刷新表单，确保下拉框正确显示
-      formKey.value += 1
-      console.log('formKey更新为:', formKey.value)
-
-      // 使用nextTick确保DOM更新
-      await nextTick()
-      console.log('DOM已更新，当前下拉框绑定值:', selectedElement.value.locator_strategy_id)
-
-      ElMessage.success(t('uiAutomation.element.messages.saveSuccess'))
-    } else {
-      // 创建元素
-      // 确保传递正确的字段名 project_id 而不是 project
-      const elementData = {
-        ...selectedElement.value,
-        locator_options: selectedElement.value.locator_options || {},
-        project_id: selectedProject.value
-      }
-
-      // 如果元素有分组（页面），确保传递 group_id
-      if (selectedElement.value.page) {
-        console.log('元素关联页面名称:', selectedElement.value.page)
-        console.log('当前treeData结构:', treeData.value)
-
-        // 通过遍历树形结构查找对应的页面ID
-        const findPageIdByName = (nodes, pageName) => {
-          console.log(`在 ${nodes.length} 个节点中查找页面名称: ${pageName}`)
-          for (const node of nodes) {
-            console.log(`检查节点: ${node.name} (ID: ${node.id}, type: ${node.type})`)
-            if (node.type === 'page' && !node.synthetic && node.name === pageName) {
-              console.log(`找到页面! ID: ${node.id}`)
-              return node.id
-            }
-            if (node.children) {
-              console.log(`检查子节点:`, node.children.map(c => c.name))
-              const foundId = findPageIdByName(node.children, pageName)
-              if (foundId) return foundId
-            }
-          }
-          console.log('未找到页面')
-          return null
-        }
-
-        const pageId = findPageIdByName(treeData.value, selectedElement.value.page)
-        console.log('找到的页面ID:', pageId)
-
-        if (pageId) {
-          elementData.group_id = pageId
-          console.log('设置group_id为:', pageId)
-        }
-      }
-
-      console.log('创建元素的数据:', elementData)
-      const response = await createElement(elementData)
-      console.log('创建响应:', response)
-
-      // 重新获取完整的元素详情以确保所有关联字段正确显示
-      const detailResponse = await getElementDetail(response.data.id)
-      selectedElement.value = { ...detailResponse.data, locator_options_json: JSON.stringify(detailResponse.data.locator_options || {}, null, 2) }
-      console.log('获取到完整元素详情:', selectedElement.value)
-      console.log('locator_strategy_id值:', selectedElement.value.locator_strategy_id, '类型:', typeof selectedElement.value.locator_strategy_id)
-      console.log('locator_strategy对象:', selectedElement.value.locator_strategy)
-      console.log('当前locatorStrategies:', locatorStrategies.value)
-      console.log('locatorStrategies中是否包含id=' + selectedElement.value.locator_strategy_id + ':',
-        locatorStrategies.value.find(s => s.id === selectedElement.value.locator_strategy_id))
-      console.log('el-select绑定的值:', selectedElement.value.locator_strategy_id)
-
-      // 强制刷新表单，确保下拉框正确显示
-      formKey.value += 1
-      console.log('formKey更新为:', formKey.value)
-
-      // 使用nextTick确保DOM更新
-      await nextTick()
-      console.log('DOM已更新，当前下拉框绑定值:', selectedElement.value.locator_strategy_id)
-
-      ElMessage.success(t('uiAutomation.element.messages.createSuccess'))
+    const element = selectedElement.value
+    const generation = treeProjectGeneration
+    // 新建和编辑均按 ID 提交；清空时必须显式传 null，避免后端按页面名重新分组。
+    const payload = {
+      project_id: selectedProject.value,
+      group_id: element.group_id ?? null,
+      page: element.page,
+      name: element.name,
+      element_type: element.element_type,
+      component_name: element.component_name,
+      description: element.description,
+      locator_strategy_id: element.locator_strategy_id,
+      locator_value: element.locator_value,
+      locator_options: element.locator_options || {},
+      wait_timeout: element.wait_timeout,
+      force_action: element.force_action
     }
-
-    // 重新加载树
-    console.log('开始重新加载元素树...')
+    const response = element.id ? await updateElement(element.id, payload) : await createElement(payload)
+    if (generation !== treeProjectGeneration) return
+    const { data } = await getElementDetail(element.id ?? response.data.id)
+    if (generation !== treeProjectGeneration) return
+    if (selectedElement.value === element) setElementDetail(data)
+    ElMessage.success(t(element.id ? 'uiAutomation.element.messages.saveSuccess' : 'uiAutomation.element.messages.createSuccess'))
     await loadElementTree()
-    console.log('元素树重新加载完成')
-
-    // 强制重新渲染树组件
+    if (generation !== treeProjectGeneration) return
+    // 选择深层页面后，左侧树也展开到该页面。
+    const byId = new Map(pages.value.map(page => [page.id, page]))
+    let page = byId.get(data.group?.id ?? data.group_id)
+    while (page) {
+      onNodeExpand(page)
+      page = byId.get(page.parent_group)
+    }
     treeKey.value += 1
-    console.log('树组件key更新为:', treeKey.value)
-
-    // 强制触发Vue更新和树组件刷新
-    nextTick(() => {
-      console.log('nextTick - 检查treeData:', treeData.value)
-      console.log('treeRef:', treeRef.value)
-
-      // 展开新创建元素所在的页面节点
-      if (selectedElement.value && selectedElement.value.group_id) {
-        console.log('展开元素所在页面:', selectedElement.value.group_id)
-        if (!expandedKeys.value.includes(`group:${selectedElement.value.group_id}`)) {
-          expandedKeys.value.push(`group:${selectedElement.value.group_id}`)
-        }
-      }
-
-      console.log('树数据更新完成，当前expandedKeys:', expandedKeys.value)
-    })
   } catch (error) {
     console.error('保存元素失败:', error)
     ElMessage.error(t('uiAutomation.element.messages.saveFailed') + ': ' + (error.response?.data?.message || error.message || t('uiAutomation.messages.error.unknown')))
@@ -1269,12 +1153,7 @@ const editNode = async () => {
     // 编辑元素 - 通过API获取完整的元素详情，避免使用树节点的复杂数据
     try {
       const response = await getElementDetail(rightClickedNode.value.id)
-      selectedElement.value = response.data
-      console.log('Set selected element for editing via API:', selectedElement.value)
-
-      // 强制刷新表单，确保下拉框正确显示
-      formKey.value += 1
-      console.log('编辑时formKey更新为:', formKey.value)
+      setElementDetail(response.data)
     } catch (error) {
       console.error('获取元素详情失败:', error)
       ElMessage.error(t('uiAutomation.element.messages.getDetailFailed'))

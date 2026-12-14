@@ -35,12 +35,18 @@
             <el-select v-if="element.action_type === 'storageState'" v-model="element.action_params.operation" size="default" :placeholder="t('uiAutomation.stepEditor.operation')" @change="emitSteps">
               <el-option :label="t('uiAutomation.common.save')" value="save" /><el-option :label="t('uiAutomation.stepEditor.switchStorageState')" value="switch" /><el-option :label="t('uiAutomation.stepEditor.clearStorageState')" value="clear" />
             </el-select>
-            <el-select v-if="needsElement(element) && pages.length" v-model="element.element_page" class="page-selector" size="default" clearable :placeholder="t('uiAutomation.stepEditor.page')" @change="onPageChange(element)">
-              <el-option v-for="page in pages" :key="page.id" :label="page.name" :value="page.name" />
-            </el-select>
+            <ElementPageSelect
+              v-if="needsElement(element) && pages.length"
+              :model-value="getStepPageId(element)"
+              :options="pages"
+              class="page-selector"
+              size="default"
+              :placeholder="t('uiAutomation.stepEditor.page')"
+              @change="(id, name) => onPageChange(element, id, name)"
+            />
             <el-select
               v-if="needsElement(element)"
-              v-model="element.element_id"
+              :model-value="element.element_id"
               class="element-selector"
               size="default"
               filterable
@@ -52,7 +58,7 @@
               :placeholder="t('uiAutomation.testCase.selectElement')"
               :remote-method="keyword => emit('search-elements', { step: element, keyword })"
               @visible-change="visible => onElementSelectorVisible(element, visible)"
-              @change="onElementChange(element)"
+              @change="id => onElementChange(element, id)"
             >
               <el-option v-for="item in getElementsForStep(element)" :key="item.id" :label="elementOptionLabel(item)" :value="item.id" />
             </el-select>
@@ -130,6 +136,8 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import draggable from 'vuedraggable'
 import { Rank, MagicStick, ArrowDown, ArrowUp } from '@element-plus/icons-vue'
+import ElementPageSelect from './ElementPageSelect.vue'
+import { getElementPageId } from '@/utils/ui-automation'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -176,17 +184,22 @@ const elementsById = computed(() => new Map(props.elements.map(item => [String(i
 const elementsByPage = computed(() => {
   const groups = new Map()
   props.elements.forEach(item => {
-    if (!groups.has(item.page)) groups.set(item.page, [])
-    groups.get(item.page).push(item)
+    const id = getElementPageId(item)
+    const key = id == null ? null : String(id)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(item)
   })
   return groups
 })
 // 按 ID 从实际候选项中查找已选元素，标签由 el-select 匹配 el-option 后生成。
 const selectedElement = step => elementsById.value.get(String(step.element_id))
+// 步骤详情可能先于元素树返回，始终从最新的元素记录回显所属页面。
+const getStepPageId = step => getElementPageId(selectedElement(step) || step.target_element, step.element_group_id)
 const getElementsForStep = step => {
   const selected = selectedElement(step)
   if (activeElementStep.value !== getStepKey(step)) return selected ? [selected] : []
-  const elements = step.element_page ? elementsByPage.value.get(step.element_page) || [] : props.elements
+  const pageId = getStepPageId(step)
+  const elements = pageId == null ? props.elements : elementsByPage.value.get(String(pageId)) || []
   return selected && !elements.includes(selected) ? [selected, ...elements] : elements
 }
 const onElementSelectorVisible = (step, visible) => {
@@ -201,23 +214,33 @@ const elementOptionLabel = item => {
   const strategy = item.locator_strategy?.name || item.locator_strategy || ''
   return `${item.name} (${strategy ? `${strategy}=` : ''}${item.locator_value})`
 }
-const onPageChange = step => {
-  const selected = selectedElement(step)
-  if (selected && selected.page !== step.element_page) {
-    step.element_id = ''
-    step.locator_strategy = 'role'
-    step.locator_value = ''
-    step.locator_name = ''
-    step.locator_options = {}
-    step.locator_options_json = '{}'
-  }
+const clearElement = step => {
+  step.element_id = ''
+  // 录制步骤还可能带有旧元素快照和定位器，清空后不能在保存时回填。
+  if (step.target_element) step.target_element = null
+  if (step.action_params?.locator) delete step.action_params.locator
+  step.locator_strategy = 'role'
+  step.locator_value = ''
+  step.locator_name = ''
+  step.locator_options = {}
+  step.locator_options_json = '{}'
+}
+const onPageChange = (step, id, name) => {
+  const currentPageId = getStepPageId(step)
+  if (hasElement(step) && (currentPageId == null ? null : String(currentPageId)) !== (id == null ? null : String(id))) clearElement(step)
+  step.element_group_id = id
+  step.element_page = name
   emitSteps()
 }
 const onActionChange = step => {
   if (!['fill', 'press', 'select', 'navigate', 'switchTab', 'setVariable'].includes(step.action_type)) step.input_value = ''
   if (!['wait', 'waitFor'].includes(step.action_type)) step.wait_time = 1000
   if (step.action_type !== 'assert') { step.assert_type = 'textContains'; step.assert_value = '' }
-  if (!needsElement(step)) { step.element_id = ''; step.element_page = '' }
+  if (!needsElement(step)) {
+    clearElement(step)
+    step.element_group_id = null
+    step.element_page = ''
+  }
   if (step.action_type === 'storageState') step.action_params = { operation: 'save', mode: 'save_as', name: '', storage_state_id: null }
   emitSteps()
 }
@@ -253,9 +276,11 @@ const onLocatorNameInput = step => {
   emitSteps()
 }
 // 选择元素后回填其页面、定位器及可读描述，避免用户重复录入。
-const onElementChange = step => {
-  const selected = selectedElement(step)
+const onElementChange = (step, id) => {
+  const selected = elementsById.value.get(String(id))
   if (selected) {
+    step.element_id = selected.id
+    step.element_group_id = getElementPageId(selected)
     step.locator_value = selected.locator_value
     // 紧凑列表返回策略字符串，解析结果仍返回带 name 的对象，两种格式统一回填。
     const strategy = selected.locator_strategy?.name || selected.locator_strategy
@@ -269,11 +294,9 @@ const onElementChange = step => {
       action: actions.value.find(item => item.value === step.action_type)?.label || '', name: selected.name
     })
   } else {
-    step.locator_strategy = 'role'
-    step.locator_value = ''
-    step.locator_name = ''
-    step.locator_options = {}
-    step.locator_options_json = '{}'
+    // 单独清除元素时保留原页面，便于在同一页面下重新选择。
+    step.element_group_id = getStepPageId(step)
+    clearElement(step)
   }
   emitSteps()
 }

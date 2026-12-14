@@ -617,7 +617,7 @@ import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialo
 import StructuredStepEditor from '@/components/ui-automation/StructuredStepEditor.vue'
 import VariableEditor from '@/components/ui-automation/VariableEditor.vue'
 import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
-import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, getUiActionLabel, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, getElementLibraryNodes, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
+import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, getUiActionLabel, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, buildElementPageOptions, getElementLibraryNodes, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -1198,7 +1198,7 @@ const loadElements = async () => {
     .then(({ data }) => {
       if (requestId !== elementLibraryRequestId || String(projectId.value) !== String(project)) return
       mergeAvailableElements(getElementLibraryNodes(data, 'element'))
-      pages.value = getElementLibraryNodes(data, 'page').map(({ id, name }) => ({ id, name }))
+      pages.value = buildElementPageOptions(data)
       elementLibraryLoaded.value = true
     })
     .catch(error => {
@@ -1217,7 +1217,7 @@ const mergeAvailableElements = (elements = []) => {
   availableElements.value = [...byId.values()]
 }
 
-const elementSearchKey = (step, keyword = '') => `${step.element_page || ''}\u0000${String(keyword).trim().toLowerCase()}`
+const elementSearchKey = (step, keyword = '') => `${step.element_group_id ?? ''}\u0000${step.element_page || ''}\u0000${String(keyword).trim().toLowerCase()}`
 
 const fetchElementsForStep = async (step, keyword = '') => {
   if (!projectId.value) return
@@ -1234,7 +1234,8 @@ const fetchElementsForStep = async (step, keyword = '') => {
   try {
     const response = await getElements({
       project,
-      page_name: step.element_page || undefined,
+      group: step.element_group_id ?? undefined,
+      page_name: step.element_group_id ? undefined : step.element_page || undefined,
       search: normalizedKeyword || undefined,
       page_size: 50
     })
@@ -1413,6 +1414,7 @@ const hydrateTestCaseSteps = (steps = []) => steps.map(step => {
   return {
     ...step,
     element_id: elementId || '',
+    element_group_id: element?.group_id ?? element?.group?.id ?? step.element_group_id ?? null,
     // 优先使用元素库数据，详情接口字段作为元素列表尚未加载时的回退。
     element_page: element?.page || step.element_page || '',
     locator_strategy: strategy.toLowerCase(),

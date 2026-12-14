@@ -1,5 +1,6 @@
 // UI 自动化前端公共方法集中在本文件：动作文案、元素树/用例树读取、用例变量校验、远程画面窗口。
 // 远程画面依赖接口层和 Pinia store，改为调用时按需加载，使本文件可被 Node 直接导入做单元测试。
+import { canDropCaseTreeNode } from './uiCaseTree.mjs'
 
 /* ------------------------------ 用例变量 ------------------------------ */
 
@@ -89,6 +90,16 @@ export const getUiActionLabel = (t, actionType) => {
 
 /* ------------------------------ 元素树 ------------------------------ */
 
+export function canDropElementTreeNode(source, target, position) {
+  if (source?.synthetic || !canDropCaseTreeNode(source, target, position, 'page')) return false
+  // 虚拟分组固定在根层首位，只有元素可以移入或在其中排序。
+  if (target.synthetic) return source.type === 'element' && position === 'inner'
+  if (position === 'inner') return true
+  if (target.type === 'page' && target.parent_group == null) return source.type === 'page'
+  if (target.type === 'element' && target.group_id == null) return source.type === 'element'
+  return true
+}
+
 // 从服务端树读取元素或真实页面选项，不重新组装层级，也不将虚拟分组用于写入。
 export const getElementLibraryNodes = (tree, type) => {
   const nodes = []
@@ -100,6 +111,21 @@ export const getElementLibraryNodes = (tree, type) => {
     for (let index = children.length - 1; index >= 0; index -= 1) pending.push(children[index])
   }
   return nodes
+}
+
+// 下拉树只保留真实页面，路径用于搜索和悬停提示，选中时只显示原页面名。
+export function buildElementPageOptions(nodes, parentPath = '') {
+  return nodes.filter(node => node.type === 'page' && !node.synthetic).map(node => {
+    const path = parentPath ? `${parentPath}/${node.name}` : node.name
+    return { id: node.id, label: node.name, path, children: buildElementPageOptions(node.children || [], path) }
+  })
+}
+
+// 元素树返回 group_id，详情可能返回 group 对象；明确未关联时不能按同名页面回填。
+export function getElementPageId(element, fallback = null) {
+  if (element?.group_id !== undefined) return element.group_id
+  if (element?.group !== undefined) return element.group?.id ?? null
+  return fallback
 }
 
 /** 按元素 ID（精确）或名称（模糊）过滤，保留所属页面/分组层级；不修改原树。 */
