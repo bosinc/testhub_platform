@@ -113,7 +113,7 @@ _TOOLS = [
                     '以及 automation_links（含 target_name/target_exists（结构有效性）'
                     '/accessible（权限可见性））与 has_ui_automation / has_api_automation'
                     '（仅统计 target_exists 为真的关联）。'
-                    'steps 里的 id 可原样回传给 preview_update_testcase 实现按主键增量更新。'
+                    '局部编辑用 preview_update_testcase 的 data.step_ops，step_id 取 steps[].id。'
                     '生成 UI/接口自动化用例前用它读取步骤与预期结果。',
         examples=({'testcase_id': 101},),
     ),
@@ -687,21 +687,27 @@ _TOOLS = [
         summary='预览更新功能测试用例（危险操作第一步）',
         description='危险操作第一步：生成更新功能测试用例的影响预览并返回 confirm_token（5 分钟有效）。'
                     'data 为需要更新的字段集合（未提供的字段保持不变）：{title?, description?, '
-                    'notes?, preconditions?, steps?: [{id?, sort_order?, action, expected}], '
+                    'notes?, preconditions?, steps? 或 step_ops?, '
                     'priority?（low/medium/high/critical，或中文 低/中/高/紧急）, status?（active/deprecated）, '
                     'test_type?, tags?, module_id? 或 module_path?（「父模块/子模块」）, '
                     'create_missing?, assignee_id?, version_ids?}。'
-                    '传入 steps 时按主键增量同步：带 id 的原地更新、不带 id 的新建、'
-                    '未提交的旧步骤删除；数组顺序即展示顺序。本步骤不修改数据。',
+                    'steps 为完整列表 [{id?, sort_order?, action, expected}]，带 id 更新、不带 id 新建、'
+                    '遗漏的旧步骤删除，[] 清空。局部编辑使用非空 step_ops 数组，与 steps 互斥。'
+                    '先用 get_testcase 获取步骤 ID。支持 {op:"update",step_id,changes:{action?,expected?}}、'
+                    '{op:"delete",step_id}、{op:"insert",step:{action?,expected?},before_step_id? 或 after_step_id?}。'
+                    '默认追加，同一位置按请求顺序插入。未传字段保留，空字符串清空，操作与预期不能同时为空。'
+                    '不可重复修改或删除同一步骤，也不可在待删除步骤旁定位。删除步骤会删除其关联执行结果。',
         read_only=False, idempotent=False, paired_with='confirm_update_testcase',
-        examples=({'testcase_id': 101,
-                   'data': {'priority': 'high', 'status': 'active', 'tags': ['回归']}},),
+        examples=({'testcase_id': 101, 'data': {'step_ops': [
+            {'op': 'update', 'step_id': 3, 'changes': {'expected': '登录成功并跳转首页'}},
+        ]}}, {'testcase_id': 101, 'data': {'priority': 'high', 'status': 'active', 'tags': ['回归']}}),
     ),
     ToolMeta(
         name='confirm_update_testcase', title='确认更新功能用例', category=CATEGORY_CONFIRM,
         domain='testcases',
         summary='确认更新功能测试用例（危险操作第二步）',
-        description='危险操作第二步：校验令牌后更新功能测试用例，返回实际变更字段与覆盖的步骤数。'
+        description='危险操作第二步：校验令牌后更新功能测试用例，返回变更字段和步骤增删改数量。'
+                    'step_ops 按最新步骤重新校验，另返回 created_step_ids、updated_step_ids（含重排）、deleted_step_ids。'
                     '令牌一次性消费且 5 分钟内有效；人工审批模式下需轮询 get_approval_status。',
         read_only=False, idempotent=False, destructive=True,
         paired_with='preview_update_testcase',

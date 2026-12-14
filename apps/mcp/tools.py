@@ -730,8 +730,8 @@ def get_testcase(ctx: Context, testcase_id: int) -> dict:
     project_id, module_id, module_path, author, assignee, version_ids,
     automation_links: [{type, object_id, target_name, target_exists, accessible}],
     has_ui_automation, has_api_automation, created_at, updated_at}。
-    步骤与预期结果一一对应，按 sort_order 排序；步骤 id 可直接回传给
-    preview_update_testcase 做按主键增量更新（不带 id 的视为新增）。
+    步骤与预期结果一一对应，按 sort_order 排序。局部编辑用 preview_update_testcase
+    的 data.step_ops，step_id 取 steps[].id。data.steps 是完整列表，遗漏的旧步骤会被删除。
     生成 UI/接口自动化用例前用它读取步骤与预期结果。
     """
     def run(user):
@@ -1849,12 +1849,19 @@ def preview_update_testcase(ctx: Context, testcase_id: int, data: dict) -> dict:
 
     生成影响预览并返回 confirm_token（5 分钟有效），本步骤不修改数据。
     data 为需要更新的字段集合：{title?, description?, notes?, preconditions?,
-    steps?: [{id?, sort_order?, action, expected}]（按主键增量同步：带 id 的原地更新、
-    不带 id 的新建、未提交的删除；数组顺序即展示顺序；单条步骤的 action 与 expected
-    可以只填一项）,
+    steps? 或 step_ops?,
     priority?（low/medium/high/critical，或中文 低/中/高/紧急）, status?（active/deprecated）, test_type?, tags?,
     module_id? 或 module_path?（「父模块/子模块」）, create_missing?,
     assignee_id?, version_ids?}。
+    steps 与 step_ops 互斥，都不传则保留步骤。steps 为完整列表
+    [{id?, sort_order?, action, expected}]，带 id 更新，不带 id 新建，遗漏的旧步骤删除，[] 清空。
+    局部编辑先用 get_testcase 获取步骤 ID，传非空 step_ops 数组：
+    - {op:"update", step_id, changes:{action?, expected?}}，仅修改提供的字段。
+    - {op:"insert", step:{action?, expected?}, before_step_id? 或 after_step_id?}，
+      不指定位置则追加，同一位置按请求顺序插入。
+    - {op:"delete", step_id}，删除指定步骤及其关联执行结果。
+    文本清空传空字符串，操作和预期不能同时为空。目标和定位步骤须属于当前用例，
+    不能重复修改/删除同一步骤，不能以待删除步骤定位。确认时按最新步骤重新校验并原子提交。
     """
     arguments = {'testcase_id': testcase_id, 'data': data or {}}
     return _run_tool(ctx, 'preview_update_testcase', arguments,
@@ -1862,7 +1869,10 @@ def preview_update_testcase(ctx: Context, testcase_id: int, data: dict) -> dict:
 
 
 def confirm_update_testcase(ctx: Context, confirm_token: str) -> dict:
-    """确认更新功能测试用例（危险操作第二步），返回实际变更的字段列表。"""
+    """确认更新功能测试用例，返回变更字段和步骤增删改数量。
+
+    step_ops 另返回 created_step_ids、updated_step_ids（含重排）、deleted_step_ids。
+    """
     return _run_tool(ctx, 'confirm_update_testcase', {'confirm_token': '<token>'},
                      lambda user: consume_pending(verify_pending(confirm_token, user), user))
 

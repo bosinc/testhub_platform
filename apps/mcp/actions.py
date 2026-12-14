@@ -689,7 +689,7 @@ def run_perf_scene_action(arguments: dict, user) -> dict:
 def _apply_testcase_fields(testcase, data: dict, project_id: int) -> dict:
     """把功能用例字段写入实例（创建/更新共用），返回变更字段名列表。
 
-    步骤通过 `steps` 传入 [{action, expected}] 数组，由调用方整体替换。
+    步骤由调用方单独处理：steps 同步完整列表，step_ops 只修改指定步骤。
     """
     from apps.testcases.models import TestCase, TestCaseModule
 
@@ -973,34 +973,46 @@ def create_api_scenario_case_action(arguments: dict, user) -> dict:
     return result
 
 
-def update_testcase_action(arguments: dict, user) -> dict:
-    from django.db import transaction
-    from apps.testcases.models import TestCase
+def _plan_testcase_step_ops(testcase, data, *, lock=False):
+    """只保存原操作到待确认记录，确认时根据最新步骤重新计算差异。"""
+    from apps.testcases.step_ops import prepare_step_ops
 
-    testcase_id = arguments.get('testcase_id')
-    testcase = TestCase.objects.filter(
-        id=testcase_id, project__in=accessible_projects(user)
-    ).select_related('project').first()
-    if not testcase:
-        raise McpActionError(f'功能测试用例 {testcase_id} 不存在或无权限')
+    if 'steps' in data:
+        raise McpActionError('steps 与 step_ops 不能同时传入')
+    rows = testcase.step_details.values('id', 'sort_order', 'action', 'expected')
+    if lock:
+        rows = rows.select_for_update()
+    try:
+        return prepare_step_ops(data['step_ops'], rows)
+    except ValueError as exc:
+        raise McpActionError(str(exc)) from exc
+
+
+@transaction.atomic
+def update_testcase_action(arguments: dict, user) -> dict:
+    from apps.testcases.step_ops import save_step_changes
 
     data = arguments.get('data') or {}
     if not isinstance(data, dict) or not data:
         raise McpActionError('data 不能为空，请提供需要更新的字段')
 
-    # 字段与结构化步骤同事务提交：步骤校验失败时不会留下部分更新。
-    with transaction.atomic():
-        changed = _apply_testcase_fields(testcase, data, testcase.project_id)
-        testcase.save()
+    testcase = _resolve_formal_test_case(arguments.get('testcase_id'), user, for_update=True)
+    changes = _plan_testcase_step_ops(testcase, data, lock=True) if 'step_ops' in data else None
+    changed = _apply_testcase_fields(testcase, data, testcase.project_id)
+    testcase.save()
 
-        if 'version_ids' in data:
-            testcase.versions.set(data.get('version_ids') or [])
-            changed.append('versions')
+    if 'version_ids' in data:
+        testcase.versions.set(data.get('version_ids') or [])
+        changed.append('versions')
 
-        steps_result = {'created': 0, 'updated': 0, 'deleted': 0}
-        if 'steps' in data:
-            steps_result = _sync_testcase_step_details(
-                testcase, data.get('steps') or [])
+    step_ids = {}
+    steps_result = {'created': 0, 'updated': 0, 'deleted': 0}
+    if changes is not None:
+        saved = save_step_changes(testcase, changes)
+        steps_result = {key: len(ids) for key, ids in saved.items()}
+        step_ids = {f'{key}_step_ids': ids for key, ids in saved.items()}
+    elif 'steps' in data:
+        steps_result = _sync_testcase_step_details(testcase, data.get('steps') or [])
 
     return {
         'testcase_id': testcase.id,
@@ -1008,8 +1020,10 @@ def update_testcase_action(arguments: dict, user) -> dict:
         'project_id': testcase.project_id,
         'updated_fields': changed,
         'steps_replaced': steps_result['created'] + steps_result['updated'],
+        'steps_created': steps_result['created'],
         'steps_updated': steps_result['updated'],
         'steps_deleted': steps_result['deleted'],
+        **step_ids,
     }
 
 
@@ -2339,9 +2353,27 @@ def _preview_update_api_scenario_case(arguments, user):
     return text
 
 
+def _preview_update_testcase(arguments, user):
+    data = arguments.get('data') or {}
+    text = f'将更新功能测试用例 {arguments.get("testcase_id")}：字段 {", ".join(sorted(data)) or "（空）"}'
+    if 'step_ops' in data:
+        case = _resolve_formal_test_case(arguments.get('testcase_id'), user)
+        changes = _plan_testcase_step_ops(case, data)
+        counts = {op: sum(item['op'] == op for item in changes) for op in ('insert', 'update', 'delete')}
+        text += f"；步骤新增 {counts['insert']}、修改/重排 {counts['update']}、删除 {counts['delete']}"
+        if counts['delete']:
+            text += '；被删除步骤的关联执行结果也会删除'
+        text += '\n' + json.dumps(changes, ensure_ascii=False)
+    elif 'steps' in data:
+        text += '；按完整列表同步，未提交的旧步骤及其关联执行结果将被删除'
+    return text
+
+
 def build_preview(tool_name: str, arguments: dict, user) -> str:
     """构造 preview 文本；无法预览时给出通用描述。"""
     # 步骤预览必须成功校验，不能降级成不包含影响详情的通用确认。
+    if tool_name == 'confirm_update_testcase':
+        return _preview_update_testcase(arguments, user)
     if tool_name == 'confirm_update_ui_case':
         return _preview_update_ui_case(arguments, user)
     if tool_name == 'confirm_update_api_scenario_case':
@@ -2404,10 +2436,6 @@ def build_preview(tool_name: str, arguments: dict, user) -> str:
         if tool_name == 'confirm_create_testcase':
             data = arguments.get('data') or {}
             return f'将在项目 {arguments.get("project_id")} 创建测试用例「{data.get("title", "未命名")}」'
-        if tool_name == 'confirm_update_testcase':
-            data = arguments.get('data') or {}
-            return (f'将更新功能测试用例 {arguments.get("testcase_id")}：'
-                    f'字段 {", ".join(sorted(data)) or "（空）"}')
         if tool_name == 'confirm_create_ui_case':
             from apps.ui_automation.models import UiProject
             data = arguments.get('data') or {}

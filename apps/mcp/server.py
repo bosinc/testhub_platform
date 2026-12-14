@@ -102,6 +102,8 @@ def get_mcp():
                 '按目录取自动化用例：先用 list_ui_case_folders / list_scenario_case_folders '
                 '拿到目录 id，再传给 list_ui_cases / list_api_scenarios 的 folder_id'
                 '（include_children 默认 true，含子目录）。'
+                '功能用例用 get_testcase 获取步骤 ID，局部修改用 preview_update_testcase 的 data.step_ops '
+                '执行 insert/update/delete。data.steps 是完整列表，遗漏的旧步骤及其执行结果会被删除。'
                 'UI 用例用 get_ui_case 读取完整步骤及 ID，局部修改用 preview_update_ui_case 的 data.step_ops，'
                 '支持 insert/update/delete；data.steps 是完整列表，未提交的步骤将删除。'
                 '接口场景用 get_api_scenario_case 读取步骤 UUID，preview_update_api_scenario_case 的 data.step_ops '

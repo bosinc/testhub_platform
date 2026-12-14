@@ -37,6 +37,23 @@ def resolve_page_group(project, page, current_group=None):
     ):
         return current_group
 
+    # 带斜杠的 page 明确表示分组路径，按层级逐段复用或创建。
+    if '/' in page_name:
+        segments = [segment.strip() for segment in page_name.split('/') if segment.strip()]
+        parent = None
+        for segment in segments:
+            siblings = ElementGroup.objects.filter(project=project, parent_group=parent)
+            group = siblings.filter(name__iexact=segment).order_by('id').first()
+            if group is None:
+                group = ElementGroup.objects.create(
+                    project=project,
+                    name=segment,
+                    parent_group=parent,
+                    description='由元素页面自动创建',
+                )
+            parent = group
+        return parent
+
     groups = ElementGroup.objects.filter(project=project).select_related('parent_group').order_by('id')
     exact_group = groups.filter(name=page_name).first()
     if exact_group is not None and exact_group.parent_group_id is not None:

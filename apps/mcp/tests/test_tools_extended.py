@@ -1214,6 +1214,26 @@ class CreateUiElementToolTest(BaseFixture):
         self.assertEqual(len(element.backup_locators), 1)
         self.assertEqual(element.created_by_id, self.user.id)
 
+    def test_page_path_creates_and_reuses_nested_groups(self):
+        page_path = 'Events/Marketing/Co-selling & Affiliates'
+        result = self._create({
+            'name': '合作伙伴按钮', 'page': page_path,
+            'locator_strategy': 'CSS', 'locator_value': '#partner'})
+
+        element = Element.objects.get(id=result['element_id'])
+        leaf = element.group
+        marketing = leaf.parent_group
+        events = marketing.parent_group
+        self.assertEqual((events.name, events.parent_group_id), ('Events', None))
+        self.assertEqual((marketing.name, marketing.parent_group_id), ('Marketing', events.id))
+        self.assertEqual((leaf.name, leaf.parent_group_id), ('Co-selling & Affiliates', marketing.id))
+
+        second = self._create({
+            'name': '合作伙伴链接', 'page': page_path,
+            'locator_strategy': 'CSS', 'locator_value': '.partner'})
+        self.assertEqual(Element.objects.get(id=second['element_id']).group_id, leaf.id)
+        self.assertEqual(ElementGroup.objects.filter(project=self.ui_project).count(), 3)
+
     def test_reuses_element_with_same_locator(self):
         first = self._create({'name': '登录按钮', 'locator_strategy': 'CSS',
                               'locator_value': '#login-btn'})
