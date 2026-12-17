@@ -9,6 +9,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from .models import TestCase, TestCaseFolder, UiProject
+from .prerequisites import dependents
 
 
 def lock_tree_project(project_id):
@@ -154,5 +155,9 @@ def delete_node(node):
         node.delete()
         write_order([*roots, *cases])
     else:
+        references = dependents(node)
+        if references:
+            names = '、'.join(f"{item['name']} (#{item['id']})" for item in references)
+            raise ValidationError({'detail': f'请先解除以下主用例的前置引用：{names}', 'dependents': references})
         node.delete()
     write_order(siblings(node.project_id, old_parent_id))

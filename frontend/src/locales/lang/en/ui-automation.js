@@ -1321,6 +1321,16 @@ export default {
 
   // Test Case Management
   testCase: {
+    prerequisite: {
+      title: 'Prerequisites', steps: 'Prerequisite case steps', select: 'Select prerequisite cases',
+      unlink: 'Remove the reference without deleting the source case',
+      self: 'Current case', nested: 'Has prerequisites', noSteps: 'No steps',
+      referenced: 'Used by {count} cases', noNesting: 'Referenced cases cannot have prerequisites',
+      impact: 'These step changes will affect {count} cases: {names}. Save changes?',
+      runSaved: 'You have unsaved changes. Run the last saved prerequisites and steps?',
+      timeout: 'The request timed out. Execution may still be running. Check execution history before retrying.',
+      loadFailed: 'Could not load prerequisites. Please try again.', deleteFailed: 'Could not delete the case.'
+    },
     title: 'Test Case Management',
     // Test case run related
     run: {

@@ -71,11 +71,16 @@ class BrowserCleanupTests(SimpleTestCase):
     def test_selenium_suite_closes_driver_when_case_status_save_fails(self):
         executor = test_executor.TestExecutor(engine='selenium', browser='chrome')
         executor.test_cases = [object()]
-        executor._build_case_data = Mock(return_value={'id': 1, 'project_id': 1, 'name': 'case'})
+        executor._build_suite_plans = Mock(return_value=[{
+            'id': 1, 'project_id': 1, 'name': 'case', 'prerequisites': [], 'validation_error': '',
+        }])
         driver = Mock()
         executor.create_selenium_driver = Mock(return_value=driver)
         execution = Mock()
-        execution.save.side_effect = RuntimeError('database unavailable')
+        # 驱动按需启动，模拟浏览器运行完后保存结果及补写失败记录都不可用。
+        executor.project = Mock(base_url='')
+        executor.execute_test_case_selenium_no_db = Mock(return_value={'status': 'passed', 'steps': []})
+        execution.save.side_effect = [None, RuntimeError('database unavailable'), RuntimeError('database unavailable')]
         with patch.object(test_executor.TestCaseExecution.objects, 'create', return_value=execution):
             with self.assertRaisesRegex(RuntimeError, 'database unavailable'):
                 executor.run_with_selenium()

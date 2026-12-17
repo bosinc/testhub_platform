@@ -23,14 +23,14 @@ from .models import TestCaseExecution
 logger = logging.getLogger(__name__)
 
 
-def _worker_case(execution, case, engine, browser, headless):
+def _worker_case(execution, case, engine, browser, headless, case_data=None):
     """后台执行单个用例；结果由 run_single_case 写入预建记录。"""
     from .test_executor import run_single_case
 
     try:
         run_single_case(
             case, engine=engine, browser=browser, headless=headless,
-            executed_by=execution.created_by, execution=execution,
+            executed_by=execution.created_by, execution=execution, case_data=case_data,
         )
     except Exception as exc:  # noqa: BLE001 - 后台线程兜底，避免记录卡在 running
         logger.exception('[McpRunner] 用例执行异常 case_id=%s', case.id)
@@ -63,13 +63,14 @@ def start_case_execution(case, user, engine='playwright', browser='chrome',
         ValueError: 执行环境检查失败（浏览器/驱动缺失等）或用例没有步骤
     """
     from .test_executor import check_engine_environment
+    from .case_plans import build_case_plan
 
+    case_data = build_case_plan(case, engine)
+    if case_data['validation_error']:
+        raise ValueError(case_data['validation_error'])
     is_ready, error_msg = check_engine_environment(engine, browser)
     if not is_ready:
         raise ValueError(f'{engine} 执行环境检查失败: {error_msg}')
-
-    if not case.steps.exists():
-        raise ValueError(f"用例 '{case.name}' 没有定义任何步骤")
 
     execution = TestCaseExecution.objects.create(
         test_case=case,
@@ -85,7 +86,7 @@ def start_case_execution(case, user, engine='playwright', browser='chrome',
 
     thread = threading.Thread(
         target=_worker_case,
-        args=(execution, case, engine, browser, headless),
+        args=(execution, case, engine, browser, headless, case_data),
         name=f'mcp-ui-case-{execution.id}',
         daemon=False,
     )

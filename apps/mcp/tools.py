@@ -1014,6 +1014,7 @@ def get_ui_case(ctx: Context, case_id: int) -> dict:
     """获取 UI 用例详情及完整步骤，不使用缓存。
 
     返回 case_id/name/description/project_id/folder_id/folder_path/priority/status，
+    prerequisites 为有序前置用例，dependents 为引用此用例的主用例，均含 id/name。
     steps 按执行顺序包含 id/step_number/action_type/element_id/input_value/
     action_params/wait_time/assert_type/assert_value/description。
     修改指定步骤前先读取本工具，使用 steps[].id 作为 step_ops 的 step_id；
@@ -1022,6 +1023,7 @@ def get_ui_case(ctx: Context, case_id: int) -> dict:
     def run(user):
         from apps.ui_automation.models import TestCase as UiCase, TestCaseFolder
         from apps.ui_automation.steps import step_data
+        from apps.ui_automation.prerequisites import prerequisites, dependents
         case = UiCase.objects.filter(
             pk=case_id, project__in=act.accessible_ui_projects(user)
         ).select_related('project', 'folder').first()
@@ -1035,6 +1037,7 @@ def get_ui_case(ctx: Context, case_id: int) -> dict:
             'priority': case.priority, 'status': case.status,
             'created_at': case.created_at, 'updated_at': case.updated_at,
             'steps': [step_data(step) for step in case.steps.order_by('step_number')],
+            'prerequisites': prerequisites(case), 'dependents': dependents(case),
         }
     return _run_tool(ctx, 'get_ui_case', {'case_id': case_id}, run)
 
@@ -1751,6 +1754,7 @@ def preview_create_ui_case(ctx: Context, project_id: int, data: dict,
     create_missing?（末级目录不存在时是否自动创建，默认 false）,
     priority?（high/medium/low，或中文 高/中/低）,
     status?（draft/ready/running/passed/failed）,
+    prerequisite_case_ids?（同项目有步骤、无前置的用例 ID 数组，按顺序执行，不允许嵌套）,
     steps?: [{action_type, element_id?, input_value?, action_params?,
     wait_time?, assert_type?, assert_value?, description?}]}；
     test_case_id 传入功能测试用例 ID 时，创建后自动建立 UI 自动化关联；
@@ -1882,6 +1886,7 @@ def preview_update_ui_case(ctx: Context, case_id: int, data: dict) -> dict:
 
     data：{name?, description?, folder_id? 或 folder_path?, create_missing?,
     priority?（high/medium/low 或 高/中/低）, status?（draft/ready/running/passed/failed）,
+    prerequisite_case_ids?（有序前置用例 ID 数组，省略保留，[] 解除全部引用）,
     steps? 或 step_ops?}。steps 与 step_ops 互斥，不传则保留步骤。
     steps 是完整列表：带 id 更新、不带 id 新增、未提交的旧步骤删除，[] 清空；
     数组顺序即执行顺序，保留步骤 ID。

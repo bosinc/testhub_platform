@@ -840,7 +840,7 @@ class RunToolWiringTest(BaseFixture):
             self.ctx, case_id=case.id, engine='selenium')
         with self.assertRaises(ToolError) as ctx:
             mcp_tools.confirm_run_ui_case(self.ctx, preview['confirm_token'])
-        self.assertIn('playwright', str(ctx.exception))
+        self.assertIn('必须使用 Playwright 执行', str(ctx.exception))
 
     def test_run_ui_suite_requires_test_cases(self):
         preview = mcp_tools.preview_run_ui_suite(self.ctx, suite_id=self.ui_suite.id)

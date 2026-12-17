@@ -27,6 +27,7 @@ from .models import (
     TestSuite, TestExecution, TestCase, TestCaseStep,
     TestCaseExecution, Element
 )
+from .case_plans import build_case_plans
 from .variable_context import UiVariableContext, as_text
 from .playwright_engine import build_playwright_locator, click_position
 from .browser_processes import owned_processes, process_tree, terminate_processes
@@ -49,6 +50,10 @@ def _storage_state_db_call(callback):
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix='ui-storage-state') as pool:
         return pool.submit(run).result()
+
+
+class BrowserStartupError(RuntimeError):
+    """整个执行环境不可用，不能继续启动后续用例。"""
 
 
 class TestExecutor:
@@ -156,39 +161,10 @@ class TestExecutor:
         return self.test_cases
 
     def _build_case_data(self, test_case):
-        """预加载用例步骤与元素快照，避免浏览器执行阶段再访问数据库。"""
-        case_data = {
-            'id': test_case.id,
-            'name': test_case.name,
-            'project_id': self.project.id,
-            'steps': [],
-        }
-        steps = test_case.steps.select_related(
-            'element', 'element__locator_strategy').order_by('step_number')
-        for step in steps:
-            step_data = {
-                'id': step.id,
-                'step_number': step.step_number,
-                'action_type': step.action_type,
-                'description': step.description,
-                'input_value': step.input_value,
-                'wait_time': step.wait_time,
-                'assert_type': step.assert_type,
-                'assert_value': step.assert_value,
-                'action_params': step.action_params or {},
-                'element': None,
-            }
-            if step.element:
-                step_data['element'] = {
-                    'id': step.element.id,
-                    'name': step.element.name,
-                    'locator_value': step.element.locator_value,
-                    'locator_strategy': (step.element.locator_strategy.name
-                                         if step.element.locator_strategy else 'css'),
-                    'locator_options': step.element.locator_options or {},
-                }
-            case_data['steps'].append(step_data)
-        return case_data
+        return build_case_plans(self.project.pk, [test_case], self.engine)[0]
+
+    def _build_suite_plans(self):
+        return build_case_plans(self.project.pk, self.test_cases, self.engine)
 
     def run(self):
         """执行测试套件"""
@@ -238,6 +214,8 @@ class TestExecutor:
             traceback.print_exc()
             if self.execution:
                 print(f"[TestExecutor] 更新执行结果为失败...")
+                self.execution.case_executions.filter(status__in=['pending', 'running']).update(
+                    status='failed', finished_at=timezone.now(), error_message=str(e))
                 self.update_execution_result(
                     status='FAILED',
                     error_msg=f"执行失败: {str(e)}\n\n{traceback.format_exc()}"
@@ -281,88 +259,66 @@ class TestExecutor:
             close_old_connections()
 
     def run_with_playwright(self):
-        """使用 Playwright 执行测试（同步版本）"""
-        start_time = time.time()
-        passed = 0
-        failed = 0
-        skipped = 0
-
-        # 预先获取所有测试用例的步骤数据，避免在Playwright上下文中访问ORM
-        test_cases_data = [self._build_case_data(tc) for tc in self.test_cases]
-
-        # 预先创建所有测试用例执行记录（不设置 started_at，等实际执行时再设置）
-        case_executions = {}
-        for case_data in test_cases_data:
-            case_execution = TestCaseExecution.objects.create(
-                test_case_id=case_data['id'],
-                project_id=case_data['project_id'],
-                test_suite=self.test_suite,
-                suite_execution=self.suite_execution_ref,
-                execution_source='scheduled' if self.scheduled_task_id else 'suite',
-                scheduled_task_id=self.scheduled_task_id,
-                status='pending',  # 初始状态为 pending
-                engine=self.engine,
-                browser=self.browser,
-                headless=self.headless,
-                created_by=self.executed_by
-                # 注意：不设置 started_at，等用例实际开始执行时再设置
-            )
-            case_executions[case_data['id']] = case_execution
-
-        # 同一套件复用浏览器，每个用例创建并关闭独立上下文。
-        print(f"准备执行 {len(test_cases_data)} 个测试用例")
-
+        plans = self._build_suite_plans()
         with PlaywrightSession(self.browser, self.headless, self.browser_env) as session:
-            for i, case_data in enumerate(test_cases_data, 1):
-                self._check_suite_cancelled()
-                print(f"\n{'=' * 60}")
-                print(f"正在执行第 {i}/{len(test_cases_data)} 个用例: {case_data['name']}")
-                print(f"{'=' * 60}")
+            self._run_suite_cases(plans, session)
 
-                # 记录用例实际开始执行时间
-                case_execution = case_executions[case_data['id']]
-                case_execution.started_at = timezone.now()
-                case_execution.status = 'running'
-                case_execution.save()
+    def run_with_selenium(self):
+        plans = self._build_suite_plans()
+        with SeleniumSession() as session:
+            self._run_suite_cases(plans, session)
 
-                try:
-                    if self.desktop:
-                        self.desktop.check()
-                    case_result = session.run_case(self, case_data)
-                    print(f"✓ 用例执行完成，状态: {case_result['status']}")
-
-                    # 立即更新该用例的执行记录（包含准确的执行时间）
-                    case_execution = case_executions[case_data['id']]
-                    case_execution.status = case_result['status']
-                    case_execution.finished_at = timezone.now()
-                    case_execution.execution_time = (
-                                case_execution.finished_at - case_execution.started_at).total_seconds()
-                    case_execution.execution_logs = json.dumps(case_result['steps'], ensure_ascii=False)
-                    if case_result['error']:
-                        case_execution.error_message = case_result['error']
-                    if case_result.get('screenshots'):
-                        case_execution.screenshots = case_result['screenshots']
-                    case_execution.save()
-
-                    print(f"⏱️  执行时长: {case_execution.execution_time:.2f}秒")
-
-                    if case_result['status'] == 'passed':
-                        passed += 1
-                    elif case_result['status'] == 'failed':
-                        failed += 1
-                    else:
-                        skipped += 1
-
-                except Exception as e:
-                    print(f"✗ 用例执行出现异常: {str(e)}")
+    def _run_suite_cases(self, plans, session):
+        """两个引擎只按主用例建记录、统计；无效链不进入浏览器。"""
+        started = time.time()
+        passed = failed = skipped = 0
+        records = [TestCaseExecution.objects.create(
+            test_case_id=plan['id'], project_id=plan['project_id'], test_suite=self.test_suite,
+            suite_execution=self.suite_execution_ref, scheduled_task_id=self.scheduled_task_id,
+            execution_source='scheduled' if self.scheduled_task_id else 'suite',
+            status='pending', engine=self.engine, browser=self.browser,
+            headless=self.headless, created_by=self.executed_by,
+        ) for plan in plans]
+        environment_error = ''
+        for index, (plan, record) in enumerate(zip(plans, records)):
+            self._check_suite_cancelled()
+            record.started_at = timezone.now()
+            record.status = 'running'
+            record.save()
+            try:
+                if plan['validation_error']:
                     failed += 1
-                    self._save_case_failure(case_execution, f"用例执行异常: {str(e)}")
-
-        # 注意：每个用例的执行记录已在执行过程中实时更新，不需要在这里统一更新
-
-        duration = time.time() - start_time
-        status = 'SUCCESS' if failed == 0 else 'FAILED'
-        self.update_execution_result(status, passed, failed, skipped, duration)
+                    self._save_case_failure(record, plan['validation_error'])
+                    continue
+                if self.desktop:
+                    self.desktop.check()
+                result = session.run_case(self, plan)
+                record.status = result['status']
+                record.finished_at = timezone.now()
+                record.execution_time = (record.finished_at - record.started_at).total_seconds()
+                record.execution_logs = json.dumps(result['steps'], ensure_ascii=False)
+                record.error_message = result.get('error') or ''
+                record.screenshots = result.get('screenshots') or []
+                record.save()
+                if record.status == 'passed':
+                    passed += 1
+                elif record.status == 'failed':
+                    failed += 1
+                else:
+                    skipped += 1
+            except BrowserStartupError as exc:
+                environment_error = f'浏览器启动失败: {exc}'
+                failed += len(records) - index
+                TestCaseExecution.objects.filter(pk__in=[item.pk for item in records[index:]]).update(
+                    status='failed', finished_at=timezone.now(), execution_time=0, error_message=environment_error)
+                break
+            except Exception as exc:
+                failed += 1
+                self._save_case_failure(record, f'用例执行异常: {exc}')
+            finally:
+                self.variables.clear_temporary()
+        self.update_execution_result('FAILED' if failed else 'SUCCESS', passed, failed, skipped,
+                                     time.time() - started, error_msg=environment_error)
 
     def _save_case_failure(self, case_execution, error_message):
         """持久化提前退出的用例，让报表和逐用例详情都能看到失败。"""
@@ -616,6 +572,7 @@ class TestExecutor:
 
         step_result = {
             'step_number': step_data['step_number'],
+            'is_prerequisite': bool(step_data.get('is_prerequisite')),
             'action_type': step_data['action_type'],
             'description': step_data['description'],
             'success': False,
@@ -1465,187 +1422,6 @@ class TestExecutor:
             return
         raise ValueError('未知的登录态操作')
 
-    def run_with_selenium(self):
-        """使用 Selenium 执行测试"""
-        start_time = time.time()
-        passed = 0
-        failed = 0
-        skipped = 0
-
-        # 预先获取所有测试用例的步骤数据，避免在Selenium上下文中访问ORM
-        test_cases_data = [self._build_case_data(tc) for tc in self.test_cases]
-
-        # 预先创建所有测试用例执行记录（不设置 started_at，等实际执行时再设置）
-        case_executions = {}
-        for case_data in test_cases_data:
-            case_execution = TestCaseExecution.objects.create(
-                test_case_id=case_data['id'],
-                project_id=case_data['project_id'],
-                test_suite=self.test_suite,
-                suite_execution=self.suite_execution_ref,
-                execution_source='scheduled' if self.scheduled_task_id else 'suite',
-                scheduled_task_id=self.scheduled_task_id,
-                status='pending',  # 初始状态为 pending
-                engine=self.engine,
-                browser=self.browser,
-                headless=self.headless,
-                created_by=self.executed_by
-                # 注意：不设置 started_at，等用例实际开始执行时再设置
-            )
-            case_executions[case_data['id']] = case_execution
-
-        # 优化：整个测试套件共用一个浏览器实例，避免频繁启动/关闭
-        # 注意：Safari 不支持浏览器复用（会话管理问题），需要每个用例独立启动
-        print(f"准备执行 {len(test_cases_data)} 个测试用例")
-
-        # Safari 需要独立浏览器实例，其他浏览器可以复用
-        use_browser_reuse = self.browser != 'safari'
-
-        if use_browser_reuse:
-            # 在套件开始时启动一次浏览器（Chrome/Firefox/Edge）
-            driver = None
-            try:
-                driver = self.create_selenium_driver()
-                print(f"✓ 浏览器已启动（将复用于所有用例）\n")
-            except Exception as e:
-                if driver is not None:
-                    _close_selenium_driver(driver)
-                print(f"✗ 浏览器启动失败: {str(e)}")
-                # 浏览器尚未启动，本次套件预建的用例都以零执行时长结束。
-                self.execution.case_executions.filter(pk__in=[case.pk for case in case_executions.values()]).update(
-                    status='failed', finished_at=timezone.now(), execution_time=0,
-                    error_message=f"浏览器启动失败: {str(e)}",
-                )
-                duration = time.time() - start_time
-                self.update_execution_result('FAILED', 0, len(test_cases_data), 0, duration)
-                return
-        else:
-            # Safari：不预先启动浏览器，每个用例独立启动
-            driver = None
-            print(f"ℹ️  Safari 浏览器将为每个用例独立启动（Safari 不支持浏览器复用）\n")
-
-        try:
-            # 执行所有测试用例
-            for i, case_data in enumerate(test_cases_data, 1):
-                self._check_suite_cancelled()
-                print(f"\n{'=' * 60}")
-                print(f"正在执行第 {i}/{len(test_cases_data)} 个用例: {case_data['name']}")
-                print(f"{'=' * 60}")
-
-                # 记录用例实际开始执行时间
-                case_execution = case_executions[case_data['id']]
-                case_execution.started_at = timezone.now()
-                case_execution.status = 'running'
-                case_execution.save()
-
-                # Safari：为每个用例启动新的浏览器
-                if not use_browser_reuse:
-                    try:
-                        driver = self.create_selenium_driver()
-                        print(f"✓ Safari 浏览器已启动")
-                    except Exception as e:
-                        print(f"✗ Safari 浏览器启动失败: {str(e)}")
-                        failed += 1
-                        self._save_case_failure(case_execution, f"浏览器启动失败: {str(e)}")
-                        continue
-
-                try:
-                    # 在每个用例开始前清理浏览器状态（仅对复用浏览器的情况，且跳过第1个用例）
-                    # 第1个用例浏览器刚启动，无需清理；从第2个用例开始才需要清理
-                    if use_browser_reuse and i > 1:
-                        try:
-                            print(f"🧹 清理浏览器状态...")
-                            # 清除所有 Cookie
-                            driver.delete_all_cookies()
-                            # 清除 localStorage 和 sessionStorage
-                            driver.execute_script("window.localStorage.clear();")
-                            driver.execute_script("window.sessionStorage.clear();")
-                            print(f"✓ 浏览器状态已清理")
-                        except Exception as clean_error:
-                            print(f"⚠️  清理浏览器状态失败: {str(clean_error)}，继续执行...")
-                            pass  # 如果清理失败，继续执行
-
-                    # 导航到项目基础URL
-                    if self.project.base_url:
-                        try:
-                            print(f"正在导航到: {self.project.base_url}")
-
-                            # 检测是否在Linux服务器环境
-                            import platform
-                            is_linux = platform.system() == 'Linux'
-
-                            # 导航到URL
-                            driver.get(self.project.base_url)
-
-                            # 等待页面基本加载完成
-                            # 在服务器环境（特别是无头模式）需要更长的等待时间
-                            try:
-                                WebDriverWait(driver, 15 if is_linux else 10).until(
-                                    lambda d: d.execute_script("return document.readyState") == "complete"
-                                )
-                            except:
-                                pass  # 即使超时也继续执行
-
-                            # 额外等待，确保动态内容加载（Vue/React等SPA应用）
-                            extra_wait = 3 if is_linux else 2
-                            time.sleep(extra_wait)
-
-                            print(
-                                f"✓ 成功导航到: {self.project.base_url} (已等待页面加载完成，额外{extra_wait}秒)")
-                        except Exception as e:
-                            print(f"✗ 导航失败: {str(e)}")
-                            error_message = f"导航到基础URL失败: {str(e)}"
-                            self._save_case_failure(case_execution, error_message)
-                            failed += 1
-                            continue
-
-                    # 执行测试用例
-                    case_result = self.execute_test_case_selenium_no_db(driver, case_data)
-                    print(f"✓ 用例执行完成，状态: {case_result['status']}")
-
-                    # 立即更新该用例的执行记录（包含准确的执行时间）
-                    case_execution = case_executions[case_data['id']]
-                    case_execution.status = case_result['status']
-                    case_execution.finished_at = timezone.now()
-                    case_execution.execution_time = (case_execution.finished_at - case_execution.started_at).total_seconds()
-                    case_execution.execution_logs = json.dumps(case_result['steps'], ensure_ascii=False)
-                    if case_result['error']:
-                        case_execution.error_message = case_result['error']
-                    if case_result.get('screenshots'):
-                        case_execution.screenshots = case_result['screenshots']
-                    case_execution.save()
-
-                    print(f"⏱️  执行时长: {case_execution.execution_time:.2f}秒")
-
-                    if case_result['status'] == 'passed':
-                        passed += 1
-                    elif case_result['status'] == 'failed':
-                        failed += 1
-                    else:
-                        skipped += 1
-
-                except Exception as e:
-                    print(f"✗ 用例执行出现异常: {str(e)}")
-                    failed += 1
-                    self._save_case_failure(case_execution, f"用例执行异常: {str(e)}")
-
-                finally:
-                    # Safari 使用每个用例独立的驱动。
-                    if not use_browser_reuse and driver is not None:
-                        _close_selenium_driver(driver)
-                        driver = None
-
-        finally:
-            # 复用驱动由套件持有，落库异常或提前退出同样需要释放。
-            if use_browser_reuse and driver is not None:
-                _close_selenium_driver(driver)
-
-        # 注意：每个用例的执行记录已在执行过程中实时更新，不需要在这里统一更新
-
-        duration = time.time() - start_time
-        status = 'SUCCESS' if failed == 0 else 'FAILED'
-        self.update_execution_result(status, passed, failed, skipped, duration)
-
     def create_selenium_driver(self):
         """创建 Selenium WebDriver"""
         if self.desktop:
@@ -2008,6 +1784,7 @@ class TestExecutor:
 
         step_result = {
             'step_number': step_data['step_number'],
+            'is_prerequisite': bool(step_data.get('is_prerequisite')),
             'action_type': step_data['action_type'],
             'description': step_data['description'],
             'success': False,
@@ -2726,7 +2503,10 @@ class PlaywrightSession:
         executor.context = None
         executor.current_page = None
         try:
-            browser = self._get_browser()
+            try:
+                browser = self._get_browser()
+            except Exception as exc:
+                raise BrowserStartupError(str(exc)) from exc
             executor.browser_instance = browser
             # 取消可能发生在浏览器启动期间；不进入该用例的任何步骤。
             if executor.desktop:
@@ -2826,24 +2606,62 @@ def _run_case_playwright(executor, case_data):
         return session.run_case(executor, case_data)
 
 
+class SeleniumSession:
+    """普通用例沿用复用策略；有前置的链和 Safari 始终独占驱动。"""
+
+    def __enter__(self):
+        self.shared_driver = None
+        return self
+
+    def __exit__(self, *args):
+        if self.shared_driver is not None:
+            _close_selenium_driver(self.shared_driver)
+
+    def run_case(self, executor, case_data):
+        reuse = executor.browser != 'safari' and not case_data.get('prerequisites')
+        driver = self.shared_driver if reuse else None
+        if driver is None:
+            try:
+                driver = executor.create_selenium_driver()
+            except Exception as exc:
+                raise BrowserStartupError(str(exc)) from exc
+            if reuse:
+                self.shared_driver = driver
+        else:
+            try:
+                driver.delete_all_cookies()
+                driver.execute_script('window.localStorage.clear(); window.sessionStorage.clear();')
+            except Exception:
+                logger.warning('清理复用浏览器状态失败', exc_info=True)
+        try:
+            executor._check_suite_cancelled()
+            return _execute_selenium_case(executor, driver, case_data)
+        finally:
+            if not reuse:
+                _close_selenium_driver(driver)
+
+
 def _run_case_selenium(executor, case_data):
     """在独立 WebDriver 中执行单个用例（Selenium）。"""
+    with SeleniumSession() as session:
+        return session.run_case(executor, case_data)
+
+
+def _execute_selenium_case(executor, driver, case_data):
     import platform
 
-    driver = executor.create_selenium_driver()
-    try:
-        if executor.project.base_url:
+    if executor.project.base_url:
+        try:
             driver.get(executor.project.base_url)
-            try:
-                WebDriverWait(
-                    driver, 15 if platform.system() == 'Linux' else 10
-                ).until(lambda d: d.execute_script('return document.readyState') == 'complete')
-            except Exception:  # noqa: BLE001 - 首屏就绪超时也继续执行
-                pass
-            _wait_after_navigation()
-        return executor.execute_test_case_selenium_no_db(driver, case_data)
-    finally:
-        _close_selenium_driver(driver)
+        except Exception as exc:
+            raise RuntimeError(f'导航到基础URL失败: {exc}') from exc
+        try:
+            WebDriverWait(driver, 15 if platform.system() == 'Linux' else 10).until(
+                lambda d: d.execute_script('return document.readyState') == 'complete')
+        except Exception:  # 首屏就绪超时也继续执行
+            pass
+        _wait_after_navigation()
+    return executor.execute_test_case_selenium_no_db(driver, case_data)
 
 
 def _close_selenium_driver(driver):
@@ -2899,7 +2717,8 @@ def _mark_case_ready(case, case_result):
 
 
 def run_single_case(case, *, engine='playwright', browser='chrome', headless=False,
-                    executed_by=None, execution=None, storage_state_id=None, desktop=None, playwright_session=None):
+                    executed_by=None, execution=None, storage_state_id=None, desktop=None, playwright_session=None,
+                    case_data=None):
     """执行单个 UI 用例并把结果写入执行记录。
 
     与套件执行共用 ``execute_test_case_*_no_db``，因此 storageState、navigate、
@@ -2923,12 +2742,12 @@ def run_single_case(case, *, engine='playwright', browser='chrome', headless=Fal
     )
     executor.playwright_session = playwright_session
     executor.run_variables = {}
-    executor.variables = UiVariableContext(
-        case.project.variables, run=executor.run_variables)
-
-    case_data = executor._build_case_data(case)
     started = time.time()
     try:
+        case_data = case_data or executor._build_case_data(case)
+        if case_data['validation_error']:
+            raise ValueError(case_data['validation_error'])
+        executor.variables = UiVariableContext(case.project.variables, run=executor.run_variables)
         if engine == 'selenium':
             case_result = _run_case_selenium(executor, case_data)
         else:
@@ -2948,10 +2767,8 @@ def run_single_case(case, *, engine='playwright', browser='chrome', headless=Fal
             'end_time': datetime.now().isoformat(),
         }
     finally:
-        try:
-            executor.variables.clear()
-        except Exception:  # noqa: BLE001
-            pass
+        executor.variables.clear_temporary()
+        executor.variables.clear()
 
     _persist_case_execution(execution, case_result, started)
     _mark_case_ready(case, case_result)

@@ -159,6 +159,7 @@ class UiVariableContext:
         self.values = original_values
         self.types = original_types
         self.base_values = deepcopy(self.values)
+        self.base_strict = self.strict
 
     def get(self, path):
         parts = parse_path(path)
@@ -202,9 +203,11 @@ class UiVariableContext:
         self.types.clear()
         self.base_values.clear()
         self.temporary_names.clear()
+        self.strict = self.base_strict
 
     def clear_temporary(self):
         """恢复项目变量基线，并移除当前用例设置的临时变量。"""
+        self.strict = self.base_strict
         for name in self.temporary_names:
             if name in self.base_values:
                 self.values[name] = deepcopy(self.base_values[name])

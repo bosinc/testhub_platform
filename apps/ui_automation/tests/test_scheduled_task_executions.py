@@ -12,7 +12,7 @@ from apps.core.management.commands.run_all_scheduled_tasks import Command
 from apps.ui_automation import scheduled_tasks
 from apps.ui_automation.models import (
     TestCase as UiTestCase, TestCaseExecution, TestCaseStep, TestExecution, TestSuite,
-    TestSuiteTestCase, UiProject, UiScheduledTask,
+    TestCasePrerequisite, TestSuiteTestCase, UiProject, UiScheduledTask,
 )
 from apps.ui_automation.test_executor import TestExecutor
 
@@ -157,6 +157,24 @@ class ScheduledTaskExecutionTests(TestCase):
         self.assertEqual(self.task.last_result['status'], 'partial')
         self.assertEqual(self.task.last_result['success_count'], 1)
         self.assertEqual(self.task.last_result['failed_count'], 1)
+
+    def test_incompatible_prerequisite_fails_only_its_scheduled_case(self):
+        self.task.engine = 'selenium'
+        self.task.save(update_fields=['engine'])
+        state = UiTestCase.objects.create(name='登录', project=self.project, created_by=self.user)
+        TestCaseStep.objects.create(test_case=state, step_number=1, action_type='storageState')
+        runnable, incompatible = self.cases
+        TestCasePrerequisite.objects.create(test_case=incompatible, prerequisite_case=state, order=1)
+        args = self.start()
+        with patch('apps.ui_automation.test_executor._run_case_selenium',
+                   side_effect=lambda executor, case: self.case_result(case)) as run:
+            scheduled_tasks._run_task(*args)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[1]['id'], runnable.id)
+        records = TestCaseExecution.objects.filter(scheduled_task=self.task)
+        self.assertEqual(records.count(), 2)
+        self.assertEqual(records.get(test_case=runnable).status, 'passed')
+        self.assertIn('storageState', records.get(test_case=incompatible).error_message)
 
     def test_passed_suite_run_keeps_case_status(self):
         """套件执行不经过单用例入口，通过后用例状态保持不变。"""

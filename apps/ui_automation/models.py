@@ -723,6 +723,24 @@ class TestCase(models.Model):
         return super().save(*args, **kwargs)
 
 
+class TestCasePrerequisite(models.Model):
+    """只保存有序引用，前置用例仍可作为独立用例运行。"""
+    test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='prerequisite_links')
+    # 禁止直接删除公共前置，但允许整个项目级联删除。
+    prerequisite_case = models.ForeignKey(TestCase, on_delete=models.RESTRICT, related_name='dependent_links')
+    order = models.PositiveIntegerField(verbose_name='执行顺序')
+
+    class Meta:
+        db_table = 'ui_test_case_prerequisites'
+        ordering = ['order']
+        constraints = [
+            models.UniqueConstraint(fields=['test_case', 'prerequisite_case'], name='ui_case_prereq_unique'),
+            models.UniqueConstraint(fields=['test_case', 'order'], name='ui_case_prereq_order'),
+            models.CheckConstraint(condition=~models.Q(test_case=models.F('prerequisite_case')),
+                                   name='ui_case_prereq_not_self'),
+        ]
+
+
 class TestCaseFolder(models.Model):
     """UI 测试用例文件夹，使用父子关系构建嵌套目录。"""
     project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='test_case_folders', verbose_name='所属项目')

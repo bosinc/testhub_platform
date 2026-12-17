@@ -109,10 +109,11 @@
       v-model="showCreateDialog"
       :title="isEditing ? $t('uiAutomation.suite.editSuite') : $t('uiAutomation.suite.createSuite')"
       width="min(1300px, 96vw)"
-      class="suite-editor-dialog"
-      modal-class="suite-editor-overlay"
+      class="ui-case-selector-dialog"
+      modal-class="ui-case-selector-overlay"
       align-center
       append-to-body
+      destroy-on-close
       :close-on-click-modal="false"
     >
       <el-form ref="createFormRef" class="suite-editor-form" :model="createForm" :rules="formRules" label-width="100px">
@@ -123,148 +124,14 @@
           <el-input v-model="createForm.description" type="textarea" resize="none" :placeholder="$t('uiAutomation.common.description')" />
         </el-form-item>
         <el-form-item class="suite-cases-form-item" :label="$t('uiAutomation.suite.testCases')">
-          <div class="test-case-selector">
-            <div class="selector-panel">
-              <div class="panel-header">
-                <h4>{{ $t('uiAutomation.suite.availableCases') }}</h4>
-                <el-input
-                  v-model="testCaseSearchText"
-                  :placeholder="$t('uiAutomation.suite.searchCases')"
-                  clearable
-                  style="width: 200px;"
-                >
-                  <template #prefix>
-                    <el-icon><Search /></el-icon>
-                  </template>
-                </el-input>
-              </div>
-              <div class="panel-content">
-                <el-scrollbar height="100%">
-                  <el-tree
-                    ref="testCaseTreeRef"
-                    v-loading="testCasesLoading || suiteCasesLoading"
-                    :data="testCaseTree"
-                    :props="{ label: 'name', children: 'children' }"
-                    :filter-node-method="filterTestCaseNode"
-                    node-key="key"
-                    show-checkbox
-                    default-expand-all
-                    check-on-click-node
-                    :empty-text="$t('uiAutomation.common.noData')"
-                    @check="syncSelectedTestCases"
-                  >
-                    <template #default="{ data }">
-                      <span class="tree-node-label">
-                        <el-icon><Folder v-if="data.type === 'folder'" /><Document v-else /></el-icon>
-                        <el-tooltip :content="data.name" placement="top" :show-after="300">
-                          <span class="tree-node-name">{{ data.name }}</span>
-                        </el-tooltip>
-                        <template v-if="data.type === 'testCase'">
-                          <el-tag size="small" :type="getPriorityTag(data.priority)">
-                            {{ getPriorityText(data.priority) }}
-                          </el-tag>
-                          <el-tag size="small" :type="getCaseStatusTag(data.status)">
-                            {{ getCaseStatusText(data.status) }}
-                          </el-tag>
-                        </template>
-                      </span>
-                    </template>
-                  </el-tree>
-                </el-scrollbar>
-              </div>
-            </div>
-
-            <div class="selector-panel">
-              <div class="panel-header selected-panel-header">
-                <h4>{{ $t('uiAutomation.suite.selectedCases') }} ({{ selectedTestCases.length }})</h4>
-                <div class="panel-actions">
-                  <el-button text type="danger" :icon="Delete" :disabled="saving || draggingSelectedCases || !selectedTestCases.length" @click="clearSelectedTestCases">
-                    {{ $t('uiAutomation.suite.clearSelected') }}
-                  </el-button>
-                  <el-button text type="warning" :icon="Minus" :disabled="saving || draggingSelectedCases || !checkedSelectedTestCases.length" @click="removeCheckedTestCases">
-                    {{ $t('uiAutomation.suite.removeChecked') }}
-                  </el-button>
-                </div>
-              </div>
-              <div class="panel-content selected-cases-content" v-loading="suiteCasesLoading">
-                <el-scrollbar height="100%">
-                  <!-- tbody 交给 draggable 管理，Vue 数组顺序就是套件保存与执行顺序。 -->
-                  <table class="selected-cases-table" :aria-label="$t('uiAutomation.suite.selectedCases')">
-                    <colgroup>
-                      <col style="width: 30px" />
-                      <col />
-                      <col style="width: 48px" />
-                      <col style="width: 28px" />
-                    </colgroup>
-                    <thead>
-                      <tr>
-                        <th>
-                          <el-checkbox
-                            size="small"
-                            :model-value="allSelectedCasesChecked"
-                            :indeterminate="someSelectedCasesChecked"
-                            :disabled="saving || !selectedTestCases.length"
-                            :aria-label="$t('uiAutomation.suite.selectAllCases')"
-                            @change="toggleAllSelectedCases"
-                          />
-                        </th>
-                        <th>{{ $t('uiAutomation.suite.caseName') }}</th>
-                        <th class="selected-case-priority">{{ $t('uiAutomation.suite.priority') }}</th>
-                        <th class="selected-case-drag-cell" :aria-label="$t('uiAutomation.suite.dragToSort')" />
-                      </tr>
-                    </thead>
-                    <draggable
-                      v-model="selectedTestCases"
-                      tag="tbody"
-                      item-key="id"
-                      handle=".selected-case-drag-handle"
-                      :animation="160"
-                      :disabled="saving || suiteCasesLoading || testCasesLoading"
-                      ghost-class="selected-case-drag-ghost"
-                      :scroll-sensitivity="55"
-                      :scroll-speed="12"
-                      @start="draggingSelectedCases = true"
-                      @end="draggingSelectedCases = false"
-                    >
-                      <template #item="{ element: row }">
-                        <tr :data-case-id="row.id" @click="toggleSelectedCaseCheck(row)">
-                          <td @click.stop>
-                            <el-checkbox
-                              size="small"
-                              :model-value="checkedSelectedCaseIds.has(row.id)"
-                              :disabled="saving"
-                              :aria-label="row.name"
-                              @change="toggleSelectedCaseCheck(row)"
-                            />
-                          </td>
-                          <td>
-                            <el-tooltip :content="row.name" placement="top" :show-after="300" :disabled="draggingSelectedCases">
-                              <span class="selected-case-name">{{ row.name }}</span>
-                            </el-tooltip>
-                          </td>
-                          <td class="selected-case-priority">
-                            <el-tag size="small" :type="getPriorityTag(row.priority)">{{ getPriorityText(row.priority) }}</el-tag>
-                          </td>
-                          <!-- 拖拽手柄置于末列，与名称和优先级信息分开。 -->
-                          <td class="selected-case-drag-cell">
-                            <button
-                              type="button"
-                              class="selected-case-drag-handle"
-                              :disabled="saving || suiteCasesLoading || testCasesLoading"
-                              :title="$t('uiAutomation.suite.dragToSort')"
-                              :aria-label="$t('uiAutomation.suite.dragToSort')"
-                              @click.stop
-                            ><el-icon><Rank /></el-icon></button>
-                          </td>
-                        </tr>
-                      </template>
-                    </draggable>
-                  </table>
-                  <el-empty v-if="!selectedTestCases.length" :description="$t('uiAutomation.common.noData')" :image-size="60" />
-                </el-scrollbar>
-              </div>
-            </div>
-          </div>
+          <TestCaseSelector
+            v-model="selectedTestCases"
+            v-model:dragging="draggingSelectedCases"
+            :tree="testCaseTree"
+            :loading="testCasesLoading"
+            :selected-loading="suiteCasesLoading"
+            :saving="saving"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -328,13 +195,10 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import draggable from 'vuedraggable'
-import {
-  Plus, Search, Edit, Delete, VideoPlay, Folder, Document,
-  Rank, Minus
-} from '@element-plus/icons-vue'
+import { Plus, Search, Edit, Delete, VideoPlay } from '@element-plus/icons-vue'
+import TestCaseSelector from '@/components/ui-automation/TestCaseSelector.vue'
 import {
   getUiProjects,
   getTestSuites,
@@ -408,16 +272,7 @@ const testCasesLoading = ref(false)
 const suiteCasesLoading = ref(false)
 let suiteEditorRequestId = 0
 const selectedTestCases = ref([])
-const testCaseSearchText = ref('')
-const testCaseTreeRef = ref(null)
-const checkedSelectedTestCases = ref([])
 const draggingSelectedCases = ref(false)
-// 用业务 ID 维护勾选状态，拖动换位不会改变所选行。
-const checkedSelectedCaseIds = computed(() => new Set(checkedSelectedTestCases.value.map(row => row.id)))
-const allSelectedCasesChecked = computed(() => selectedTestCases.value.length > 0 &&
-  selectedTestCases.value.every(row => checkedSelectedCaseIds.value.has(row.id)))
-const someSelectedCasesChecked = computed(() => !allSelectedCasesChecked.value &&
-  selectedTestCases.value.some(row => checkedSelectedCaseIds.value.has(row.id)))
 
 // 运行配置
 const runConfig = reactive({
@@ -428,13 +283,6 @@ const runConfig = reactive({
 })
 const storageStates = ref([])
 const currentRunningSuite = ref(null)
-
-const filterTestCaseNode = (query, data) => {
-  if (!query || data.type === 'folder') return true
-  return data.name.toLowerCase().includes(query.toLowerCase())
-}
-
-watch(testCaseSearchText, value => testCaseTreeRef.value?.filter(value))
 
 // 加载项目列表
 const loadProjects = async () => {
@@ -492,8 +340,6 @@ const loadAvailableTestCases = async () => {
     const { data } = await getTestCaseTree({ project })
     if (requestId !== testCaseTreeRequestId || project !== projectId.value) return
     testCaseTree.value = data
-    await nextTick()
-    testCaseTreeRef.value?.filter(testCaseSearchText.value)
   } catch (error) {
     if (requestId !== testCaseTreeRequestId || project !== projectId.value) return
     console.error('获取测试用例列表失败:', error)
@@ -616,9 +462,6 @@ const editSuite = async (id) => {
       }),
       loadAvailableTestCases()
     ])
-    if (requestId !== suiteEditorRequestId || !showCreateDialog.value) return
-    await nextTick()
-    testCaseTreeRef.value?.setCheckedKeys(selectedTestCases.value.map(testCase => `case:${testCase.id}`))
   } catch (error) {
     if (requestId !== suiteEditorRequestId) return
     showCreateDialog.value = false
@@ -747,65 +590,14 @@ const pollSuiteStatus = (suiteId) => {
   }, 3000) // 每3秒轮询一次
 }
 
-// 树形勾选直接更新已选用例，同时保留原有执行顺序。
-const syncSelectedTestCases = () => {
-  if (saving.value || draggingSelectedCases.value) return
-  const checkedCases = (testCaseTreeRef.value?.getCheckedNodes(true, false) || [])
-    .filter(node => node.type === 'testCase')
-  const checkedIds = new Set(checkedCases.map(testCase => String(testCase.id)))
-  const updatedCases = selectedTestCases.value.filter(testCase => checkedIds.has(String(testCase.id)))
-  const updatedIds = new Set(updatedCases.map(testCase => String(testCase.id)))
-
-  checkedCases.forEach(testCase => {
-    if (!updatedIds.has(String(testCase.id))) {
-      updatedCases.push(testCase)
-      updatedIds.add(String(testCase.id))
-    }
-  })
-  selectedTestCases.value = updatedCases
-  checkedSelectedTestCases.value = checkedSelectedTestCases.value.filter(row => checkedIds.has(String(row.id)))
-}
-
-const clearSelectedChecks = () => {
-  checkedSelectedTestCases.value = []
-}
-
-const clearSelectedTestCases = () => {
-  selectedTestCases.value = []
-  clearSelectedChecks()
-  testCaseTreeRef.value?.setCheckedKeys([])
-}
-
-const removeCheckedTestCases = () => {
-  const checkedIds = new Set(checkedSelectedTestCases.value.map(tc => tc.id))
-  selectedTestCases.value = selectedTestCases.value.filter(tc => !checkedIds.has(tc.id))
-  clearSelectedChecks()
-  testCaseTreeRef.value?.setCheckedKeys(selectedTestCases.value.map(testCase => `case:${testCase.id}`))
-}
-
-const toggleSelectedCaseCheck = row => {
-  if (saving.value || draggingSelectedCases.value) return
-  checkedSelectedTestCases.value = checkedSelectedCaseIds.value.has(row.id)
-    ? checkedSelectedTestCases.value.filter(item => item.id !== row.id)
-    : [...checkedSelectedTestCases.value, row]
-}
-
-const toggleAllSelectedCases = checked => {
-  if (saving.value || draggingSelectedCases.value) return
-  checkedSelectedTestCases.value = checked ? [...selectedTestCases.value] : []
-}
-
 // 重置表单
 const resetForm = () => {
   suiteEditorRequestId += 1
   draggingSelectedCases.value = false
   suiteCasesLoading.value = false
-  clearSelectedChecks()
   createForm.name = ''
   createForm.description = ''
   selectedTestCases.value = []
-  testCaseSearchText.value = ''
-  testCaseTreeRef.value?.setCheckedKeys([])
   isEditing.value = false
   currentSuiteId.value = null
 }
@@ -814,15 +606,6 @@ const resetForm = () => {
 const cancelCreate = () => {
   showCreateDialog.value = false
   resetForm()
-}
-
-// 新增套件按钮点击
-const handleCreateButtonClick = async () => {
-  resetForm()
-  await loadAvailableTestCases()
-  showCreateDialog.value = true
-  await nextTick()
-  testCaseTreeRef.value?.setCheckedKeys([])
 }
 
 // 辅助方法
@@ -851,48 +634,6 @@ const getExecutionStatusText = (status) => {
   return statusKey ? t(`uiAutomation.status.${statusKey}`) : t('uiAutomation.status.unknown')
 }
 
-const getPriorityTag = (priority) => {
-  const priorityMap = {
-    'high': 'danger',
-    'medium': 'warning',
-    'low': 'info'
-  }
-  return priorityMap[priority] || 'info'
-}
-
-const getPriorityText = (priority) => {
-  const priorityKey = {
-    'high': 'high',
-    'medium': 'medium',
-    'low': 'low'
-  }[priority]
-  return priorityKey ? t(`uiAutomation.priority.${priorityKey}`) : t('uiAutomation.status.unknown')
-}
-
-const getCaseStatusTag = (status) => {
-  const statusMap = {
-    'draft': 'info',
-    'ready': 'primary',
-    'running': 'warning',
-    'passed': 'success',
-    'failed': 'danger'
-  }
-  return statusMap[status] || 'info'
-}
-
-const getCaseStatusText = (status) => {
-  const statusKey = {
-    'draft': 'draft',
-    'ready': 'ready',
-    'running': 'running',
-    'passed': 'passed',
-    'failed': 'failed'
-  }[status]
-  return statusKey ? t(`uiAutomation.status.${statusKey}`) : t('uiAutomation.status.unknown')
-}
-
-// 监听新增套件按钮
-const originalShowCreateDialog = showCreateDialog
 onMounted(async () => {
   // 登录后预加载可选远程能力，不阻塞套件列表。
   void loadUiRemoteCapabilities()
@@ -903,20 +644,10 @@ onMounted(async () => {
   await loadSuites()
 })
 
-// 监听对话框打开事件
-const openCreateDialog = async () => {
-  if (!isEditing.value) {
-    await loadAvailableTestCases()
-  }
-}
-
-// 修改新增套件按钮点击事件
 const handleNewSuite = async () => {
   resetForm()
   showCreateDialog.value = true
   await loadAvailableTestCases()
-  await nextTick()
-  testCaseTreeRef.value?.setCheckedKeys([])
 }
 </script>
 
@@ -950,30 +681,6 @@ const handleNewSuite = async () => {
   padding: 0 4px;
 }
 
-// 限制整个弹窗的高度（包含表单和底部按钮），滚动仅发生在左右用例列表中。
-:global(.suite-editor-dialog) {
-  display: flex;
-  flex-direction: column;
-  height: min(80vh, 760px);
-  max-height: calc(100dvh - 32px);
-  overflow: hidden;
-}
-
-:global(.suite-editor-overlay .el-overlay-dialog) {
-  overflow: hidden;
-}
-
-:global(.suite-editor-dialog .el-dialog__header),
-:global(.suite-editor-dialog .el-dialog__footer) {
-  flex: 0 0 auto;
-}
-
-:global(.suite-editor-dialog .el-dialog__body) {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
 .suite-editor-form {
   display: flex;
   flex-direction: column;
@@ -995,197 +702,6 @@ const handleNewSuite = async () => {
   min-height: 0;
   flex-wrap: nowrap;
   align-items: stretch;
-}
-
-// 测试用例选择器样式
-.test-case-selector {
-  display: flex;
-  gap: 16px;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-}
-
-.selector-panel {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid #dcdfe6;
-  border-radius: 4px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.panel-header {
-  flex: 0 0 auto;
-  background: #f5f7fa;
-  padding: 8px 12px;
-  border-bottom: 1px solid #dcdfe6;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-
-  h4 {
-    margin: 0;
-    font-size: 14px;
-    color: #303133;
-  }
-}
-
-.selected-panel-header {
-  flex-wrap: nowrap;
-
-  h4 {
-    flex: 0 0 auto;
-    white-space: nowrap;
-  }
-}
-
-.panel-actions {
-  display: flex;
-  flex-wrap: wrap;
-  padding: 4px 10px;
-  background: #f5f7fa;
-  border-bottom: 1px solid #dcdfe6;
-}
-
-.selected-panel-header .panel-actions {
-  flex: 1;
-  justify-content: flex-end;
-  flex-wrap: nowrap;
-  gap: 4px;
-  min-width: 0;
-  padding: 0;
-  background: transparent;
-  border: 0;
-}
-
-.selected-panel-header .panel-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.panel-content {
-  flex: 1;
-  overflow: hidden;
-  padding: 8px;
-  min-height: 0;
-}
-
-.panel-content :deep(.el-scrollbar),
-.panel-content :deep(.el-table) {
-  height: 100%;
-}
-
-.selected-cases-content :deep(.el-scrollbar__view) {
-  // 自定义滚动条覆盖在内容上方，预留内侧空隙以避开末列拖拽手柄。
-  box-sizing: border-box;
-  padding-right: 14px;
-}
-
-.selector-panel :deep(.el-table th.el-table__cell) {
-  padding: 6px 0;
-}
-
-.tree-node-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-}
-
-.tree-node-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tree-node-label :deep(.el-tag) {
-  flex: 0 0 auto;
-}
-
-.selected-cases-table {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: 12px;
-  // 避免继承表单的 32px 行高，复选框与手柄不会额外撑高列表。
-  line-height: 23px;
-  color: var(--el-text-color-regular);
-
-  th, td {
-    padding: 4px 5px;
-    border-bottom: 1px solid var(--el-border-color-lighter);
-    text-align: left;
-    vertical-align: middle;
-  }
-
-  th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    color: var(--el-text-color-secondary);
-    background: var(--el-bg-color);
-  }
-
-  tbody tr {
-    height: 40px;
-    cursor: pointer;
-  }
-
-  tbody tr:hover {
-    background: var(--el-fill-color-light);
-  }
-
-  .selected-case-priority,
-  .selected-case-drag-cell {
-    padding-right: 4px;
-    padding-left: 4px;
-    text-align: center;
-    white-space: nowrap;
-  }
-
-  :deep(.el-checkbox) {
-    height: 24px;
-    vertical-align: middle;
-  }
-}
-
-.selected-case-name {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.selected-case-drag-handle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  font-size: 12px;
-  line-height: 1;
-  vertical-align: middle;
-  background: transparent;
-  color: var(--el-text-color-secondary);
-  cursor: grab;
-  touch-action: none;
-
-  &:active { cursor: grabbing; }
-  &:disabled { cursor: not-allowed; opacity: 0.4; }
-}
-
-.selected-case-drag-ghost {
-  background: var(--el-color-primary-light-9);
-  opacity: 0.5;
 }
 
 :deep(.el-table__row) {

@@ -1,15 +1,26 @@
 <template>
   <div class="structured-step-editor">
     <div v-if="showToolbar" class="steps-toolbar">
-      <span>{{ title || t('uiAutomation.stepEditor.title') }} ({{ modelValue.length }})</span>
+      <span>{{ title || t('uiAutomation.stepEditor.title') }} ({{ prerequisites.length + modelValue.length }})</span>
       <el-button size="default" @click="addStep">{{ t('uiAutomation.testCase.addStep') }}</el-button>
     </div>
+    <!-- 每条前置引用只占一行，不参与主用例步骤的拖拽和展开。 -->
+    <section v-for="(item, index) in prerequisites" :key="item.id" class="step-row prerequisite-step">
+      <header class="step-header">
+        <el-icon class="step-lock" :title="t('uiAutomation.testCase.prerequisite.title')"><Lock /></el-icon>
+        <span class="step-number">{{ index + 1 }}</span>
+        <span class="prerequisite-source" :title="item.name">{{ item.name }}</span>
+        <el-button size="default" text type="danger" :title="t('uiAutomation.testCase.prerequisite.unlink')" @click="unlinkPrerequisite(item.id)">
+          {{ t('uiAutomation.common.delete') }}
+        </el-button>
+      </header>
+    </section>
     <draggable v-model="localSteps" :item-key="getStepKey" handle=".drag-handle" @change="emitSteps">
       <template #item="{ element, index }">
         <section class="step-row" :class="{ expanded: element.expanded }">
           <header class="step-header">
             <el-icon class="drag-handle"><Rank /></el-icon>
-            <span class="step-number">{{ index + 1 }}</span>
+            <span class="step-number">{{ prerequisites.length + index + 1 }}</span>
             <!-- 步骤描述放在摘要行，折叠后仍可查看和编辑。 -->
             <el-input v-model="element.description" class="description-field" size="default" :placeholder="t('uiAutomation.stepEditor.description')" @input="emitSteps" />
             <el-button size="default" text @click="element.expanded = !element.expanded; emitSteps()" :aria-label="t(element.expanded ? 'uiAutomation.stepEditor.collapseStep' : 'uiAutomation.stepEditor.expandStep')">
@@ -127,7 +138,7 @@
         </section>
       </template>
     </draggable>
-    <el-empty v-if="!modelValue.length" :description="t('uiAutomation.stepEditor.empty')" :image-size="48" />
+    <el-empty v-if="!modelValue.length && !prerequisites.length" :description="t('uiAutomation.stepEditor.empty')" :image-size="48" />
   </div>
 </template>
 
@@ -135,12 +146,13 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import draggable from 'vuedraggable'
-import { Rank, MagicStick, ArrowDown, ArrowUp } from '@element-plus/icons-vue'
+import { Rank, MagicStick, ArrowDown, ArrowUp, Lock } from '@element-plus/icons-vue'
 import ElementPageSelect from './ElementPageSelect.vue'
 import { getElementPageId } from '@/utils/ui-automation'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
+  prerequisites: { type: Array, default: () => [] },
   elements: { type: Array, default: () => [] },
   pages: { type: Array, default: () => [] },
   storageStates: { type: Array, default: () => [] },
@@ -150,10 +162,15 @@ const props = defineProps({
   helperActions: { type: Boolean, default: false },
   showToolbar: { type: Boolean, default: true }
 })
-const emit = defineEmits(['update:modelValue', 'change', 'helper', 'variable', 'search-elements', 'open-element-selector'])
+const emit = defineEmits(['update:modelValue', 'update:prerequisites', 'change', 'helper', 'variable', 'search-elements', 'open-element-selector'])
 // 与后端 LocatorStrategy 名称保持一致，保证步骤编辑和代码生成使用同一套值。
 const strategies = ['role', 'label', 'placeholder', 'text', 'test-id', 'title', 'alt-text', 'css', 'xpath']
 const { t } = useI18n()
+// 只更新主用例的引用草稿，不删除源用例或改动普通步骤。
+const unlinkPrerequisite = id => {
+  emit('update:prerequisites', props.prerequisites.filter(item => item.id !== id))
+}
+
 // 动作标识保持不变，仅展示文案随当前语言即时更新。
 const actionTypes = ['click', 'fill', 'press', 'select', 'check', 'uncheck', 'hover', 'getText', 'waitFor', 'scroll', 'screenshot', 'assert', 'wait', 'switchTab', 'navigate', 'setVariable', 'storageState']
 const actions = computed(() => actionTypes.map(value => ({
@@ -356,7 +373,12 @@ const onElementChange = (step, id) => {
 .step-header > .description-field { flex: 1 1 30%; min-width: min(120px, 100%); }
 .step-header > .el-button { flex: 0 0 auto; margin: 0; }
 .drag-handle { cursor: grab; color: var(--el-text-color-secondary); }
-.step-number { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%; background: #409eff; color: #fff; font-weight: 600; }
+.step-number { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; flex: 0 0 auto; border-radius: 12px; background: #409eff; color: #fff; font-weight: 600; }
+.prerequisite-step { background: var(--el-fill-color-light); font-size: 14px; }
+.prerequisite-step .step-number { background: var(--el-color-info); }
+.step-lock { color: var(--el-text-color-secondary); }
+.prerequisite-step .step-header { flex-wrap: nowrap; }
+.prerequisite-source { min-width: 0; margin-right: auto; padding: 2px 7px; border-radius: 4px; color: var(--el-color-primary-dark-2); background: var(--el-color-primary-light-9); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .storage-state-option-name, .storage-state-option-note { display: inline-block; width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .storage-state-option-note { color: var(--el-text-color-secondary); font-size: 12px; text-align: right; }
 /* 以组件所在容器而非浏览器宽度响应，兼容侧栏拖动和脚本编辑器分栏。 */

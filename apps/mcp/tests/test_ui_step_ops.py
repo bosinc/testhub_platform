@@ -12,7 +12,9 @@ from apps.mcp.confirm import approve_pending
 from apps.mcp.models import McpPendingConfirm
 from apps.mcp.tests.test_tools_extended import BaseFixture
 from apps.mcp.tests.utils import ctx_with_jwt
-from apps.ui_automation.models import Element, LocatorStrategy, TestCase as UiCase, TestCaseStep
+from apps.ui_automation.models import (
+    Element, LocatorStrategy, TestCase as UiCase, TestCasePrerequisite, TestCaseStep, TestSuite, TestSuiteTestCase,
+)
 
 
 class UiStepOpsTests(BaseFixture):
@@ -37,6 +39,49 @@ class UiStepOpsTests(BaseFixture):
 
     def detail(self):
         return tools.get_ui_case(self.ctx, self.case.pk)
+
+    def test_prerequisite_preview_create_order_and_suite_totals(self):
+        other = UiCase.objects.create(name='准备数据', project=self.ui_project, created_by=self.user)
+        TestCaseStep.objects.create(test_case=other, step_number=1, action_type='wait')
+        preview = tools.preview_create_ui_case(self.ctx, self.ui_project.pk, {
+            'name': '订单', 'steps': [{'action_type': 'wait'}], 'prerequisite_case_ids': [other.pk, self.case.pk],
+        })
+        self.assertIn('准备数据', preview['preview'])
+        result = tools.confirm_create_ui_case(self.ctx, preview['confirm_token'])
+        case_id = result['case_id']
+        detail = tools.get_ui_case(self.ctx, case_id)
+        self.assertEqual([item['id'] for item in detail['prerequisites']], [other.pk, self.case.pk])
+        self.assertEqual(self.detail()['dependents'], [{'id': case_id, 'name': '订单'}])
+        suite = TestSuite.objects.create(project=self.ui_project, name='回归')
+        TestSuiteTestCase.objects.create(test_suite=suite, test_case_id=case_id, order=1)
+        TestSuiteTestCase.objects.create(test_suite=suite, test_case=other, order=2)
+        for text in [tools.preview_run_ui_case(self.ctx, case_id)['preview'],
+                     tools.preview_run_ui_suite(self.ctx, suite.pk)['preview']]:
+            self.assertLess(text.index('准备数据'), text.index(self.case.name))
+            self.assertIn('共 5 个步骤', text)
+        with self.assertRaises(ToolError):
+            tools.preview_update_ui_case(self.ctx, other.pk, {
+                'step_ops': [{'op': 'delete', 'step_id': other.steps.get().pk}],
+            })
+        with self.assertRaises(ToolError):
+            tools.preview_update_ui_case(self.ctx, case_id, {'steps': []})
+        preview = tools.preview_update_ui_case(self.ctx, case_id, {'prerequisite_case_ids': [], 'steps': []})
+        self.assertIn('改为 [无]', preview['preview'])
+        result = tools.confirm_update_ui_case(self.ctx, preview['confirm_token'])
+        self.assertIn('prerequisite_case_ids', result['updated_fields'])
+        self.assertEqual(self.detail()['dependents'], [])
+
+    def test_confirm_checks_new_nested_reference_after_preview(self):
+        target = UiCase.objects.create(name='前置', project=self.ui_project, created_by=self.user)
+        TestCaseStep.objects.create(test_case=target, step_number=1, action_type='wait')
+        preview = tools.preview_update_ui_case(self.ctx, self.case.pk, {
+            'name': '不应修改', 'prerequisite_case_ids': [target.pk],
+        })
+        TestCasePrerequisite.objects.create(test_case=target, prerequisite_case=self.case, order=1)
+        with self.assertRaises(ToolError):
+            tools.confirm_update_ui_case(self.ctx, preview['confirm_token'])
+        self.assertEqual(self.detail()['prerequisites'], [])
+        self.assertEqual(self.detail()['name'], self.case.name)
 
     def test_detail_is_complete_uncached_and_permission_checked(self):
         detail = self.detail()

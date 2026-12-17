@@ -1010,6 +1010,8 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
 
 class TestCaseSerializer(serializers.ModelSerializer):
     """测试用例序列化器"""
+    prerequisites = serializers.SerializerMethodField()
+    dependents = serializers.SerializerMethodField()
     steps = TestCaseStepSerializer(many=True, read_only=True)
     created_by = serializers.PrimaryKeyRelatedField(queryset=User.objects.all(), required=False)
     created_by_name = serializers.CharField(source='created_by.username', read_only=True)
@@ -1019,8 +1021,16 @@ class TestCaseSerializer(serializers.ModelSerializer):
         model = TestCase
         fields = [
             'id', 'name', 'description', 'folder', 'project', 'project_name', 'status', 'priority',
-            'created_by', 'created_by_name', 'created_at', 'updated_at', 'steps'
+            'created_by', 'created_by_name', 'created_at', 'updated_at', 'steps', 'prerequisites', 'dependents'
         ]
+
+    def get_prerequisites(self, obj):
+        from .prerequisites import prerequisites
+        return prerequisites(obj)
+
+    def get_dependents(self, obj):
+        from .prerequisites import dependents
+        return dependents(obj)
 
     def validate_folder(self, folder):
         project = self.initial_data.get('project') or getattr(self.instance, 'project_id', None)
@@ -1041,7 +1051,8 @@ class TestCaseListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TestCase
-        fields = [field for field in TestCaseSerializer.Meta.fields if field != 'steps'] + ['steps_count']
+        fields = [field for field in TestCaseSerializer.Meta.fields
+                  if field not in ('steps', 'prerequisites', 'dependents')] + ['steps_count']
 
 
 class TestCaseDetailSerializer(TestCaseSerializer):

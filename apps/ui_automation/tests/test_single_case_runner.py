@@ -90,6 +90,10 @@ class StorageStateStepTest(SingleCaseFixture):
 
 
 class RunSingleCaseTest(SingleCaseFixture):
+    def setUp(self):
+        super().setUp()
+        TestCaseStep.objects.create(test_case=self.case, step_number=1, action_type='wait')
+
     def test_persists_result_into_prebuilt_execution(self):
         execution = self._execution()
         case_result = {
@@ -133,6 +137,7 @@ class CaseStatusTransitionTest(SingleCaseFixture):
 
     def _run(self, status, during=None, steps=None):
         """按给定结果跑一次，返回落库后的用例状态。"""
+        TestCaseStep.objects.get_or_create(test_case=self.case, step_number=1, defaults={'action_type': 'wait'})
         if steps is None:
             steps = [{'step_number': 1, 'success': status == 'passed'}]
 
@@ -230,7 +235,7 @@ class RunViewDelegatesTest(SingleCaseFixture):
             'error': '元素超时', 'screenshots': [],
         }
 
-        def fake_run(case, *, engine, browser, headless, executed_by, execution):
+        def fake_run(case, *, engine, browser, headless, executed_by, execution, case_data):
             execution.status = 'failed'
             execution.error_message = '元素超时'
             execution.execution_logs = json.dumps(case_result['steps'], ensure_ascii=False)

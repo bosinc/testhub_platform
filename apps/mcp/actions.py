@@ -190,7 +190,7 @@ def _plan_ui_case_steps(case, data):
     if not isinstance(data, dict) or not data:
         raise McpActionError('data 不能为空，请提供需要更新的字段')
     allowed = {'name', 'description', 'folder_id', 'folder_path', 'create_missing',
-               'priority', 'status', 'steps', 'step_ops'}
+               'priority', 'status', 'steps', 'step_ops', 'prerequisite_case_ids'}
     if set(data) - allowed:
         raise McpActionError(f'data 含未知字段: {", ".join(sorted(set(data) - allowed))}')
     if 'steps' in data and 'step_ops' in data:
@@ -204,6 +204,21 @@ def _plan_ui_case_steps(case, data):
     except ValidationError as exc:
         raise McpActionError(str(exc.detail)) from exc
     return existing, None
+
+
+def _ui_prerequisites(case, data, prepared, *, save=False):
+    """确认不信任预览快照，使用与页面相同的最终状态校验。"""
+    from apps.ui_automation.prerequisites import save_prerequisites, validate_prerequisites
+    try:
+        if save:
+            return save_prerequisites(case, data, prepared)
+        return validate_prerequisites(case, data, prepared)
+    except ValidationError as exc:
+        raise McpActionError(str(exc.detail)) from exc
+
+
+def _ui_order(items):
+    return ' → '.join(f"{item['name']} (#{item['id']})" for item in items) or '无'
 
 
 def _element_validation_warning(element):
@@ -640,10 +655,6 @@ def run_ui_case_action(arguments: dict, user) -> dict:
     browser = arguments.get('browser', 'chrome')
     headless = bool(arguments.get('headless', True))
 
-    # 与页面 views.TestCaseViewSet.run 一致：登录态步骤只有 Playwright 引擎支持。
-    if engine == 'selenium' and case.steps.filter(action_type='storageState').exists():
-        raise McpActionError('该用例包含登录态（storageState）步骤，必须使用 playwright 引擎执行')
-
     try:
         execution = start_case_execution(case, user, engine=engine,
                                          browser=browser, headless=headless)
@@ -842,6 +853,7 @@ def create_testcase_action(arguments: dict, user) -> dict:
     }
 
 
+@transaction.atomic
 def create_ui_case_action(arguments: dict, user) -> dict:
     """新建 UI 自动化用例，可同时关联到功能测试用例。
 
@@ -866,6 +878,8 @@ def create_ui_case_action(arguments: dict, user) -> dict:
         raise McpActionError(
             f"data.status 无效: {status}，可选: {', '.join(dict(UiCase.STATUS_CHOICES))}")
 
+    from apps.ui_automation.case_tree import lock_tree_project
+    lock_tree_project(project.id)
     folder = _resolve_folder_target(
         data.get('folder_id'), data.get('folder_path'), project.id, TestCaseFolder,
         field='data.folder_path', label='用例目录',
@@ -892,6 +906,7 @@ def create_ui_case_action(arguments: dict, user) -> dict:
             created_by=user,
         )
         from apps.ui_automation.steps import save_steps
+        _ui_prerequisites(case, data, steps, save=True)
         steps_created = len(save_steps(case, steps)['created'])
 
         result = {
@@ -1081,6 +1096,8 @@ def update_ui_case_action(arguments: dict, user) -> dict:
         changed.append('folder')
 
     case.save()
+    if _ui_prerequisites(case, data, prepared, save=True):
+        changed.append('prerequisite_case_ids')
     steps_result = (save_steps(case, prepared) if prepared is not None
                     else {'created': [], 'updated': [], 'deleted': []})
     if prepared is not None:
@@ -2316,15 +2333,28 @@ def _preview_update_ui_case(arguments, user):
     """读取一致的步骤列表并展示增删改差异；无效请求不签发确认令牌。"""
     from apps.ui_automation.models import TestCase as UiCase
     from apps.ui_automation.steps import describe_step_changes
-    case = UiCase.objects.select_for_update().filter(
+    from apps.ui_automation.case_tree import lock_tree_project
+    from apps.ui_automation.prerequisites import prerequisites, dependents
+    accessible = UiCase.objects.filter(
         pk=arguments.get('case_id'), project__in=accessible_ui_projects(user)
-    ).first()
+    )
+    project_id = accessible.values_list('project_id', flat=True).first()
+    if not project_id:
+        raise McpActionError('UI 用例不存在或无权限')
+    lock_tree_project(project_id)
+    case = accessible.select_for_update().first()
     if case is None:
         raise McpActionError('UI 用例不存在或无权限')
     data = arguments.get('data')
     existing, prepared = _plan_ui_case_steps(case, data)
     text = f'将更新 UI 自动化用例 {case.id}「{case.name}」：字段 {", ".join(sorted(data))}'
+    after = _ui_prerequisites(case, data, prepared)
+    if 'prerequisite_case_ids' in data:
+        text += f'；前置用例由 [{_ui_order(prerequisites(case))}] 改为 [{_ui_order(after)}]'
     if prepared is not None:
+        affected = dependents(case)
+        if affected:
+            text += f"；影响 {len(affected)} 条主用例：" + '、'.join(item['name'] for item in affected)
         changes = describe_step_changes(existing, prepared)
         counts = {op: sum(item['op'] == op for item in changes) for op in ('insert', 'update', 'delete')}
         text += (f"；步骤新增 {counts['insert']}、修改/重排 {counts['update']}、删除 {counts['delete']}"
@@ -2369,6 +2399,43 @@ def _preview_update_testcase(arguments, user):
     return text
 
 
+def _preview_ui_execution(arguments, user, *, suite):
+    from apps.ui_automation.case_plans import build_case_plans
+    from apps.ui_automation.models import TestCase, TestSuite
+    engine = arguments.get('engine', 'playwright')
+    model = TestSuite if suite else TestCase
+    target = model.objects.filter(pk=arguments.get('suite_id' if suite else 'case_id'),
+                                  project__in=accessible_ui_projects(user)).first()
+    if not target:
+        raise McpActionError('UI 套件或用例不存在或无权限')
+    cases = ([item.test_case for item in target.suite_test_cases.select_related('test_case').order_by('order')]
+             if suite else [target])
+    plans = build_case_plans(target.project_id, cases, engine)
+    label = '套件' if suite else '用例'
+    lines = [f'将以 {engine}/{arguments.get("browser", "chrome")} 执行 UI {label}「{target.name}」（{len(cases)} 个用例）']
+    for plan in plans:
+        line = f"「{plan['name']}」前置用例：{_ui_order(plan['prerequisites'])}；共 {len(plan['steps'])} 个步骤"
+        if plan['validation_error']:
+            line += f"；校验失败：{plan['validation_error']}"
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def _preview_create_ui_case(arguments, user):
+    from apps.ui_automation.models import TestCase
+    project = accessible_ui_projects(user).filter(pk=arguments.get('project_id')).first()
+    if not project:
+        raise McpActionError('UI 项目不存在或无权限')
+    data = arguments.get('data') or {}
+    steps = data.get('steps') or []
+    text = (f'将在 UI 项目「{project.name}」新建 UI 自动化用例「{data.get("name", "未命名")}」'
+            f'（{len(steps)} 个步骤）')
+    if 'prerequisite_case_ids' in data:
+        items = _ui_prerequisites(TestCase(project=project), data, _build_ui_steps(project.pk, steps))
+        text += f'；前置用例：{_ui_order(items)}'
+    return text + _link_preview_note(arguments.get('test_case_id'), 'ui_test_case', bool(arguments.get('replace_link')))
+
+
 def build_preview(tool_name: str, arguments: dict, user) -> str:
     """构造 preview 文本；无法预览时给出通用描述。"""
     # 步骤预览必须成功校验，不能降级成不包含影响详情的通用确认。
@@ -2376,6 +2443,10 @@ def build_preview(tool_name: str, arguments: dict, user) -> str:
         return _preview_update_testcase(arguments, user)
     if tool_name == 'confirm_update_ui_case':
         return _preview_update_ui_case(arguments, user)
+    if tool_name == 'confirm_create_ui_case':
+        return _preview_create_ui_case(arguments, user)
+    if tool_name in ('confirm_run_ui_case', 'confirm_run_ui_suite'):
+        return _preview_ui_execution(arguments, user, suite=tool_name == 'confirm_run_ui_suite')
     if tool_name == 'confirm_update_api_scenario_case':
         return _preview_update_api_scenario_case(arguments, user)
     if tool_name == 'confirm_update_test_plan_results':
@@ -2415,18 +2486,6 @@ def build_preview(tool_name: str, arguments: dict, user) -> str:
                     + (f'，其中 {write_count} 个写请求 POST/PUT/PATCH/DELETE'
                        if write_count else '')
                     + f'；{environment_note}；会真实发起 HTTP 调用）')
-        if tool_name == 'confirm_run_ui_case':
-            from apps.ui_automation.models import TestCase as UiCase
-            case = UiCase.objects.filter(id=arguments.get('case_id')).first()
-            return (f'将以 {arguments.get("engine", "playwright")} 无头模式执行 UI 用例'
-                    f'「{case.name if case else arguments.get("case_id")}」')
-        if tool_name == 'confirm_run_ui_suite':
-            from apps.ui_automation.models import TestSuite
-            suite = TestSuite.objects.filter(id=arguments.get('suite_id')).first()
-            count = suite.suite_test_cases.count() if suite else 0
-            return (f'将以 {arguments.get("engine", "playwright")}/'
-                    f'{arguments.get("browser", "chrome")} 执行 UI 套件'
-                    f'「{suite.name if suite else arguments.get("suite_id")}」（{count} 个用例）')
         if tool_name == 'confirm_run_perf_scene':
             from apps.perf_testing.models import PerfScenario
             scene = PerfScenario.objects.filter(id=arguments.get('scene_id')).first()
@@ -2436,16 +2495,6 @@ def build_preview(tool_name: str, arguments: dict, user) -> str:
         if tool_name == 'confirm_create_testcase':
             data = arguments.get('data') or {}
             return f'将在项目 {arguments.get("project_id")} 创建测试用例「{data.get("title", "未命名")}」'
-        if tool_name == 'confirm_create_ui_case':
-            from apps.ui_automation.models import UiProject
-            data = arguments.get('data') or {}
-            project = UiProject.objects.filter(id=arguments.get('project_id')).first()
-            steps = data.get('steps') or []
-            link = arguments.get('test_case_id')
-            return (f'将在 UI 项目「{project.name if project else arguments.get("project_id")}」'
-                    f'新建 UI 自动化用例「{data.get("name", "未命名")}」（{len(steps)} 个步骤）'
-                    + _link_preview_note(link, 'ui_test_case',
-                                         bool(arguments.get('replace_link'))))
         if tool_name == 'confirm_create_api_scenario_case':
             from apps.api_testing.models import ApiProject
             data = arguments.get('data') or {}

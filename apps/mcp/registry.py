@@ -298,6 +298,7 @@ _TOOLS = [
         summary='获取 UI 用例及完整步骤、稳定步骤 ID',
         description='读取可访问的 UI 用例详情，不使用缓存。返回 case_id/name/description/'
                     'project_id/project_name/folder_id/folder_path/priority/status/created_at/updated_at，'
+                    'prerequisites（有序前置）和 dependents（引用方）均为 id/name 摘要。'
                     'steps 按执行顺序包含 id/step_number/action_type/element_id/input_value/'
                     'action_params/wait_time/assert_type/assert_value/description。'
                     '修改指定步骤前读取本工具，以 steps[].id 作为 step_ops 的 step_id，序号仅用于展示。',
@@ -440,6 +441,7 @@ _TOOLS = [
         domain='ui-automation',
         summary='预览执行 UI 自动化用例（危险操作第一步）',
         description='危险操作第一步：生成执行 UI 自动化用例的影响预览并返回 confirm_token（5 分钟有效）。'
+                    '展示前置执行顺序和拼接后的总步骤数。'
                     '可选执行引擎（playwright/selenium）、浏览器与 headless 模式。'
                     '本步骤不执行任何用例，确认执行请调用 confirm_run_ui_case。',
         read_only=False, idempotent=False, paired_with='confirm_run_ui_case',
@@ -460,6 +462,7 @@ _TOOLS = [
         domain='ui-automation',
         summary='预览执行 UI 自动化套件（危险操作第一步）',
         description='危险操作第一步：生成执行 UI 自动化套件的影响预览并返回 confirm_token（5 分钟有效）。'
+                    '按主用例展示前置执行顺序和拼接后的总步骤数。'
                     '可选引擎（playwright/selenium）、浏览器、headless 与登录态 storage_state_id。'
                     '本步骤不启动浏览器，确认执行请调用 confirm_run_ui_suite；'
                     '执行后可用 get_ui_suite_execution 轮询结果。',
@@ -536,7 +539,7 @@ _TOOLS = [
                     '（「父目录/子目录」路径，只知目录名时用它）, '
                     'create_missing?（末级目录不存在时是否自动创建，默认 false）, '
                     'priority?（high/medium/low，或中文 高/中/低）, '
-                    'status?, steps?: '
+                    'status?, prerequisite_case_ids?（同项目有步骤、无前置的用例 ID 有序数组）, steps?: '
                     '[{action_type, element_id?, input_value?, action_params?, wait_time?, '
                     'assert_type?, assert_value?, description?}]}；'
                     'test_case_id 传入功能测试用例 ID 时创建后自动建立 UI 自动化关联；'
@@ -718,6 +721,7 @@ _TOOLS = [
         domain='ui-automation',
         summary='预览更新 UI 自动化用例（危险操作第一步）',
         description='预览更新 UI 用例，返回步骤增删改差异及 confirm_token（5 分钟有效）。'
+                    'prerequisite_case_ids 为有序前置用例 ID 数组，省略保留，[] 清空，不允许嵌套。'
                     'data 支持 name/description/folder_id 或 folder_path/create_missing/'
                     'priority（high/medium/low 或 高/中/低）/status（draft/ready/running/passed/failed）。'
                     'steps 为完整列表：带 id 更新、不带 id 新增、未提交的删除，[] 清空，按数组顺序重排并保留 ID。'

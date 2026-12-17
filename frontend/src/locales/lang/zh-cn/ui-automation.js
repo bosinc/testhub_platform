@@ -1322,6 +1322,16 @@ export default {
 
   // 测试用例管理
   testCase: {
+    prerequisite: {
+      title: '前置用例', steps: '前置用例步骤', select: '选择前置用例',
+      unlink: '仅解除引用，不删除源用例',
+      self: '当前用例', nested: '已有前置', noSteps: '暂无步骤',
+      referenced: '被 {count} 条主用例引用', noNesting: '被引用的用例不能再添加前置',
+      impact: '步骤修改将影响 {count} 条主用例：{names}。确认保存？',
+      runSaved: '当前有未保存的修改。本次只执行已保存的前置用例和步骤，继续运行？',
+      timeout: '执行请求超时，后台可能仍在运行。请到执行记录查看结果，避免重复执行。',
+      loadFailed: '加载前置用例失败，请重试', deleteFailed: '删除用例失败'
+    },
     title: '测试用例管理',
     // 测试用例运行相关
     run: {

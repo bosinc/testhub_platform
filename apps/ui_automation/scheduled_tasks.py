@@ -8,7 +8,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from .models import (
-    StorageState, TestCase, TestCaseExecution, TestCaseStep, TestExecution,
+    StorageState, TestCase, TestCaseExecution, TestExecution,
     TestSuite, UiScheduledTask,
 )
 from .test_executor import PlaywrightSession, TestExecutor, run_single_case
@@ -44,8 +44,8 @@ def start_scheduled_task(task_id, *, automatic=False):
         if task.storage_state_id and not StorageState.objects.filter(
                 pk=task.storage_state_id, project_id=task.project_id).exists():
             raise ValueError('登录态不存在或不属于任务关联项目')
-        if task.engine == 'selenium' and (task.storage_state_id or TestCaseStep.objects.filter(
-                test_case__in=cases, action_type='storageState').exists()):
+        # 步骤级登录态由每条执行链单独校验，不能阻断同批其他用例。
+        if task.engine == 'selenium' and task.storage_state_id:
             raise ValueError('包含登录态配置的任务必须使用 Playwright 执行')
         if not automatic and task.engine == 'playwright':
             from .playwright_engine import PlaywrightTestEngine

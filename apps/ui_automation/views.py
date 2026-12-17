@@ -50,6 +50,7 @@ from .serializers import (
     validate_test_case_step_data,
 )
 from .steps import prepare_steps, prepare_step_ops, save_steps, step_data
+from .prerequisites import prerequisite_ids, save_prerequisites, validate_prerequisites
 from . import case_tree, element_tree
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
@@ -1497,6 +1498,8 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
 
         try:
             from .models import TestSuiteTestCase
+            if not TestCase.objects.filter(pk=test_case_id, project_id=test_suite.project_id).exists():
+                raise ValueError('用例必须属于套件所在项目')
             suite_test_case = TestSuiteTestCase.objects.create(
                 test_suite=test_suite,
                 test_case_id=test_case_id,
@@ -1909,9 +1912,16 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         created_by = request.query_params.get('created_by')
         if created_by and str(created_by).isdigit():
             cases = cases.filter(created_by_id=int(created_by))
+        # 仅前置选择器需要禁选信息，左侧用例树保持原有字段与查询。
+        extra_fields = []
+        if request.query_params.get('prerequisite_candidates') == '1':
+            from .models import TestCasePrerequisite
+            cases = cases.annotate(has_prerequisites=models.Exists(
+                TestCasePrerequisite.objects.filter(test_case_id=models.OuterRef('pk'))))
+            extra_fields.append('has_prerequisites')
         cases = cases.order_by('name', 'id').values(
             'id', 'name', 'folder_id', 'priority', 'status', 'steps_count',
-            'created_by_id', 'created_by__username', 'sort_order',
+            'created_by_id', 'created_by__username', 'sort_order', *extra_fields,
         )
         for case in cases:
             parent = folder_nodes.get(case['folder_id'])
@@ -1921,6 +1931,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 'priority': case['priority'], 'status': case['status'], 'steps_count': case['steps_count'],
                 'created_by': case['created_by_id'], 'created_by_name': case['created_by__username'],
                 '_sort_order': case['sort_order'],
+                **{field: case[field] for field in extra_fields},
             }
             (parent['children'] if parent else roots).append(node)
         # 目录与用例在同一个父节点下混排，保持两次轻量查询和原有响应字段。
@@ -2009,16 +2020,20 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             models.Q(owner=self.request.user) | models.Q(members=self.request.user)
         ).exists():
             raise ValidationError({'project': '无权访问该项目'})
+        case_tree.lock_tree_project(project.pk)
         prepared = prepare_steps(project.pk, self.request.data.get('steps', []))
         instance = serializer.save(created_by=self.request.user)
+        save_prerequisites(instance, self.request.data, prepared)
         save_steps(instance, prepared)
         log_operation('create', 'test_case', instance.id, instance.name, self.request.user)
 
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def copy_case(self, request, pk=None):
         """复制测试用例"""
         test_case = self.get_object()
-
+        case_tree.lock_tree_project(test_case.project_id)
+        test_case = get_object_or_404(TestCase.objects.select_for_update(), pk=test_case.pk)
         try:
             # 1. 复制测试用例基本信息
             new_case = TestCase.objects.create(
@@ -2040,7 +2055,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     test_case=new_case,
                     step_number=step.step_number,
                     action_type=step.action_type,
-                    element=step.element,
+                    element_id=step.element_id,
                     input_value=step.input_value,
                     action_params=step.action_params,
                     wait_time=step.wait_time,
@@ -2051,6 +2066,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
             if new_steps:
                 TestCaseStep.objects.bulk_create(new_steps)
+            save_prerequisites(new_case, {'prerequisite_case_ids': prerequisite_ids(test_case)}, new_steps)
 
             # 记录操作
             log_operation('create', 'test_case', new_case.id, new_case.name, request.user)
@@ -2058,8 +2074,11 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             serializer = self.get_serializer(new_case)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+        except ValidationError:
+            raise
         except Exception as e:
-            logger.error(f"复制测试用例失败: {str(e)}")
+            transaction.set_rollback(True)
+            logger.exception('复制测试用例失败')
             return Response({'error': f"复制失败: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
     @transaction.atomic
@@ -2075,10 +2094,15 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         if instance.folder_id != folder_id:
             case_tree.relocate_node(instance, folder_id)
         prepared = None
+        if 'steps' in self.request.data and 'step_ops' in self.request.data:
+            raise ValidationError({'steps': 'steps 与 step_ops 不能同时提交'})
         if 'steps' in self.request.data:
             prepared = prepare_steps(instance.project_id, self.request.data['steps'], list(instance.steps.all()))
+        elif 'step_ops' in self.request.data:
+            prepared = prepare_step_ops(instance.project_id, self.request.data['step_ops'], list(instance.steps.all()))
         serializer.instance = instance
         instance = serializer.save()
+        save_prerequisites(instance, self.request.data, prepared)
         if prepared is not None:
             save_steps(instance, prepared)
         log_operation('edit', 'test_case', instance.id, instance.name, self.request.user)
@@ -2267,21 +2291,17 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         本视图只负责前置校验与响应组装。
         """
         from .test_executor import check_engine_environment, run_single_case
+        from .case_plans import build_case_plan
 
         test_case = self.get_object()
         engine_type = request.data.get('engine', 'playwright')
         browser = request.data.get('browser', 'chrome')
         headless = _request_bool(request.data.get('headless'), False)
 
-        # 执行的是已保存的步骤；零步骤会被执行器判为通过，与 MCP 执行一致直接拒绝。
-        if not test_case.steps.exists():
-            return Response({'error': '用例没有已保存的步骤，请先添加步骤并保存后再运行'},
-                            status=status.HTTP_400_BAD_REQUEST)
-
-        if engine_type == 'selenium' and test_case.steps.filter(
-                action_type='storageState').exists():
-            return Response({'error': '包含登录态步骤的测试用例必须使用 Playwright 执行'},
-                            status=status.HTTP_400_BAD_REQUEST)
+        # 受理、执行、错误定位都使用同一份快照，避免运行期间编辑导致序号错位。
+        case_data = build_case_plan(test_case, engine_type)
+        if case_data['validation_error']:
+            return Response({'error': case_data['validation_error']}, status=status.HTTP_400_BAD_REQUEST)
 
         # 先建记录再检查环境：环境不可用时也要留下一条 failed 记录可追溯。
         execution = TestCaseExecution.objects.create(
@@ -2345,7 +2365,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 raise
             remote.launch_case(
                 session, test_case, engine=engine_type, browser=browser,
-                user=request.user, execution=execution,
+                user=request.user, execution=execution, case_data=case_data,
                 storage_state_id=request.data.get('storage_state_id') if engine_type == 'playwright' else None,
             )
             log_operation('run', 'test_case', test_case.id, test_case.name, request.user)
@@ -2355,6 +2375,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         try:
             case_result = run_single_case(
                 test_case,
+                case_data=case_data,
                 engine=engine_type,
                 browser=browser,
                 headless=headless,
@@ -2375,10 +2396,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
         # 失败步骤转成前端使用的结构化错误（含中文动作名与元素名）。
         action_labels = dict(TestCaseStep.ACTION_TYPE_CHOICES)
-        step_count = test_case.steps.count()
+        step_count = len(case_data['steps'])
         element_names = {
-            step.step_number: (step.element.name if step.element else '')
-            for step in test_case.steps.select_related('element')
+            step['step_number']: (step['element'] or {}).get('name', '') for step in case_data['steps']
         }
         errors = []
         for step_result in case_result.get('steps') or []:
@@ -2457,10 +2477,10 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
         return Response({'results': results})
 
+    @transaction.atomic
     def perform_destroy(self, instance):
-        # 记录操作（在删除前记录）
-        log_operation('delete', 'test_case', instance.id, instance.name, self.request.user)
         case_tree.delete_node(instance)
+        log_operation('delete', 'test_case', instance.id, instance.name, self.request.user)
 
 
 class TestCaseStepViewSet(viewsets.ModelViewSet):
@@ -2490,7 +2510,8 @@ class TestCaseStepViewSet(viewsets.ModelViewSet):
         if case is None:
             raise ValidationError({'test_case': '创建步骤时必须指定可访问的测试用例'})
         with transaction.atomic():
-            case = TestCase.objects.select_for_update().get(pk=case.pk)
+            case_tree.lock_tree_project(case.project_id)
+            case = get_object_or_404(TestCase.objects.select_for_update(), pk=case.pk)
             existing = list(case.steps.all())
             data = self._step_payload(serializer.validated_data)
             position = request.data.get('step_number', len(existing) + 1)
@@ -2513,7 +2534,8 @@ class TestCaseStepViewSet(viewsets.ModelViewSet):
     def update(self, request, *args, **kwargs):
         target = self.get_object()
         with transaction.atomic():
-            case = TestCase.objects.select_for_update().get(pk=target.test_case_id)
+            case_tree.lock_tree_project(target.test_case.project_id)
+            case = get_object_or_404(TestCase.objects.select_for_update(), pk=target.test_case_id)
             target = get_object_or_404(case.steps, pk=target.pk)
             serializer = self.get_serializer(target, data=request.data, partial=kwargs.get('partial', False))
             serializer.is_valid(raise_exception=True)
@@ -2535,9 +2557,11 @@ class TestCaseStepViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         target = self.get_object()
         with transaction.atomic():
-            case = TestCase.objects.select_for_update().get(pk=target.test_case_id)
+            case_tree.lock_tree_project(target.test_case.project_id)
+            case = get_object_or_404(TestCase.objects.select_for_update(), pk=target.test_case_id)
             existing = list(case.steps.all())
             prepared = prepare_step_ops(case.project_id, [{'op': 'delete', 'step_id': target.pk}], existing)
+            validate_prerequisites(case, {}, prepared, lock=True)
             save_steps(case, prepared)
         return Response(status=status.HTTP_204_NO_CONTENT)
 

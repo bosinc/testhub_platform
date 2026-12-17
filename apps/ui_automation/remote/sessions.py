@@ -316,7 +316,7 @@ class Desktop:
             _fail_execution(self.session, error)
 
 
-def launch_case(session, case, *, engine, browser, user, execution, storage_state_id=None):
+def launch_case(session, case, *, engine, browser, user, execution, storage_state_id=None, case_data=None):
     """仅远程有头入口异步化，保留普通入口的同步响应协议。"""
     def worker():
         close_old_connections()
@@ -325,7 +325,7 @@ def launch_case(session, case, *, engine, browser, user, execution, storage_stat
             with Desktop(session) as desktop:
                 run_single_case(case, engine=engine, browser=browser, headless=False,
                                 executed_by=user, execution=execution,
-                                storage_state_id=storage_state_id, desktop=desktop)
+                                storage_state_id=storage_state_id, desktop=desktop, case_data=case_data)
         except Exception:
             logger.exception('远程用例执行失败 session=%s', session.pk)
         finally:

@@ -213,10 +213,22 @@
             </div>
             <!-- 工具栏控件统一使用中等尺寸，与步骤编排区域保持一致。 -->
             <div class="detail-actions">
-              <el-button size="default" @click="addStep">
-                <el-icon><Plus /></el-icon>
-                {{ t('uiAutomation.testCase.addStep') }}
-              </el-button>
+              <el-dropdown trigger="click" @command="handleStepCommand">
+                <el-button size="default" :icon="Plus">
+                  {{ t('uiAutomation.testCase.addStep') }}
+                  <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="prerequisites" :icon="Link">
+                      {{ t('uiAutomation.testCase.prerequisite.title') }}
+                    </el-dropdown-item>
+                    <el-dropdown-item command="step" :icon="Plus">
+                      {{ t('uiAutomation.testCase.addStep') }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
               <el-select v-model="selectedEngine" :placeholder="t('uiAutomation.testCase.selectEngine')" size="default" style="width: 130px; margin-right: 10px">
                 <el-option label="Playwright" value="playwright" />
                 <el-option label="Selenium" value="selenium" />
@@ -270,14 +282,16 @@
           <div class="steps-container" v-show="showSteps">
             <div class="steps-header">
               <h4>{{ t('uiAutomation.testCase.testSteps') }}</h4>
-              <el-button size="small" text @click="expandAllSteps">
+              <el-button v-if="currentSteps.length" size="small" text @click="expandAllSteps">
                 {{ allStepsExpanded ? t('uiAutomation.testCase.foldAll') : t('uiAutomation.testCase.expandAll') }}
               </el-button>
             </div>
 
             <div class="steps-scroll-container">
               <StructuredStepEditor
+                :key="selectedTestCase.id"
                 v-model="currentSteps"
+                v-model:prerequisites="selectedTestCase.prerequisites"
                 :elements="availableElements"
                 :pages="pages"
                 :storage-states="storageStates"
@@ -311,13 +325,7 @@
                         <!-- 非结构化纯文本日志（环境检查失败、执行异常等）按原文展示 -->
                         <pre v-if="step.raw_text" class="log-text">{{ step.description }}</pre>
                         <template v-else>
-                          <div class="log-header">
-                            <el-tag :type="step.success ? 'success' : 'danger'" size="small">
-                              {{ t('uiAutomation.testCase.step') }} {{ step.step_number }}
-                            </el-tag>
-                            <span class="log-action">{{ getActionText(step.action_type) }}</span>
-                            <span class="log-desc">{{ step.description }}</span>
-                          </div>
+                          <ExecutionStepHeader :step="step" />
                           <div v-if="step.error" class="log-error">
                             <el-icon><WarningFilled /></el-icon>
                             <pre class="error-message">{{ step.error }}</pre>
@@ -594,6 +602,17 @@
       </el-tabs>
     </el-dialog>
     
+    <PrerequisiteDialog
+      v-if="selectedTestCase"
+      :key="selectedTestCase.id"
+      ref="prerequisiteDialogRef"
+      :model-value="selectedTestCase.prerequisites"
+      @update:model-value="applyPrerequisites"
+      :case-id="selectedTestCase.id"
+      :project="projectId"
+      :dependents="selectedTestCase.dependents"
+    />
+
     <!-- 与接口场景复用关联详情抽屉，详情数据仍随 UI 用例接口返回。 -->
     <LinkedTestCaseDrawer
       v-model="showLinkedTestCases"
@@ -612,12 +631,14 @@
 
 <script setup>
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
+import PrerequisiteDialog from './PrerequisiteDialog.vue'
 import LinkedTestCaseDrawer from '@/components/testcases/LinkedTestCaseDrawer.vue'
 import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialog.vue'
 import StructuredStepEditor from '@/components/ui-automation/StructuredStepEditor.vue'
 import VariableEditor from '@/components/ui-automation/VariableEditor.vue'
+import ExecutionStepHeader from '@/components/ui-automation/ExecutionStepHeader.vue'
 import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
-import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, getUiActionLabel, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, buildElementPageOptions, getElementLibraryNodes, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
+import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, buildElementPageOptions, getElementLibraryNodes, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -677,6 +698,7 @@ const savingTestCase = ref(false)
 let treeProjectGeneration = 0
 const expandedFolderKeys = ref(new Set())
 const selectedTestCase = ref(null)
+const prerequisiteDialogRef = ref(null)
 const testCaseDetailLoading = ref(false)
 const priorityOptions = [
   { value: 'high' },
@@ -712,7 +734,8 @@ const unlinkActiveFunctionalCase = async testCase => {
   try {
     await deleteTestCaseAutomationLink(testCase.id, linkId)
     const { data } = await getTestCaseDetail(selectedTestCase.value.id)
-    selectedTestCase.value = data
+    // 刷新关联信息时保留尚未提交的前置顺序及编辑内容。
+    if (selectedTestCase.value?.id === data.id) selectedTestCase.value.linked_test_cases = data.linked_test_cases
     ElMessage.success(t('uiAutomation.testCase.unlinkCaseSuccess'))
   } catch (error) {
     ElMessage.error(error.response?.data?.detail || t('uiAutomation.testCase.unlinkCaseFailed'))
@@ -1042,14 +1065,16 @@ const openFunctionalCaseSelector = () => {
 
 const onFunctionalCasesSelected = async selectedIds => {
   const functionalCaseIds = [...new Set((selectedIds || []).filter(Boolean))]
-  if (!selectedTestCase.value || !functionalCaseIds.length) return
+  const caseId = selectedTestCase.value?.id
+  if (!caseId || !functionalCaseIds.length) return
   try {
     // 公共选择弹窗支持多选，逐条创建关联，避免只提交首个用例。
     for (const functionalCaseId of functionalCaseIds) {
-      await linkFunctionalTestCase(selectedTestCase.value.id, { test_case_id: functionalCaseId })
+      await linkFunctionalTestCase(caseId, { test_case_id: functionalCaseId })
     }
-    const { data } = await getTestCaseDetail(selectedTestCase.value.id)
-    selectedTestCase.value = data
+    const { data } = await getTestCaseDetail(caseId)
+    // 关联功能用例后仅刷新关联列表，不覆盖尚未保存的前置编排。
+    if (selectedTestCase.value?.id === caseId) selectedTestCase.value.linked_test_cases = data.linked_test_cases
     ElMessage.success(t('uiAutomation.testCase.functionalCaseLinked'))
   } catch (error) {
     ElMessage.error(error.response?.data?.detail || t('uiAutomation.testCase.functionalCaseLinkFailed'))
@@ -1459,7 +1484,22 @@ const selectTestCase = async (testCase) => {
     currentSteps.value = []
   }
   // 只有在切换到不同用例时才清空执行结果
+  rememberSavedCase()
   executionResult.value = null
+  showSteps.value = true
+}
+
+const handleStepCommand = command => {
+  if (command === 'prerequisites') {
+    prerequisiteDialogRef.value?.open()
+  } else if (command === 'step') {
+    showSteps.value = true
+    addStep()
+  }
+}
+
+const applyPrerequisites = prerequisites => {
+  selectedTestCase.value.prerequisites = prerequisites
   showSteps.value = true
 }
 
@@ -1523,33 +1563,65 @@ const saveVariables = async () => {
   }
 }
 
+// 只比较落库字段，展开步骤、加载元素选项等编辑器行为不算未保存修改。
+const savedCase = ref(null)
+const casePayload = () => {
+  const { name, description, priority, created_by, prerequisites = [] } = selectedTestCase.value
+  return {
+    name, description, priority, created_by, project: projectId.value,
+    prerequisite_case_ids: prerequisites.map(item => item.id),
+    steps: serializeUiCaseSteps(currentSteps.value)
+  }
+}
+const rememberSavedCase = () => {
+  // action_params 在编辑器内原地修改，快照不能持有相同的对象引用。
+  savedCase.value = JSON.parse(JSON.stringify(casePayload()))
+}
+const confirmCaseAction = async message => {
+  try {
+    await ElMessageBox.confirm(message, t('uiAutomation.testCase.prerequisite.title'), {
+      confirmButtonText: t('uiAutomation.common.confirm'), cancelButtonText: t('uiAutomation.common.cancel'), type: 'warning'
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
 const saveTestCase = async () => {
   if (!selectedTestCase.value || treeMoveLoading.value || savingTestCase.value) return
 
   savingTestCase.value = true
   try {
-    // 状态由运行结果流转，保存时不回传打开用例时加载的旧值，否则会把就绪改回草稿。
-    // 目录由树移动入口保存，普通内容保存不回传旧目录，避免撤销其他页面的移动。
-    const { status, folder, ...caseData } = selectedTestCase.value
-    const updateData = {
-      ...caseData,
-      // 提交项目主键，避免把序列化后的项目对象传回步骤更新接口。
-      project: projectId.value,
-      steps: serializeUiCaseSteps(currentSteps.value)
+    const caseId = selectedTestCase.value.id
+    const updateData = casePayload()
+    if (JSON.stringify(updateData.steps) !== JSON.stringify(savedCase.value?.steps)) {
+      // 编辑期间可能新增主用例，确认前再读取一次最新引用关系。
+      const { data } = await getTestCaseDetail(caseId)
+      if (selectedTestCase.value?.id !== caseId) return
+      const affected = data.dependents || []
+      selectedTestCase.value.dependents = affected
+      if (affected.length && !await confirmCaseAction(t('uiAutomation.testCase.prerequisite.impact', {
+        count: affected.length, names: affected.map(item => `${item.name} (#${item.id})`).join('、')
+      }))) return
     }
 
     // 保存响应已包含最新步骤 ID 和元素定位信息，直接用于回显。
-    const { data: savedTestCase } = await updateTestCase(selectedTestCase.value.id, updateData)
+    if (selectedTestCase.value?.id !== caseId) return
+    const { data: savedTestCase } = await updateTestCase(caseId, updateData)
+    if (selectedTestCase.value?.id !== caseId) return
     currentSteps.value = hydrateTestCaseSteps(savedTestCase.steps || [])
     ElMessage.success(t('uiAutomation.testCase.save.success'))
 
     // 保存响应不含关联功能用例和统一项目字段，合并以保留详情中的关联信息。
     selectedTestCase.value = { ...selectedTestCase.value, ...savedTestCase }
+    rememberSavedCase()
     // 树摘要及步骤数由服务端重新生成，详情继续独立保留供编辑使用。
     await loadTestCaseTree()
   } catch (error) {
-      console.error('保存测试用例失败:', error)
-      ElMessage.error(error.response?.data?.variables?.join?.(' / ') || error.message || t('uiAutomation.testCase.save.failed'))
+    const data = error.response?.data
+    const reason = data?.prerequisite_case_ids || data?.steps || data?.variables || data?.detail
+    ElMessage.error((Array.isArray(reason) ? reason.join(' / ') : reason) || error.message || t('uiAutomation.testCase.save.failed'))
   } finally {
     savingTestCase.value = false
   }
@@ -1572,6 +1644,9 @@ window.addEventListener('message', onRemoteFinished)
 onBeforeUnmount(() => window.removeEventListener('message', onRemoteFinished))
 
 const runTestCase = async (testCase) => {
+  if (JSON.stringify(casePayload()) !== JSON.stringify(savedCase.value) &&
+      !await confirmCaseAction(t('uiAutomation.testCase.prerequisite.runSaved'))) return
+  if (selectedTestCase.value?.id !== testCase.id) return
   remoteSessionId.value = null
   isRunning.value = true
   const needsRemoteView = !headlessMode.value && !(selectedEngine.value === 'selenium' && selectedBrowser.value === 'safari')
@@ -1609,6 +1684,13 @@ const runTestCase = async (testCase) => {
     }
   } catch (error) {
     closeReservedUiRemoteWindow(reservedRemoteWindow)
+    // 客户端五分钟超时不代表服务端停止执行，不构造虚假的失败结果。
+    if (['ECONNABORTED', 'ETIMEDOUT'].includes(error.code) || error.response?.status === 504) {
+      executionResult.value = null
+      showSteps.value = true
+      ElMessage.warning(t('uiAutomation.testCase.prerequisite.timeout'))
+      return
+    }
     console.error('执行测试用例失败:', error)
 
     // 即使出错也要设置执行结果,显示错误信息
@@ -1688,7 +1770,7 @@ const deleteTestCase = async (testCase) => {
   } catch (error) {
     if (error !== 'cancel') {
       console.error('删除测试用例失败:', error)
-      ElMessage.error('删除失败')
+      ElMessage.error(error.response?.data?.detail || t('uiAutomation.testCase.prerequisite.deleteFailed'))
     }
   }
 }
@@ -1918,6 +2000,7 @@ const saveTestCaseForm = async () => {
 
       if (selectedTestCase.value?.id === editingTestCase.value.id) {
         selectedTestCase.value = { ...selectedTestCase.value, ...data }
+        Object.assign(savedCase.value, { name: data.name, description: data.description, priority: data.priority })
       }
     } else {
       // 创建新用例
@@ -1994,9 +2077,6 @@ const formatTime = (timestamp) => {
   const pad = value => String(value).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
-
-// 获取操作类型文本（执行日志用），与步骤编辑器共用同一套文案键
-const getActionText = (actionType) => getUiActionLabel(t, actionType)
 
 // 图片处理方法
 const handleImageError = (event) => {
@@ -2686,23 +2766,6 @@ onMounted(async () => {
 
 .log-item:last-child {
   margin-bottom: 0;
-}
-
-.log-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-
-.log-action {
-  font-weight: 500;
-  color: #606266;
-}
-
-.log-desc {
-  color: #909399;
-  font-size: 14px;
 }
 
 /* 非结构化纯文本日志：保留后端原始换行 */

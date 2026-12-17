@@ -160,13 +160,7 @@
             <div class="logs-container">
               <div v-if="currentExecution.execution_logs">
                 <div v-for="(step, index) in parseExecutionLogs(currentExecution.execution_logs)" :key="index" class="log-item">
-                  <div class="log-header">
-                    <el-tag :type="step.success ? 'success' : 'danger'" size="small">
-                      {{ $t('uiAutomation.execution.step') }} {{ step.step_number }}
-                    </el-tag>
-                    <span class="log-action">{{ getActionText(step.action_type) }}</span>
-                    <span class="log-desc">{{ step.description }}</span>
-                  </div>
+                  <ExecutionStepHeader :step="step" />
                   <div v-if="step.error" class="log-error">
                     <el-icon><WarningFilled /></el-icon>
                     <pre class="error-message">{{ step.error }}</pre>
@@ -268,7 +262,7 @@ import { Search, View, WarningFilled, Refresh, Delete } from '@element-plus/icon
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
-import { getUiActionLabel } from '@/utils/ui-automation'
+import ExecutionStepHeader from '@/components/ui-automation/ExecutionStepHeader.vue'
 import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
 import {
   getTestCaseExecutions,
@@ -423,9 +417,6 @@ const getBrowserText = (browser) => {
   }
   return browserMap[browser] || browser || 'Chrome'
 }
-
-// 获取操作类型文本（执行日志用），与步骤编辑器共用同一套文案键
-const getActionText = (actionType) => getUiActionLabel(t, actionType)
 
 // 解析执行日志
 const parseExecutionLogs = (logs) => {
@@ -715,7 +706,7 @@ onMounted(async () => {
     border-radius: 4px;
 
     .log-item {
-      margin-bottom: 15px;
+      margin-bottom: 10px;
       padding: 12px;
       background: white;
       border-radius: 4px;
@@ -723,23 +714,6 @@ onMounted(async () => {
 
       &:last-child {
         margin-bottom: 0;
-      }
-
-      .log-header {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        margin-bottom: 8px;
-
-        .log-action {
-          font-weight: 500;
-          color: #606266;
-        }
-
-        .log-desc {
-          color: #909399;
-          font-size: 14px;
-        }
       }
 
       .log-error {

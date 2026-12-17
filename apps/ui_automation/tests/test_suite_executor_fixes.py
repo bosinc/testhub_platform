@@ -121,6 +121,7 @@ class TestSuiteExecutorFixes(SimpleTestCase):
             'step_number': 1,
             'action_type': 'click',
             'description': 'Dismiss optional notice',
+            'is_prerequisite': True,
             'element': {
                 'name': 'optional_notice',
                 'locator_strategy': 'role',
@@ -139,6 +140,7 @@ class TestSuiteExecutorFixes(SimpleTestCase):
 
         self.assertTrue(result['success'])
         self.assertTrue(result['skipped'])
+        self.assertTrue(result['is_prerequisite'])
         locator.click.assert_not_called()
 
     def test_optional_wait_skips_after_timeout(self):

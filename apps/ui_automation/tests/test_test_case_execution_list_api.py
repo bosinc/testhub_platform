@@ -166,11 +166,13 @@ class TestCaseExecutionListApiTests(TestCase):
         private = TestCaseExecution.objects.create(
             project=private_project, test_case=private_case, created_by=other,
         )
-        deleted = UiProject.objects.create(name='Deleted', owner=self.owner, is_deleted=True)
+        deleted = UiProject.objects.create(name='Deleted', owner=self.owner)
         deleted_case = UiTestCase.objects.create(project=deleted, name='Deleted', created_by=self.owner)
         deleted_execution = TestCaseExecution.objects.create(
             project=deleted, test_case=deleted_case, created_by=self.owner,
         )
+        # 先建立历史记录再软删除；项目删除后用例树已不允许新增节点。
+        UiProject.objects.filter(pk=deleted.pk).update(is_deleted=True)
         self.assertEqual(self.client.get(self.url).data['count'], 1)
         self.assertEqual(self.client.get(f'{self.url}{deleted_execution.pk}/').status_code, 404)
         self.assertEqual(self.client.get(f'{self.url}{private.pk}/').status_code, 404)
