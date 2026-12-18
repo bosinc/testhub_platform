@@ -1,5 +1,5 @@
 <template>
-  <div class="step-result-panel">
+  <div class="step-result-panel" :class="{ 'step-result-panel--page-scroll': scrollWithPage }">
     <div class="result-header">
       <span class="result-title">{{ $t('apiTesting.scenarioEditor.resultTitle') }}</span>
       <template v-if="execution">
@@ -13,8 +13,6 @@
         </span>
       </template>
       <span v-else class="result-empty">{{ $t('apiTesting.scenarioEditor.noExecution') }}</span>
-      <!-- 允许报告页在统计条右侧插入场景入口。 -->
-      <slot name="header-actions" />
     </div>
 
     <el-alert v-if="showExecutionError && execution?.summary?.error" :title="execution.summary.error" type="error" :closable="false" class="execution-error" />
@@ -33,11 +31,10 @@
     </div>
 
     <div class="result-workspace">
-      <el-scrollbar class="result-tree-pane">
-        <div v-if="resultTree.length" class="result-list">
+      <component :is="scrollWithPage ? 'div' : ElScrollbar" class="result-tree-pane">
+        <div v-if="filteredRows.length" class="result-list">
           <div
-            v-for="item in visibleRows"
-            v-show="activeFilter === 'all' || item.row.status === activeFilter"
+            v-for="item in filteredRows"
             :key="item.key"
             class="result-item"
             :class="{
@@ -70,21 +67,22 @@
           </div>
         </div>
         <el-empty v-else :image-size="60" :description="$t(execution ? 'apiTesting.scenarioEditor.noStepResults' : 'apiTesting.scenarioEditor.noExecution')" />
-      </el-scrollbar>
+      </component>
 
+      <!-- 抽屉和遮罩挂到 body，避免受报告表格的边框层和滚动容器影响。 -->
       <el-drawer
         v-model="detailVisible"
         class="result-detail-drawer"
+        :title="drawerTitle"
         direction="rtl"
-        size="560px"
+        size="min(560px, 100vw)"
+        append-to-body
         destroy-on-close
       >
         <template #header>
           <div class="result-drawer-header">
             <div class="result-drawer-title">
-              <span class="result-drawer-name">
-                {{ selectedStep ? displayName(selectedStep) : $t('apiTesting.scenarioEditor.resultTitle') }}
-              </span>
+              <span class="result-drawer-name" :title="drawerTitle">{{ drawerTitle }}</span>
               <template v-if="selectedStep">
                 <span class="status-dot" :class="statusDotClass(selectedStep.status)" />
                 <span class="result-drawer-status">{{ executionStatusLabel(t, selectedStep.output?.status || selectedStep.status) }}</span>
@@ -158,6 +156,7 @@
 import ScriptExecutionDetails from '@/components/api-testing/ScriptExecutionDetails.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ElScrollbar } from 'element-plus'
 import { ArrowDown, ArrowUp, BottomLeft, BottomRight, Coin, Connection, Document, Folder, Link, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import ResponseViewer from '@/components/api-testing/ResponseViewer.vue'
 import DatabaseStepDebugResult from '@/components/api-testing/DatabaseStepDebugResult.vue'
@@ -165,6 +164,7 @@ import { executionStatusLabel } from '@/utils/scriptPresentation'
 
 const props = defineProps({
   execution: { type: Object, default: null },
+  scrollWithPage: Boolean,
   // 报告页通过步骤详情查看失败原因，可隐藏统计栏下方的重复摘要。
   showExecutionError: { type: Boolean, default: true },
   steps: { type: Array, default: () => [] }
@@ -309,11 +309,14 @@ function childIterationPaths(node, parentPath) {
 }
 
 const selectedStep = computed(() => props.steps.find(step => step.sequence === selectedSequence.value) || null)
+const drawerTitle = computed(() => selectedStep.value
+  ? displayName(selectedStep.value)
+  : t('apiTesting.scenarioEditor.resultTitle'))
 
-const detailRows = computed(() => visibleRows.value.filter(item => (
-  item.kind !== 'iteration'
-    && (activeFilter.value === 'all' || item.row.status === activeFilter.value)
-)))
+const filteredRows = computed(() => visibleRows.value.filter(item =>
+  activeFilter.value === 'all' || item.row.status === activeFilter.value
+))
+const detailRows = computed(() => filteredRows.value.filter(item => item.kind !== 'iteration'))
 const detailIndex = computed(() => detailRows.value.findIndex(
   item => item.row.sequence === selectedSequence.value
 ))
@@ -483,7 +486,7 @@ function rowSummary(row) {
     return [language, firstLine.trim()].filter(Boolean).join(' · ')
   }
   if (row.type_snapshot === 'group') return ''
-  return output.passed === false ? '未通过' : ''
+  return output.passed === false ? '失败' : ''
 }
 
 function conditionSummary(config) {
@@ -600,6 +603,10 @@ function formatDuration(step) {
 .result-workspace { display: flex; flex: 1; min-height: 0; border: 1px solid #ebeef5; border-radius: 8px; overflow: hidden; }
 .result-tree-pane { flex: 1 1 auto; width: 100%; min-width: 0; }
 .result-list { min-width: 680px; }
+/* 报告中的步骤随展开行增高，由报告页统一滚动。 */
+.step-result-panel--page-scroll { height: auto; }
+.step-result-panel--page-scroll .result-list { min-width: 0; }
+.step-result-panel--page-scroll :deep(.el-empty) { padding: 12px 8px; }
 .result-item { display: flex; align-items: center; gap: 7px; min-height: 42px; padding-top: 7px; padding-right: 10px; padding-bottom: 7px; border-bottom: 1px dashed #f0f2f5; cursor: pointer; color: #303133; }
 .result-item:hover { background: var(--el-fill-color-light); }
 .result-item.is-selected { background: var(--el-bg-color); }
@@ -618,13 +625,13 @@ function formatDuration(step) {
 .result-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #909399; font-size: 12px; }
 .result-duration { margin-left: auto; flex: 0 0 auto; color: #909399; font-size: 12px; }
 .result-drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; min-height: 32px; }
-.result-drawer-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.result-drawer-title { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
 .result-drawer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; color: #303133; }
-.result-drawer-status { color: #606266; font-size: 13px; }
+.result-drawer-status { flex: none; color: #606266; font-size: 13px; white-space: nowrap; }
 .result-detail-content { display: flex; flex: 1 1 auto; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .result-drawer-navigation { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
 .result-drawer-nav-button { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 32px; width: 32px; height: 32px; margin: 0; padding: 0; border-radius: 4px; line-height: 1; }
-.result-drawer-position { min-width: 42px; color: #909399; font-size: 13px; text-align: center; }
+.result-drawer-position { min-width: 42px; color: #909399; font-size: 13px; text-align: center; white-space: nowrap; }
 /* 抽屉内容被 teleport 到 body，使用全局选择器确保 Element Plus 默认间距被覆盖。 */
 :global(.result-detail-drawer .el-drawer__header) { margin-bottom: 0 !important; overflow: visible; }
 :global(.result-detail-drawer .el-drawer__body) { display: flex; flex: 1 1 auto; flex-direction: column; height: 100%; min-height: 0; padding: 16px; overflow: hidden; }

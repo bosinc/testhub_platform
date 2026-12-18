@@ -92,53 +92,76 @@
             </div>
           </template>
 
-          <el-collapse v-if="filteredScenarioResults.length" v-model="expandedScenarioIds">
-            <el-collapse-item v-for="{ scenario, index } in filteredScenarioResults" :key="scenario.id || index" :name="String(index)">
-              <template #title>
-                <div class="scenario-title">
-                  <span class="status-dot" :class="statusDotClass(scenario)" />
-                  <span class="scenario-name">{{ scenario.scenario_case_name || scenario.scenario_case?.name || scenario.name || '-' }}</span>
-                  <el-tag size="small" :type="scenarioStatusType(scenario)">{{ scenarioStatusText(scenario) }}</el-tag>
-                  <span class="scenario-stat">{{ scenario.passed_requests || 0 }}/{{ scenario.total_requests || 0 }}</span>
-                </div>
+          <el-table
+            :data="filteredScenarioResults"
+            row-key="key"
+            :expand-row-keys="visibleExpandedScenarioKeys"
+            :empty-text="$t('apiTesting.report.noScenarioResults')"
+            border
+            @expand-change="handleScenarioExpand"
+          >
+            <el-table-column type="index" :label="$t('apiTesting.report.sequence')" width="60" />
+            <el-table-column :label="$t('apiTesting.report.scenarioCase')" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">
+                <!-- 沿用场景编排页的用例定位入口，标题链接可直接访问或在新标签页打开。 -->
+                <router-link
+                  v-if="row.scenario.scenario_case_id"
+                  :to="{ name: 'ApiAutomation', query: { scenario_case_id: row.scenario.scenario_case_id } }"
+                  custom
+                  v-slot="{ href, navigate }"
+                >
+                  <el-link type="primary" :href="href" @click="navigate">{{ row.name }}</el-link>
+                </router-link>
+                <span v-else>{{ row.name }}</span>
               </template>
-              <!-- 折叠项只渲染摘要，展开时才请求并创建对应的步骤面板。 -->
-              <template v-if="expandedScenarioIds.includes(String(index))">
+            </el-table-column>
+            <el-table-column :label="$t('apiTesting.report.executionStatus')" width="110" align="center">
+              <template #default="{ row: { scenario } }">
+                <el-tag size="small" :type="scenarioStatusType(scenario)">{{ scenarioStatusText(scenario) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="$t('apiTesting.report.requestPassCount')" width="130" align="center">
+              <template #default="{ row: { scenario } }">
+                {{ scenario.passed_requests ?? 0 }} / {{ scenario.total_requests ?? 0 }}
+              </template>
+            </el-table-column>
+            <el-table-column :label="$t('apiTesting.report.startTime')" width="180" align="center">
+              <template #default="{ row: { scenario } }">{{ formatDate(scenario.start_time) }}</template>
+            </el-table-column>
+            <el-table-column
+              type="expand"
+              :label="$t('apiTesting.common.operation')"
+              width="100"
+              align="center"
+            >
+              <!-- 展开列在摘要行下方渲染整行步骤明细。 -->
+              <template #default="{ row: { scenario } }">
                 <el-alert
-                  v-if="!scenario.detail_available"
+                  v-if="!scenario.detail_available || !scenario.id"
                   type="info"
                   :closable="false"
                   :title="scenario.error || $t('apiTesting.report.stepsUnavailable')"
                 />
-                <div v-else-if="scenarioDetails[scenario.id]?.loading" v-loading="true" class="scenario-loading" />
-                <div v-else-if="scenarioDetails[scenario.id]?.failed" class="scenario-load-error">
-                  <span>{{ $t('apiTesting.report.stepsLoadFailed') }}</span>
-                  <el-button :icon="Refresh" @click="loadScenarioDetail(scenario)">{{ $t('apiTesting.report.retryLoad') }}</el-button>
-                </div>
-                <StepResultPanel
-                  v-else-if="scenarioDetails[scenario.id]?.data"
-                  :execution="toPanelExecution(scenario, scenarioDetails[scenario.id].data)"
-                  :steps="scenarioDetails[scenario.id].data.steps || []"
-                  :show-execution-error="false"
+                <div
+                  v-else
+                  v-loading="scenarioDetails[scenario.id]?.loading"
+                  :class="{ 'scenario-detail-loading': scenarioDetails[scenario.id]?.loading }"
                 >
-                  <!-- 场景定位入口紧跟统计文字，间距沿用统计条的 gap。 -->
-                  <template #header-actions>
-                    <el-button
-                      link
-                      type="primary"
-                      class="scenario-link"
-                      :disabled="!scenario.scenario_case_id"
-                      :aria-label="$t('apiTesting.report.viewScenarioCase')"
-                      @click="viewScenarioCase(scenario)"
-                    >
-                      {{ $t('apiTesting.report.viewScenarioCase') }}
-                    </el-button>
-                  </template>
-                </StepResultPanel>
+                  <div v-if="scenarioDetails[scenario.id]?.failed" class="scenario-load-error">
+                    <span>{{ $t('apiTesting.report.stepsLoadFailed') }}</span>
+                    <el-button :icon="Refresh" @click="loadScenarioDetail(scenario)">{{ $t('apiTesting.report.retryLoad') }}</el-button>
+                  </div>
+                  <StepResultPanel
+                    v-else-if="scenarioDetails[scenario.id]?.data"
+                    :execution="toPanelExecution(scenario, scenarioDetails[scenario.id].data)"
+                    :steps="scenarioDetails[scenario.id].data.steps || []"
+                    :show-execution-error="false"
+                    scroll-with-page
+                  />
+                </div>
               </template>
-            </el-collapse-item>
-          </el-collapse>
-          <el-empty v-else :description="$t('apiTesting.report.noScenarioResults')" />
+            </el-table-column>
+          </el-table>
         </el-card>
 
         <el-card v-if="report.error_message" shadow="never" class="detail-card">
@@ -164,7 +187,7 @@ const router = useRouter()
 const reportId = computed(() => route.params.id)
 const report = ref(null)
 const loading = ref(false)
-const expandedScenarioIds = ref([])
+const expandedScenarioKeys = ref(new Set())
 const scenarioDetails = ref({})
 const scenarioResultFilter = ref('all')
 let reportRequestId = 0
@@ -179,10 +202,18 @@ const resultFilters = computed(() => {
     { key: 'failed', label: t('apiTesting.scenarioEditor.resultFilterFailed'), count: failed }
   ]
 })
-const filteredScenarioResults = computed(() => scenarioResults.value
-  .map((scenario, index) => ({ scenario, index }))
+const scenarioRows = computed(() => scenarioResults.value.map((scenario, index) => ({
+  // 历史快照可能没有执行 ID，按报告中的顺序生成筛选前后的稳定行键。
+  key: String(index),
+  scenario,
+  name: scenario.scenario_case_name || scenario.scenario_case?.name || scenario.name || '-'
+})))
+const filteredScenarioResults = computed(() => scenarioRows.value
   .filter(({ scenario }) => scenarioResultFilter.value === 'all' ||
     (scenarioResultFilter.value === 'passed' ? isScenarioPassed(scenario) : isScenarioFailed(scenario))))
+const visibleExpandedScenarioKeys = computed(() => filteredScenarioResults.value
+  .filter(({ key }) => expandedScenarioKeys.value.has(key))
+  .map(({ key }) => key))
 const stats = computed(() => {
   const total = Number(report.value?.total_scenarios) || scenarioResults.value.length
   const passed = Number(report.value?.passed_scenarios) || 0
@@ -209,7 +240,7 @@ const loadReport = async () => {
   const requestId = ++reportRequestId
   loading.value = true
   report.value = null
-  expandedScenarioIds.value = []
+  expandedScenarioKeys.value.clear()
   scenarioDetails.value = {}
   scenarioResultFilter.value = 'all'
   try {
@@ -243,19 +274,17 @@ const loadScenarioDetail = async (scenario) => {
   }
 }
 
-watch(expandedScenarioIds, (ids) => {
-  ids.forEach(id => loadScenarioDetail(scenarioResults.value[Number(id)]))
-})
+const handleScenarioExpand = (row, expandedRows) => {
+  // 筛选暂时隐藏的行也保留展开状态，切回时复用原来的步骤明细。
+  if (expandedRows.some(({ key }) => key === row.key)) {
+    expandedScenarioKeys.value.add(row.key)
+    loadScenarioDetail(row.scenario)
+  } else {
+    expandedScenarioKeys.value.delete(row.key)
+  }
+}
 
 const goBack = () => router.push('/api-testing/reports')
-
-const viewScenarioCase = (scenario) => {
-  if (!scenario.scenario_case_id) return
-  router.push({
-    name: 'ApiAutomation',
-    query: { scenario_case_id: scenario.scenario_case_id }
-  })
-}
 
 const getStatusType = (status) => ({
   PENDING: 'info', RUNNING: 'warning', COMPLETED: 'success', FAILED: 'danger', CANCELLED: 'info'
@@ -280,7 +309,6 @@ const isScenarioFailed = (scenario) => {
 }
 const scenarioStatusType = (scenario) => isScenarioPassed(scenario) ? 'success' : 'danger'
 const scenarioStatusText = (scenario) => scenarioStatusType(scenario) === 'success' ? t('apiTesting.report.passed') : t('apiTesting.report.failed')
-const statusDotClass = (scenario) => scenarioStatusType(scenario) === 'success' ? 'is-passed' : 'is-failed'
 const toPanelExecution = (scenario, detail) => ({
   // 步骤数（含脚本、循环等）取 summary，请求数只统计 HTTP 步骤。
   summary: detail?.summary || {},
@@ -312,7 +340,8 @@ onBeforeUnmount(() => { reportRequestId++ })
 .back-btn { flex: none; padding: 0; font-size: 18px; }
 .page-title { white-space: nowrap; }
 .report-no { color: #909399; font-size: 14px; }
-.page-body { flex: 1; min-height: 200px; overflow-y: auto; padding-bottom: 10px; }
+/* 预留滚动条位置，展开行撑高页面时表格列宽不变。 */
+.page-body { flex: 1; min-height: 200px; overflow-y: auto; scrollbar-gutter: stable; padding-bottom: 10px; }
 .detail-card { margin-bottom: 10px; border: none; border-radius: 4px; }
 .detail-card :deep(.el-card__header) { padding: 12px 20px; background: #fafafa; }
 .detail-card :deep(.el-card__body) { padding: 20px; }
@@ -337,16 +366,9 @@ onBeforeUnmount(() => { reportRequestId++ })
 .legend::before { width: 7px; height: 7px; content: ''; border-radius: 50%; background: var(--el-border-color-lighter); }
 .legend--passed::before { background: var(--el-color-success); }
 .legend--failed::before { background: var(--el-color-danger); }
-.result-card :deep(.el-card__body) { padding: 0 20px 20px; }
-.result-card :deep(.el-collapse-item__header) { height: 54px; }
-.scenario-title { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding-right: 12px; }
-.scenario-link { flex: none; padding: 3px; font-size: 13px; }
-.status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
-.status-dot.is-passed { background: var(--el-color-success); }
-.status-dot.is-failed { background: var(--el-color-danger); }
-.scenario-name { min-width: 0; overflow: hidden; color: #303133; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.scenario-stat { margin-left: auto; color: #909399; font-size: 13px; }
-.scenario-loading { min-height: 120px; }
+.result-card :deep(.el-table__cell.el-table__expanded-cell) { padding: 14px 16px; }
+/* 只在加载期间预留加载动画需要的高度。 */
+.scenario-detail-loading { min-height: 64px; }
 .scenario-load-error { display: flex; align-items: center; gap: 12px; padding: 16px 0; color: var(--el-color-danger); }
 .error-text { margin: 0; padding: 14px; overflow: auto; color: var(--el-color-danger); background: #fff5f5; border-radius: 4px; white-space: pre-wrap; }
 @media screen and (max-width: 720px) { .page-title { font-size: 18px; } .report-metrics__track { flex-basis: 100%; order: 3; } .result-card-heading { flex-wrap: wrap; gap: 8px; } .result-filter { padding: 6px 9px; } }

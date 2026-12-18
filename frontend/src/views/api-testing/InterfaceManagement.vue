@@ -1279,7 +1279,7 @@ const sendRequest = async () => {
     const requestData = { ...await serializeRequestDraft(requestDraft.value), environment_id: environmentId }
     const { data } = await api.post(`/api-testing/requests/${id}/execute/`, requestData)
     if (key === requestEditorKey.value) response.value = data
-    if (data.execution_details?.status === 'FAILED') ElMessage.warning(t('apiTesting.execution.notPassed'))
+    if (data.execution_details?.status === 'FAILED') ElMessage.warning(t('apiTesting.execution.status.FAILED'))
     else ElMessage.success(t('apiTesting.interface.requestSucceeded'))
   } catch (error) {
     const data = error.response?.data

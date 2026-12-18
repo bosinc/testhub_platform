@@ -30,7 +30,6 @@ export default {
   },
   execution: {
     result: '执行结论',
-    notPassed: '执行未通过',
     duration: '总耗时 {duration} ms',
     overrun: '超出总时限 {duration} ms',
     incompleteBody: '响应正文未完整读取，仅显示预览，未用于断言、变量提取或脚本。',
@@ -44,7 +43,7 @@ export default {
     noScriptResult: '暂无脚本执行记录',
     status: {
       PASSED: '通过',
-      FAILED: '未通过',
+      FAILED: '失败',
       ERROR: '执行错误',
       CANCELLED: '已取消',
       SKIPPED: '已跳过',
@@ -851,7 +850,8 @@ export default {
     passedScenarios: '通过',
     failedScenarios: '失败',
     executionResultDetail: '执行结果列表',
-    viewScenarioCase: '查看用例',
+    sequence: '序号',
+    requestPassCount: '请求通过 / 总数',
     noScenarioResults: '暂无场景用例执行结果',
     stepsUnavailable: '场景执行记录不存在，无法查看步骤明细',
     stepsLoadFailed: '步骤明细加载失败',

@@ -30,7 +30,6 @@ export default {
   },
   execution: {
     result: 'Execution result',
-    notPassed: 'Execution did not pass',
     duration: 'Total time: {duration} ms',
     overrun: 'Over the total time limit by {duration} ms',
     incompleteBody: 'Only a preview is available. The incomplete response body was excluded from assertions, variable extraction, and scripts.',
@@ -44,7 +43,7 @@ export default {
     noScriptResult: 'No script execution record is available.',
     status: {
       PASSED: 'Passed',
-      FAILED: 'Did not pass',
+      FAILED: 'Failed',
       ERROR: 'Execution error',
       CANCELLED: 'Cancelled',
       SKIPPED: 'Skipped',
@@ -852,7 +851,8 @@ export default {
     passedScenarios: 'Passed',
     failedScenarios: 'Failed',
     executionResultDetail: 'Execution Results',
-    viewScenarioCase: 'View case',
+    sequence: 'No.',
+    requestPassCount: 'Passed Requests',
     noScenarioResults: 'No scenario execution results',
     stepsUnavailable: 'The scenario execution is unavailable; step details cannot be loaded',
     stepsLoadFailed: 'Failed to load step details',
