@@ -81,10 +81,10 @@ class TaskNotificationRenderTests(TestCase):
 
     def test_title_and_subject(self):
         _, notification = self.render_case_task(['passed'])
-        self.assertEqual(notification.title, '**【Testhub-UI Automation 每日报告】**')
-        self.assertEqual(notification.plain_title, '【Testhub-UI Automation 每日报告】')
-        self.assertEqual(notification.bold_title('*'), '*【Testhub-UI Automation 每日报告】*')
-        self.assertEqual(notification.email_subject, '【Testhub-UI Automation 每日报告】Daily UI automation')
+        self.assertEqual(notification.title, '**【Testhub-UI Automation 测试报告】**')
+        self.assertEqual(notification.plain_title, '【Testhub-UI Automation 测试报告】')
+        self.assertEqual(notification.bold_title('*'), '*【Testhub-UI Automation 测试报告】*')
+        self.assertEqual(notification.email_subject, '【Testhub-UI Automation 测试报告】Daily UI automation')
 
     def test_status_is_bold(self):
         _, notification = self.render_case_task(['passed'])
@@ -93,7 +93,7 @@ class TaskNotificationRenderTests(TestCase):
 
     def test_email_html_converts_bold_markers(self):
         _, notification = self.render_case_task(['passed'])
-        html = UiScheduledTaskViewSet._email_html_body(notification.email_body())
+        html = notification.email_html_body()
         self.assertIn('<strong>已完成</strong>', html)
         self.assertNotIn('**', html)
 

@@ -14,14 +14,13 @@ from apps.core.notification_templates import (
 )
 
 # 各场景调用方传入的全部变量，需与业务模块里 render_notification() 的调用保持一致
+SCHEDULED_TEST_REPORT_VARIABLES = {
+    'task_name', 'status_text', 'pass_rate', 'success_count', 'total_count', 'failed_count',
+    'failed_cases', 'detail_url', 'error_message', 'error_summary',
+}
 TEMPLATE_VARIABLES = {
-    'api_testing.scheduled_task': {
-        'task_name', 'status_text', 'run_time', 'task_type', 'summary', 'error_message',
-    },
-    'ui_automation.scheduled_task': {
-        'task_name', 'status_text', 'pass_rate', 'success_count', 'total_count', 'failed_count',
-        'failed_cases', 'detail_url', 'error_message', 'error_summary',
-    },
+    'api_testing.scheduled_task': SCHEDULED_TEST_REPORT_VARIABLES,
+    'ui_automation.scheduled_task': SCHEDULED_TEST_REPORT_VARIABLES,
     'app_automation.scheduled_task': {
         'task_name', 'status_text', 'run_time', 'task_type', 'device_name', 'result_message',
     },
@@ -44,8 +43,8 @@ TEXT_VARIABLES = {
     'monitor.duration.minutes': {'minutes'},
     'monitor.duration.hours': {'hours', 'minutes'},
     'perf_testing.sla_failed_items.item': {'label', 'actual', 'comparator', 'threshold'},
-    'ui_automation.failed_cases.item': {'name'},
-    'ui_automation.failed_cases.more': {'shown', 'total'},
+    'scheduled_test_report.failed_cases.item': {'name'},
+    'scheduled_test_report.failed_cases.more': {'shown', 'total'},
 }
 
 

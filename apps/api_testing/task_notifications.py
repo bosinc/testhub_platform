@@ -1,18 +1,18 @@
 """Render and deliver scheduled API testing notifications."""
 
-import logging
 import json
+import logging
+from urllib.parse import urlencode
 
 import requests
 from django.conf import settings
-from apps.monitor.utils.notifiers import post_json_webhook, send_email, sign_dingtalk_webhook
-
 from django.utils import timezone
 
 from apps.core.models import UnifiedNotificationConfig
-from apps.core.notification_templates import render_notification, status_text
+from apps.core.notification_templates import render_failed_cases, render_notification, render_text
+from apps.monitor.utils.notifiers import post_json_webhook, send_email, sign_dingtalk_webhook
 
-from .models import NotificationLog, TaskNotificationSetting
+from .models import ApiSuiteExecution, NotificationLog, TaskNotificationSetting
 
 logger = logging.getLogger(__name__)
 
@@ -48,49 +48,75 @@ def send_task_notification(task, execution_log, *, success):
         return
 
     if notification_setting.notification_type in ('email', 'both'):
-        _send_email_notification(task, execution_log, notification_setting, config, success)
+        _send_email_notification(task, execution_log, notification_setting)
     if notification_setting.notification_type in ('webhook', 'both'):
         _send_webhook_notification(task, execution_log, notification_setting, config, success)
 
 
-def render_task_notification(task, execution_log, success, **extra):
-    """渲染定时任务通知文案，模板见 apps/core/notification_templates.py"""
+def _task_detail_url(task, suite_execution_id):
+    """套件任务优先链接到本次报告，其余链接到对应任务的执行记录列表。"""
+    if not settings.TESTHUB_BASE_URL:
+        return None
+    path = {
+        'API_REQUEST': 'history',
+        'SCENARIO_CASE': 'scenario-executions',
+        'TEST_SUITE': 'reports',
+    }.get(task.task_type)
+    if not path:
+        return None
+    if suite_execution_id:
+        path = f'{path}/{suite_execution_id}'
+    query = urlencode({'scheduled_task': task.pk, 'task_name': task.name})
+    return f'{settings.TESTHUB_BASE_URL}/api-testing/{path}?{query}'
+
+
+def render_task_notification(task, execution_log):
+    """用本次执行日志生成报告，避免并发运行时读到任务上的最新结果。"""
+    result = execution_log.result or {}
+    results = result.get('results') or []
+    suite_execution_id = result.get('suite_execution_id')
+    error_message = ''
+    if task.task_type == 'TEST_SUITE':
+        failed = [item for item in results if item.get('status') != 'COMPLETED']
+        if suite_execution_id:
+            # 套件本身的异常与场景用例失败分开记录，即使已有部分结果也要显示。
+            error_message = ApiSuiteExecution.objects.filter(pk=suite_execution_id).values_list(
+                'error_message', flat=True).first() or ''
+    else:
+        failed = [item for item in results if not item.get('success')]
+    is_request = task.task_type == 'API_REQUEST'
+    name_key = 'request_name' if is_request else 'scenario_case_name'
+    names = [item[name_key] for item in failed if item.get(name_key)]
+    total_count = len(results)
+    success_count = total_count - len(failed)
+    if not total_count and not error_message:
+        error_message = execution_log.error_message or ''
+    # 与 UI 报告一致，有执行结果时省略任务层重复的失败汇总。
+    error_summary = error_message[:200] + '...' if len(error_message) > 200 else error_message
+
     return render_notification(
         'api_testing.scheduled_task',
         task_name=task.name,
-        status_text=status_text(success),
-        # 转换执行时间到本地时区
-        run_time=timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S'),
-        task_type=task.get_task_type_display(),
-        **extra,
+        status_text=render_text(
+            'scheduled_test_report.run_status.completed' if total_count else 'scheduled_test_report.run_status.error'),
+        pass_rate=f'{success_count / total_count * 100:.1f}%' if total_count else None,
+        success_count=success_count,
+        total_count=total_count,
+        failed_count=len(failed),
+        failed_cases=render_failed_cases(names, is_request=is_request),
+        detail_url=_task_detail_url(task, suite_execution_id),
+        error_message=error_message,
+        error_summary=error_summary,
     )
 
-def _send_email_notification(task, execution_log, notification_setting, notification_config, success):
+
+def _send_email_notification(task, execution_log, notification_setting):
     """发送邮件通知"""
     try:
         logger.info("=== 开始发送邮件通知 ===")
 
-        # 过滤掉详细的测试结果数据，只保留概要信息
-        summary_info = ''
-        if execution_log.result:
-            result_data = execution_log.result
-            # 只保留高级概要字段,过滤掉详细的'results'数组
-            summary_fields = {
-                'success': result_data.get('success'),
-                'execution_id': result_data.get('execution_id'),
-                'passed_count': result_data.get('passed_count'),
-                'failed_count': result_data.get('failed_count'),
-                'total_count': result_data.get('total_count')
-            }
-            # 只保留有值的字段
-            summary_info = '\n'.join([f'{k}: {v}' for k, v in summary_fields.items() if v is not None])
-
         # 准备邮件内容
-        notification = render_task_notification(
-            task, execution_log, success,
-            summary=summary_info,
-            error_message=execution_log.error_message,
-        )
+        notification = render_task_notification(task, execution_log)
         subject = notification.email_subject
         message = notification.email_body()
 
@@ -120,7 +146,7 @@ def _send_email_notification(task, execution_log, notification_setting, notifica
         # 发送邮件
         from_email = settings.DEFAULT_FROM_EMAIL
         logger.info(f"准备发送邮件，发件人: {from_email}, 收件人: {recipients}")
-        sent, detail = send_email(message, recipients, subject=subject)
+        sent, detail = send_email(message, recipients, subject=subject, html_message=notification.email_html_body())
         if not sent:
             raise RuntimeError(detail)
         logger.info("邮件发送成功")
@@ -220,11 +246,12 @@ def _send_webhook_notification(task, execution_log, notification_setting, notifi
         logger.info(f"总共找到 {len(all_webhook_bots)} 个待发送的webhook机器人")
 
         # 准备通知内容
-        notification = render_task_notification(task, execution_log, success)
-        title = notification.title
-        # 企业微信、钉钉行间空一行，其余平台单换行
-        markdown_body = notification.body('\n\n')
-        plain_body = notification.body('\n')
+        notification = render_task_notification(task, execution_log)
+        title = notification.plain_title
+        markdown_title = notification.bold_title()
+        plain_body = notification.body()
+        # Markdown 的空行也适用于失败用例列表内部，Slack 使用单换行。
+        markdown_body = plain_body.replace('\n', '\n\n')
 
         # 为不同的机器人平台准备消息格式
         for bot in all_webhook_bots:
@@ -241,7 +268,7 @@ def _send_webhook_notification(task, execution_log, notification_setting, notifi
                 message_data = {
                     "msgtype": "markdown",
                     "markdown": {
-                        "content": f"**{title}**\n\n{markdown_body}"
+                        "content": f"{markdown_title}\n\n{markdown_body}"
                     }
                 }
             elif bot_type == 'feishu':  # 飞书
@@ -251,7 +278,7 @@ def _send_webhook_notification(task, execution_log, notification_setting, notifi
                         "elements": [{
                             "tag": "div",
                             "text": {
-                                "content": f"**{title}**\n{plain_body}",
+                                "content": f"{markdown_title}\n\n{markdown_body}",
                                 "tag": "lark_md"
                             }
                         }],
@@ -269,7 +296,7 @@ def _send_webhook_notification(task, execution_log, notification_setting, notifi
                     "msgtype": "markdown",
                     "markdown": {
                         "title": title,
-                        "text": f"**{title}**\n\n{markdown_body}"
+                        "text": f"{markdown_title}\n\n{markdown_body}"
                     }
                 }
 
@@ -277,17 +304,12 @@ def _send_webhook_notification(task, execution_log, notification_setting, notifi
                 secret = bot.get('secret')
                 if secret:
                     webhook_url = sign_dingtalk_webhook(webhook_url, secret)
-
-                    logger.info(f"钉钉机器人签名验证 - 时间戳: {timestamp}")
-                    logger.info(f"签名字符串: {string_to_sign}")
-                    logger.info(f"生成的签名: {sign}")
-                    logger.info(f"最终URL: {webhook_url}")
                 else:
                     logger.info("钉钉机器人未配置签名密钥，使用无签名模式")
             elif bot_type == 'slack':  # Slack Incoming Webhook
-                # Slack Incoming Webhook 接收简单的 text 载荷。
+                # Slack 使用单星号加粗标题和执行状态。
                 message_data = {
-                    "text": f"{title}\n{plain_body}"
+                    "text": f"{notification.bold_title('*')}\n{plain_body.replace('**', '*')}"
                 }
             else:  # 通用格式
                 message_data = {

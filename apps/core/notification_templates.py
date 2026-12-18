@@ -23,59 +23,31 @@ class NotificationTemplate:
     email_body: str = ''     # 邮件正文（与 body 排版不同时才需要）
 
 
-TEMPLATES = {
-    # 接口测试 - 定时任务执行结果
-    # 可用变量：task_name 任务名称、status_text 成功/失败、run_time 执行时间、task_type 任务类型、
-    #          summary 执行概要、error_message 错误信息
-    'api_testing.scheduled_task': NotificationTemplate(
-        title='定时任务执行{status_text}',
-        body='''\
-任务名称: {task_name}
-执行状态: {status_text}
-执行时间: {run_time}
-任务类型: {task_type}
-''',
-        email_subject='定时任务执行{status_text}: {task_name}',
-        email_body='''\
-任务名称: {task_name}
-执行状态: {status_text}
-执行时间: {run_time}
-任务类型: {task_type}
-
-执行概要:
-{summary|无详细信息}
-
-错误信息:
-{error_message|无错误信息}
-''',
-    ),
-
-    # UI 自动化 - 定时任务执行结果
-    # 可用变量：task_name、status_text 已完成/执行异常、pass_rate 通过率（如 89.7%）、
-    #          success_count / total_count / failed_count 通过、总、失败用例数、
-    #          failed_cases 失败用例（标题行加逐条用例名）、detail_url 运行报告链接、
-    #          error_message 错误信息全文、error_summary 错误信息摘要（过长时截断，用于 Webhook）
-    # 标题和执行状态用 ** 标记加粗，各发送渠道负责转成对应平台的加粗语法
-    'ui_automation.scheduled_task': NotificationTemplate(
-        title='**【Testhub-UI Automation 每日报告】**',
-        body='''\
+# 接口测试与 UI 自动化共用报告正文。Webhook 用错误摘要，邮件用全文。
+_SCHEDULED_TEST_REPORT_BODY = '''\
 任务名称: {task_name}
 执行状态: **{status_text}**
 通过率: {pass_rate}（{success_count}/{total_count}）· 失败 {failed_count} 条
 {failed_cases}
 错误信息: {error_summary}
 运行报告: {detail_url}
-''',
-        email_subject='【Testhub-UI Automation 每日报告】{task_name}',
-        email_body='''\
-任务名称: {task_name}
-执行状态: **{status_text}**
-通过率: {pass_rate}（{success_count}/{total_count}）· 失败 {failed_count} 条
-{failed_cases}
-错误信息: {error_message}
-运行报告: {detail_url}
-''',
-    ),
+'''
+
+
+def _scheduled_test_report_template(module):
+    title = f'【Testhub-{module} 测试报告】'
+    return NotificationTemplate(
+        title=f'**{title}**',
+        body=_SCHEDULED_TEST_REPORT_BODY,
+        email_subject=title + '{task_name}',
+        email_body=_SCHEDULED_TEST_REPORT_BODY.replace('{error_summary}', '{error_message}'),
+    )
+
+
+TEMPLATES = {
+    # 接口测试 / UI 自动化 - 定时任务执行结果
+    'api_testing.scheduled_task': _scheduled_test_report_template('API Testing'),
+    'ui_automation.scheduled_task': _scheduled_test_report_template('UI Automation'),
 
     # APP 自动化 - 定时任务执行结果（邮件正文与 Webhook 正文相同）
     # 可用变量：task_name、status_text、run_time、task_type、device_name 执行设备、result_message 执行结果
@@ -177,14 +149,15 @@ TEXTS = {
     'common.status.success': '成功',
     'common.status.failed': '失败',
 
-    # UI 自动化执行状态，对应 {status_text}：有用例结果为已完成，任务本身出错没有结果为执行异常
-    'ui_automation.run_status.completed': '已完成',
-    'ui_automation.run_status.error': '执行异常',
+    # 定时测试报告执行状态：有执行结果为已完成，没有结果为执行异常
+    'scheduled_test_report.run_status.completed': '已完成',
+    'scheduled_test_report.run_status.error': '执行异常',
 
-    # UI 自动化失败用例：标题行加逐条用例名，超出条数上限时加一行说明，整体对应 {failed_cases}
-    'ui_automation.failed_cases.header': '失败用例:',
-    'ui_automation.failed_cases.item': '• {name}',
-    'ui_automation.failed_cases.more': '… 仅列出前 {shown} 条，共 {total} 条',
+    # 定时测试报告的失败条目，对应 {failed_cases}
+    'scheduled_test_report.failed_cases.header': '失败用例:',
+    'scheduled_test_report.failed_requests.header': '失败请求:',
+    'scheduled_test_report.failed_cases.item': '• {name}',
+    'scheduled_test_report.failed_cases.more': '… 仅列出前 {shown} 条，共 {total} 条',
 
     # 监控恢复通知的异常时长，对应 {duration}
     'monitor.duration.under_minute': '不足 1 分钟',
@@ -215,6 +188,13 @@ class RenderedNotification:
 
     def email_body(self, sep='\n'):
         return sep.join(self.email_lines)
+
+    def email_html_body(self):
+        """先转义正文，再将模板的 **加粗** 标记和换行转换为 HTML。"""
+        from django.utils.html import escape
+
+        html = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', escape(self.email_body()))
+        return html.replace('\n', '<br>')
 
     @property
     def plain_title(self):
@@ -269,6 +249,23 @@ def render_notification(key, /, **context):
 def render_text(key, /, **context):
     """渲染 TEXTS 里的词条"""
     return _render_line(TEXTS[key], context, optional=False)
+
+
+def render_failed_cases(names, *, is_request=False):
+    """按报告格式列出失败条目，限制机器人消息中的条目数量和名称长度。"""
+    if not names:
+        return ''
+
+    limit, length = 10, 80
+    header = 'failed_requests' if is_request else 'failed_cases'
+    lines = [render_text(f'scheduled_test_report.{header}.header')]
+    for name in names[:limit]:
+        lines.append(render_text(
+            'scheduled_test_report.failed_cases.item',
+            name=name[:length] + '...' if len(name) > length else name))
+    if len(names) > limit:
+        lines.append(render_text('scheduled_test_report.failed_cases.more', shown=limit, total=len(names)))
+    return '\n'.join(lines)
 
 
 def status_text(success):

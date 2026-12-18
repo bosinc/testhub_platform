@@ -14,7 +14,7 @@ import urllib.parse
 
 import requests
 from django.conf import settings
-from django.core.mail import EmailMessage, get_connection
+from django.core.mail import EmailMultiAlternatives, get_connection
 
 
 def sign_dingtalk_webhook(webhook_url, secret):
@@ -88,7 +88,7 @@ def send_wecom(webhook_url, message, mentioned_list=None, at_all=False, timeout=
         return False, str(exc)
 
 
-def send_email(message, receivers, subject="监控告警", config=None, timeout=15):
+def send_email(message, receivers, subject="监控告警", config=None, timeout=15, *, html_message=None):
     if not receivers:
         return False, "未配置收件人"
     config = config or {}
@@ -111,13 +111,16 @@ def send_email(message, receivers, subject="监控告警", config=None, timeout=
         # 回退到平台 EMAIL_* 配置
         conn = get_connection(timeout=timeout)
     try:
-        email = EmailMessage(
+        email = EmailMultiAlternatives(
             subject=subject,
             body=message,
             from_email=settings.DEFAULT_FROM_EMAIL,
             to=list(receivers),
             connection=conn,
         )
+        # 测试报告附带 HTML 版，纯文本渠道仍使用原正文。
+        if html_message:
+            email.attach_alternative(html_message, "text/html")
         email.send()
         return True, "ok"
     except Exception as exc:  # SMTPException / OSError 等

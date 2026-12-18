@@ -97,11 +97,12 @@ def _execute_api_request(task, executed_by):
     request_map = {item.id: item for item in requests}
     if len(request_map) != len(request_ids):
         raise ValueError('配置的API请求不存在')
-    results = [
-        execute_api_request(request_map[request_id], task.environment, executed_by,
-                            scheduled_task=task)
-        for request_id in request_ids
-    ]
+    results = []
+    for request_id in request_ids:
+        api_request = request_map[request_id]
+        result = execute_api_request(api_request, task.environment, executed_by, scheduled_task=task)
+        # 校验失败时可能没有请求历史，通知使用本次执行保存的名称。
+        results.append({**result, 'request_name': api_request.name})
     return {
         'success': bool(results) and all(item.get('success') for item in results),
         'request_count': len(results),
@@ -121,11 +122,13 @@ def _execute_scenario_case(task, executed_by):
 
     results = []
     for scenario_id in scenario_ids:
+        scenario = scenario_map[scenario_id]
         result = execute_scenario_case(
-            scenario_map[scenario_id], task.environment, executed_by,
+            scenario, task.environment, executed_by,
             scheduled_task=task,
         )
-        results.append(result)
+        # 保存本次执行使用的用例名，通知不受后续改名或删除影响。
+        results.append({**result, 'scenario_case_name': scenario.name})
 
     return {
         'success': bool(results) and all(item.get('success') for item in results),

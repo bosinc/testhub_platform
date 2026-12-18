@@ -247,6 +247,7 @@ class ScheduledExecutionAssociationTests(TestCase):
         self.assertEqual(result['results'][1]['error'], '断言未通过：返回创建成功')
         # 两条请求都已发出，响应和历史照常保留。
         self.assertEqual(result['results'][1]['status_code'], 200)
+        self.assertEqual(result['results'][1]['request_name'], failing.name)
         self.assertEqual(len(result['history_ids']), 2)
 
     @patch('apps.api_testing.utils.execute_scenario_case')

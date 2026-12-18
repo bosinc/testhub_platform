@@ -54,7 +54,7 @@ from .prerequisites import prerequisite_ids, save_prerequisites, validate_prereq
 from . import case_tree, element_tree
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
-from apps.core.notification_templates import render_notification, render_text
+from apps.core.notification_templates import render_failed_cases, render_notification, render_text
 from .script_security import MAX_SCRIPT_BYTES, ScriptSecurityError, analyze_script
 from .recording_import import import_recorded_script
 from .recording_sync import UnsupportedRecordingCode, generate_code, parse_recording
@@ -2778,10 +2778,6 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
         except Exception as e:
             logger.error(f"发送通知失败: {str(e)}", exc_info=True)
 
-    # 通知里最多列出的失败用例条数、单条用例名的最大长度（机器人消息有长度上限）
-    NOTIFICATION_FAILED_CASE_LIMIT = 10
-    NOTIFICATION_CASE_NAME_LENGTH = 80
-
     def _task_detail_url(self, task, last_result):
         """运行详情链接：套件任务指向本次测试报告，用例任务指向该任务的执行记录列表"""
         from django.conf import settings
@@ -2799,28 +2795,16 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
             return f'{base_url}/ui-automation/reports/{suite_execution_id}?{query}'
         return f'{base_url}/ui-automation/reports?{query}'
 
-    def _failed_case_text(self, last_result):
-        """本次运行失败用例的文案：标题行加逐条用例名，没有失败用例时为空"""
+    def _failed_case_names(self, last_result):
+        """按执行顺序读取本次运行失败的用例名称。"""
         executions = TestCaseExecution.objects.filter(status__in=['failed', 'error'])
         if last_result.get('suite_execution_id'):
             executions = executions.filter(suite_execution_id=last_result['suite_execution_id'])
         elif last_result.get('case_execution_ids'):
             executions = executions.filter(pk__in=last_result['case_execution_ids'])
         else:
-            return ''
-        names = list(executions.order_by('id').values_list('test_case__name', flat=True))
-        if not names:
-            return ''
-
-        limit, length = self.NOTIFICATION_FAILED_CASE_LIMIT, self.NOTIFICATION_CASE_NAME_LENGTH
-        lines = [render_text('ui_automation.failed_cases.header')]
-        for name in names[:limit]:
-            lines.append(render_text(
-                'ui_automation.failed_cases.item',
-                name=name[:length] + '...' if len(name) > length else name))
-        if len(names) > limit:
-            lines.append(render_text('ui_automation.failed_cases.more', shown=limit, total=len(names)))
-        return '\n'.join(lines)
+            return []
+        return list(executions.order_by('id').values_list('test_case__name', flat=True))
 
     def _render_task_notification(self, task, success):
         """渲染定时任务通知文案，模板见 apps/core/notification_templates.py"""
@@ -2845,23 +2829,16 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
             'ui_automation.scheduled_task',
             task_name=task.name,
             status_text=render_text(
-                'ui_automation.run_status.completed' if has_results else 'ui_automation.run_status.error'),
+                'scheduled_test_report.run_status.completed' if has_results else 'scheduled_test_report.run_status.error'),
             pass_rate=f'{success_count / total_count * 100:.1f}%' if has_results else None,
             success_count=success_count,
             total_count=total_count,
             failed_count=failed_count,
-            failed_cases=self._failed_case_text(last_result),
+            failed_cases=render_failed_cases(self._failed_case_names(last_result)),
             detail_url=self._task_detail_url(task, last_result),
             error_message=error_message,
             error_summary=error_summary,
         )
-
-    @staticmethod
-    def _email_html_body(text):
-        """把通知正文中的 **加粗** 转成 HTML 邮件正文，纯文本邮件仍保留原标记"""
-        from django.utils.html import escape
-        html = re.sub(r'\*\*(.+?)\*\*', lambda m: f'<strong>{m.group(1)}</strong>', escape(text))
-        return html.replace('\n', '<br>')
 
     def _send_webhook_notification(self, task, success):
         """发送Webhook通知"""
@@ -3099,7 +3076,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                 from_email=from_email,
                 recipient_list=recipients,
                 fail_silently=False,
-                html_message=self._email_html_body(message),
+                html_message=notification.email_html_body(),
             )
             logger.info("邮件发送成功")
 
