@@ -76,6 +76,15 @@ export function getExecutionLogs(taskId, params = {}) {
   })
 }
 
+// 通知日志列表和详情统一通过带登录认证的请求客户端访问。
+export function getApiNotificationLogs(params) {
+  return request({ url: '/api-testing/notification-logs/', method: 'get', params })
+}
+
+export function getApiNotificationLogDetail(id) {
+  return request({ url: `/api-testing/notification-logs/${id}/detail/`, method: 'get' })
+}
+
 // 获取单个接口场景用例详情。
 export function getScenarioCaseDetail(id) {
   return request({

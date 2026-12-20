@@ -5,13 +5,85 @@
 """
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
 
 from apps.ui_automation.models import (
     TestCase as UiTestCase, TestCaseExecution, TestExecution, TestSuite, UiProject, UiScheduledTask,
+    UiNotificationLog,
 )
 from apps.ui_automation.views import UiScheduledTaskViewSet
 
 BASE_URL = 'https://testhub.example.com'
+
+
+class TaskNotificationVisibilityTests(TestCase):
+    """通知的列表、详情和重试入口都受关联任务的项目权限约束。"""
+
+    url = '/api/ui-automation/notification-logs/'
+
+    @classmethod
+    def setUpTestData(cls):
+        users = get_user_model().objects
+        cls.owner = users.create_user(username='ui-notify-project-owner')
+        cls.member = users.create_user(username='ui-notify-project-member')
+        cls.staff = users.create_user(username='ui-notify-other-staff', is_staff=True)
+        cls.project = UiProject.objects.create(name='共享项目', owner=cls.owner)
+        cls.project.members.add(cls.member)
+        other_project = UiProject.objects.create(name='其他项目', owner=cls.staff)
+        suite = TestSuite.objects.create(name='套件', project=cls.project)
+
+        cls.suite_log = cls.create_log(cls.project, 'TEST_SUITE', test_suite=suite)
+        cls.case_log = cls.create_log(cls.project, 'TEST_CASE')
+        cls.other_log = cls.create_log(other_project, 'TEST_CASE')
+        cls.unlinked_log = cls.create_log(cls.project, 'TEST_CASE')
+        cls.unlinked_log.task.delete()
+
+    @staticmethod
+    def create_log(project, task_type, **task_fields):
+        task = UiScheduledTask.objects.create(
+            project=project, created_by=project.owner, name=f'{project.name}-{task_type}',
+            task_type=task_type, trigger_type='INTERVAL', interval_seconds=600, **task_fields,
+        )
+        return UiNotificationLog.objects.create(
+            task=task, task_name=task.name, task_type=task_type, notification_type='task_execution',
+            status='failed', notification_content=f'{task.name}报告正文', recipient_info=[],
+        )
+
+    def test_project_owner_and_member_can_view_suite_and_case_notifications(self):
+        client = APIClient()
+        self.assertEqual(client.get(self.url).status_code, 401)
+        for user in (self.owner, self.member):
+            with self.subTest(username=user.username):
+                client.force_authenticate(user)
+                response = client.get(self.url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual({row['id'] for row in response.data['results']}, {self.suite_log.pk, self.case_log.pk})
+                for log in (self.suite_log, self.case_log):
+                    detail = client.get(f'{self.url}{log.pk}/')
+                    self.assertEqual(detail.status_code, 200)
+                    self.assertEqual(detail.data['notification_content'], log.notification_content)
+                self.assertEqual(client.get(f'{self.url}{self.unlinked_log.pk}/').status_code, 404)
+
+    def test_staff_only_sees_authorized_project_and_cannot_retry_another_projects_log(self):
+        client = APIClient()
+        client.force_authenticate(self.staff)
+        response = client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row['id'] for row in response.data['results']], [self.other_log.pk])
+        self.assertEqual(client.get(f'{self.url}{self.suite_log.pk}/').status_code, 404)
+        self.assertEqual(client.post(f'{self.url}{self.suite_log.pk}/retry/').status_code, 404)
+        self.suite_log.refresh_from_db()
+        self.assertEqual(self.suite_log.retry_count, 0)
+
+    def test_member_loses_log_access_when_removed_from_project(self):
+        client = APIClient()
+        client.force_authenticate(self.member)
+        self.project.members.remove(self.member)
+
+        response = client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['results'], [])
+        self.assertEqual(client.get(f'{self.url}{self.case_log.pk}/').status_code, 404)
 
 
 @override_settings(TESTHUB_BASE_URL=BASE_URL)

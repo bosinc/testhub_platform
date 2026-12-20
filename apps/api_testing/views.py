@@ -1936,6 +1936,32 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
     search_fields = ['username', 'email', 'first_name', 'last_name']
 
 
+def _visible_scheduled_tasks(queryset, user):
+    """定时任务和通知日志按可访问项目及本人创建的个人请求过滤。"""
+    projects = accessible_projects(user)
+    queryset = queryset.filter(
+        models.Q(environment__isnull=True) | models.Q(environment__scope='GLOBAL')
+        | models.Q(environment__project__in=projects)
+    )
+    # JSON 中可能有多个目标；整条任务包含运行结果，须有权查看全部目标。
+    request_tasks = dict(queryset.filter(task_type='API_REQUEST').order_by().values_list('pk', 'api_requests'))
+    scenario_tasks = dict(queryset.filter(task_type='SCENARIO_CASE').order_by().values_list('pk', 'scenario_cases'))
+    request_ids = {pk for targets in request_tasks.values() for pk in targets or []}
+    scenario_ids = {pk for targets in scenario_tasks.values() for pk in targets or []}
+    # 接口请求沿用接口列表的权限，未归属项目的请求仅创建者可见。
+    visible_requests = set(accessible_requests(user).filter(pk__in=request_ids).values_list('pk', flat=True))
+    visible_scenarios = set(ScenarioCase.objects.filter(
+        pk__in=scenario_ids, project__in=projects,
+    ).values_list('pk', flat=True))
+    visible_ids = [pk for pk, targets in request_tasks.items() if targets and visible_requests.issuperset(targets)]
+    visible_ids.extend(
+        pk for pk, targets in scenario_tasks.items() if targets and visible_scenarios.issuperset(targets)
+    )
+    return queryset.filter(
+        models.Q(task_type='TEST_SUITE', test_suite__project__in=projects) | models.Q(pk__in=visible_ids)
+    )
+
+
 class ScheduledTaskViewSet(viewsets.ModelViewSet):
     """定时任务视图集"""
     queryset = ScheduledTask.objects.all()
@@ -1946,18 +1972,17 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     search_fields = ['name', 'description']
     ordering_fields = ['created_at', 'updated_at', 'last_run_time']
     ordering = ['-created_at']
-    
+
     def get_queryset(self):
-        """根据用户权限过滤任务"""
+        """列表和详情按任务目标权限查看，管理操作仍按任务原有权限校验。"""
+        user = self.request.user
         queryset = super().get_queryset()
-        
-        # 管理员可以看到所有任务
-        if self.request.user.is_staff:
+        if self.action in ('list', 'retrieve'):
+            return _visible_scheduled_tasks(queryset, user)
+        if user.is_staff:
             return queryset
-        
-        # 普通用户只能看到自己创建的任务
-        return queryset.filter(created_by=self.request.user)
-    
+        return queryset.filter(created_by=user)
+
     @action(detail=True, methods=['post'])
     def run_now(self, request, pk=None):
         """立即执行定时任务"""
@@ -2064,17 +2089,13 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_fields = ['status', 'notification_type']
     ordering = ['-created_at']
-    
+
     def get_queryset(self):
-        user = self.request.user
-        # 修复查询逻辑：通过任务的创建者或相关项目过滤通知日志
-        return NotificationLog.objects.filter(
-            models.Q(
-                task__test_suite__project__in=accessible_projects(user)
-            ) | models.Q(
-                task__created_by=user
-            )
-        ).distinct()
+        visible_tasks = _visible_scheduled_tasks(ScheduledTask.objects.all(), self.request.user)
+        # 列表和详情共用查询范围，列表里的每条通知都可打开详情。
+        return super().get_queryset().filter(task__in=visible_tasks).select_related('task').annotate(
+            can_view_detail=models.Value(True),
+        )
     
     @action(detail=True, methods=['get'], url_path='detail')
     def get_notification_detail(self, request, pk=None):

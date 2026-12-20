@@ -2678,6 +2678,14 @@ class OperationRecordViewSet(viewsets.ReadOnlyModelViewSet):
 
 # ==================== 定时任务和通知相关视图 ====================
 
+def _visible_ui_scheduled_tasks(user):
+    """定时任务和通知日志都按 UI 项目负责人及成员的权限查看。"""
+    if not user.is_authenticated:
+        return UiScheduledTask.objects.none()
+    projects = UiProject.objects.filter(models.Q(owner=user) | models.Q(members=user)).distinct()
+    return UiScheduledTask.objects.filter(project__in=projects)
+
+
 class UiScheduledTaskViewSet(viewsets.ModelViewSet):
     """UI定时任务视图集"""
     queryset = UiScheduledTask.objects.all()
@@ -2690,12 +2698,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
     ordering = ['-created_at']
 
     def get_queryset(self):
-        """只显示用户有权限访问的项目的定时任务"""
-        user = self.request.user
-        accessible_projects = UiProject.objects.filter(
-            models.Q(owner=user) | models.Q(members=user)
-        ).distinct()
-        return UiScheduledTask.objects.filter(project__in=accessible_projects)
+        return _visible_ui_scheduled_tasks(self.request.user)
 
     def perform_create(self, serializer):
         """创建定时任务"""
@@ -3125,6 +3128,11 @@ class UiNotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     search_fields = ['task_name', 'notification_content']
     ordering_fields = ['created_at', 'sent_at']
     ordering = ['-created_at']
+
+    def get_queryset(self):
+        # 通过通知关联的任务确定项目，列表、详情和重试使用同一范围。
+        visible_tasks = _visible_ui_scheduled_tasks(self.request.user)
+        return super().get_queryset().filter(task__in=visible_tasks).select_related('task')
 
     @action(detail=True, methods=['post'])
     def retry(self, request, pk=None):

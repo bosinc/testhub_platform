@@ -46,8 +46,8 @@ class Command(BaseCommand):
                 now = timezone.localtime(timezone.now())
                 self.stdout.write(f"\n[{now.strftime('%Y-%m-%d %H:%M:%S')}] 开始检查任务...")
 
-                # 调度 API 测试模块的定时任务
-                api_count = self.schedule_api_tasks()
+                # 单次模式等待 API 执行线程退出，避免已领取的任务随进程结束而中断。
+                api_count = self.schedule_api_tasks(daemon=not run_once)
 
                 # 收敛 Worker 异常退出后永久停留在 RUNNING 的场景执行记录
                 self.sweep_api_executions()
@@ -124,7 +124,7 @@ class Command(BaseCommand):
             logger.error(f"清理过期 JWT 记录失败: {e}", exc_info=True)
             self.stdout.write(self.style.ERROR(f"  [系统] 清理过期 JWT 记录失败: {e}"))
 
-    def schedule_api_tasks(self):
+    def schedule_api_tasks(self, *, daemon=True):
         """调度 API 测试模块的定时任务"""
         try:
             # 确保连接有效，简单地关闭旧连接让 Django 重连
@@ -152,13 +152,11 @@ class Command(BaseCommand):
 
             for task in active_tasks:
                 if task.should_run_now():
-                    self.stdout.write(f"  [API] 执行任务: {task.name}")
-                    self.stdout.write(f"       类型: {task.get_task_type_display() if hasattr(task, 'get_task_type_display') else task.task_type}, 触发方式: {task.get_trigger_type_display() if hasattr(task, 'get_trigger_type_display') else task.trigger_type}")
                     try:
-                        submit_scheduled_task(task, task.created_by)
-
-                        executed_count += 1
-                        self.stdout.write(self.style.SUCCESS(f"    ✓ 任务 {task.name} 已启动"))
+                        execution_log = submit_scheduled_task(task, automatic=True, daemon=daemon)
+                        if execution_log:
+                            executed_count += 1
+                            self.stdout.write(self.style.SUCCESS(f"  [API] 任务 {task.name} 已启动"))
 
                     except Exception as e:
                         logger.error(f"执行API任务 {task.name} 时出错: {e}", exc_info=True)

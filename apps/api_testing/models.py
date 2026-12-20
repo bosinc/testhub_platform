@@ -694,15 +694,17 @@ class ScheduledTask(models.Model):
         return timezone.now() >= self.next_run_time
 
     def update_run_stats(self, success=True):
-        """更新运行统计"""
+        """记录本次结果，调度时间由领取任务时更新。"""
         self.total_runs += 1
         if success:
             self.successful_runs += 1
         else:
             self.failed_runs += 1
         self.last_run_time = timezone.now()
-        self.next_run_time = self.calculate_next_run()
-        self.save()
+        self.save(update_fields=[
+            'total_runs', 'successful_runs', 'failed_runs', 'last_run_time',
+            'last_result', 'error_message', 'updated_at',
+        ])
 
 
 class TaskExecutionLog(models.Model):

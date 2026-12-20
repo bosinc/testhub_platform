@@ -561,6 +561,7 @@ class StepExecutionSerializer(serializers.ModelSerializer):
 class ScheduledTaskSerializer(serializers.ModelSerializer):
     """定时任务序列化器"""
     created_by = UserSerializer(read_only=True)
+    can_manage = serializers.SerializerMethodField()
     test_suite = serializers.PrimaryKeyRelatedField(queryset=TestSuite.objects.all(), required=False)
     test_suite_name = serializers.CharField(source='test_suite.name', read_only=True)
     api_requests = serializers.ListField(child=serializers.IntegerField(), required=False)
@@ -584,12 +585,17 @@ class ScheduledTaskSerializer(serializers.ModelSerializer):
             'next_run_time', 'total_runs', 'successful_runs', 'failed_runs',
             'last_result', 'error_message', 'notify_on_success', 'notify_on_failure',
             'notify_emails', 'notification_type', 'notification_type_display', 'notification_type_input', 'created_by', 'created_by_name',
-            'created_at', 'updated_at'
+            'created_at', 'updated_at', 'can_manage',
         ]
         read_only_fields = [
             'last_run_time', 'next_run_time', 'total_runs', 'successful_runs',
             'failed_runs', 'last_result', 'error_message', 'created_at', 'updated_at'
         ]
+
+    def get_can_manage(self, obj):
+        """项目成员可查看任务，操作按钮按任务管理权限显示。"""
+        request = self.context.get('request')
+        return bool(request and (request.user.is_staff or request.user.pk == obj.created_by_id))
 
     def get_notification_type_display(self, obj):
         """获取通知类型显示"""
@@ -752,6 +758,10 @@ class TaskExecutionLogSerializer(serializers.ModelSerializer):
 
 
 class NotificationLogDisplayMixin:
+    def get_status_display(self, obj):
+        """列表和详情共用通知发送状态的显示值。"""
+        return obj.get_status_display()
+
     def get_notification_type_display(self, obj):
         """获取通知类型显示 - 从任务的通知设置中获取"""
         if obj.task:
@@ -791,20 +801,18 @@ class NotificationLogSerializer(NotificationLogDisplayMixin, serializers.ModelSe
     task_type_display = serializers.SerializerMethodField()
     retry_status = serializers.SerializerMethodField()
     notification_target_display = serializers.SerializerMethodField()
+    can_view_detail = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = NotificationLog
         fields = ['id', 'task_name', 'task_type_display', 'notification_type_display', 'sender_name',
-                  'recipient_names', 'notification_target_display', 'status_display', 'created_at', 'sent_at', 'retry_status']
+                  'recipient_names', 'notification_target_display', 'status_display', 'created_at', 'sent_at',
+                  'retry_status', 'can_view_detail']
         read_only_fields = ['created_at', 'sent_at']
 
     def get_recipient_names(self, obj):
         """获取收件人姓名列表"""
         return obj.get_recipient_names()
-
-    def get_status_display(self, obj):
-        """获取状态显示"""
-        return obj.get_status_display()
 
     def get_retry_status(self, obj):
         """获取重试状态"""

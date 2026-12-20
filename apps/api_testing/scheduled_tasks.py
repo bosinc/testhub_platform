@@ -14,20 +14,40 @@ from .utils import execute_api_request, execute_scenario_case, execute_test_suit
 logger = logging.getLogger(__name__)
 
 
-def submit_scheduled_task(task, user):
-    execution_log = TaskExecutionLog.objects.create(task=task, status='PENDING', executed_by=user)
-    transaction.on_commit(lambda: start_scheduled_task(task, execution_log))
-    return execution_log
+def submit_scheduled_task(task, user=None, *, automatic=False, daemon=True):
+    """与 UI 自动化一致，在事务中锁定并领取本次触发点。"""
+    with transaction.atomic():
+        task = ScheduledTask.objects.select_for_update().get(pk=task.pk)
+        due = task.should_run_now()
+        if automatic and not due:
+            return None
+
+        # 到期时间与执行记录一起落库，后续扫描不会重复领取同一个触发点。
+        # 手动运行若抢先领取已到期的任务，也一并消费该触发点。
+        if due:
+            task.next_run_time = task.calculate_next_run()
+            task.save(update_fields=['next_run_time', 'updated_at'])
+        execution_log = TaskExecutionLog.objects.create(
+            task=task, executed_by=task.created_by if automatic else user,
+        )
+        transaction.on_commit(lambda: start_scheduled_task(task, execution_log, daemon=daemon))
+        return execution_log
 
 
-def start_scheduled_task(task, execution_log):
-    thread = threading.Thread(
-        target=run_scheduled_task,
-        args=(task.pk, execution_log.pk),
-        name=f'api-scheduled-task-{execution_log.pk}',
-        daemon=True,
-    )
-    thread.start()
+def start_scheduled_task(task, execution_log, *, daemon=True):
+    try:
+        threading.Thread(
+            target=run_scheduled_task,
+            args=(task.pk, execution_log.pk),
+            name=f'api-scheduled-task-{execution_log.pk}',
+            daemon=daemon,
+        ).start()
+    except Exception as exc:
+        _finish_scheduled_task(
+            task.pk, task.execution_logs.filter(pk=execution_log.pk, status='PENDING'),
+            error=str(exc),
+        )
+        raise
 
 
 def run_scheduled_task(task_id, log_id):
@@ -39,9 +59,8 @@ def run_scheduled_task(task_id, log_id):
 
 
 def _run_scheduled_task(task_id, log_id):
-    if not TaskExecutionLog.objects.filter(pk=log_id, task_id=task_id, status='PENDING').update(
-        status='RUNNING', start_time=timezone.now(),
-    ):
+    logs = TaskExecutionLog.objects.filter(pk=log_id, task_id=task_id)
+    if not logs.filter(status='PENDING').update(status='RUNNING', start_time=timezone.now()):
         return
     execution_log = TaskExecutionLog.objects.select_related('task', 'executed_by').get(pk=log_id)
     try:
@@ -52,23 +71,35 @@ def _run_scheduled_task(task_id, log_id):
         logger.exception('定时任务执行异常 task_id=%s', task_id)
         result, succeeded, error = None, False, str(exc)
 
-    # Lock the task while updating counters so concurrent runs cannot lose increments.
+    finished = _finish_scheduled_task(
+        task_id, logs.filter(status='RUNNING'), result=result, succeeded=succeeded, error=error,
+    )
+    if finished:
+        task, execution_log = finished
+        try:
+            send_task_notification(task, execution_log, success=succeeded)
+        except Exception:
+            logger.exception('定时任务通知失败 task_id=%s log_id=%s', task_id, log_id)
+
+
+def _finish_scheduled_task(task_id, logs, *, result=None, succeeded=False, error=''):
+    """统一结束执行，状态已被其他进程收尾的记录不再改动或重复计数。"""
     with transaction.atomic():
-        task = ScheduledTask.objects.select_for_update().get(pk=task_id)
+        task = ScheduledTask.objects.select_for_update().filter(pk=task_id).first()
+        if task is None:
+            return None
+        execution_log = logs.select_for_update().first()
+        if execution_log is None:
+            return None
         execution_log.status = 'COMPLETED' if succeeded else 'FAILED'
         execution_log.end_time = timezone.now()
         execution_log.result = result or {}
         execution_log.error_message = error
         execution_log.save(update_fields=['status', 'end_time', 'duration', 'result', 'error_message'])
         task.last_result = execution_log.result
-        if not succeeded:
-            task.error_message = error
+        task.error_message = error
         task.update_run_stats(success=succeeded)
-
-    try:
-        send_task_notification(task, execution_log, success=succeeded)
-    except Exception:
-        logger.exception('定时任务通知失败 task_id=%s log_id=%s', task_id, log_id)
+        return task, execution_log
 
 
 def execute_scheduled_task(task, executed_by=None):
