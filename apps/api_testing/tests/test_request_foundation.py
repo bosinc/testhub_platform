@@ -386,19 +386,18 @@ class EnvironmentResolverTests(SimpleTestCase):
         self.user = get_user_model()(pk=1, username='tester')
         self.environment = Environment(pk=7, scope='LOCAL', project_id=10,
                                        base_url='https://example.com/api', variables={'nested': {'values': [1]}})
-        members = Mock()
-        members.filter.return_value.exists.return_value = False
-        self.project = SimpleNamespace(pk=10, owner_id=1, members=members,
-                                       is_deleted=False, workspace_project_id=None)
+        # 执行环境读取共享项目权限查询返回的授权标记。
+        self.project = SimpleNamespace(pk=10, can_access=True, is_deleted=False, workspace_project_id=None)
         self.env_lookup = self.enterContext(patch.object(Environment.objects, 'get', return_value=self.environment))
         self.projects = self.enterContext(patch.object(ApiProject.all_objects, 'select_related'))
-        self.projects.return_value.get.return_value = self.project
+        self.project_lookup = self.projects.return_value.annotate.return_value.get
+        self.project_lookup.return_value = self.project
 
     def test_resolve_returns_orm_instance_and_accepts_explicit_string_ids(self):
         result = EnvironmentResolver.resolve('7', user=self.user, project_id='10')
         self.assertIs(result, self.environment)
         self.env_lookup.assert_called_once_with(pk=7)
-        self.projects.return_value.get.assert_called_once_with(pk=10)
+        self.project_lookup.assert_called_once_with(pk=10)
 
     def test_no_implicit_environment_or_invalid_id_lookup(self):
         for identifier in (None, '', True, False, 'abc', 1.5, {}, [], 0, -1, 2 ** 64):
@@ -418,14 +417,13 @@ class EnvironmentResolverTests(SimpleTestCase):
             EnvironmentResolver.resolve(7, user=self.user)
         with self.assertRaises(PermissionDenied):
             EnvironmentResolver.resolve(7, user=self.user, project_id=11)
-        self.project.owner_id = 2
+        self.project.can_access = False
         with self.assertRaises(PermissionDenied) as caught:
             EnvironmentResolver.resolve(7, user=self.user, project_id=10)
         self.assertEqual(caught.exception.status_code, 403)
         self.assertIn('errors', caught.exception.detail)
-        self.project.members.filter.return_value.exists.return_value = True
+        self.project.can_access = True
         self.assertIs(EnvironmentResolver.resolve(7, user=self.user, project_id=10), self.environment)
-        self.project.members.filter.assert_called_with(pk=1)
 
     def test_global_environment_open_to_authenticated_users_only(self):
         self.environment.scope = 'GLOBAL'
@@ -457,7 +455,7 @@ class EnvironmentResolverTests(SimpleTestCase):
                 EnvironmentResolver.resolve(7, user=self.user, project_id=identifier)
         with self.assertRaises(PermissionDenied):
             EnvironmentResolver.snapshot(self.environment, user=self.user, project_id=11)
-        self.projects.return_value.get.side_effect = ApiProject.DoesNotExist
+        self.project_lookup.side_effect = ApiProject.DoesNotExist
         with self.assertRaises(NotFound) as caught:
             EnvironmentResolver.resolve(7, user=self.user, project_id=10)
         self.assertIn('project_id', caught.exception.detail['errors'])
@@ -487,11 +485,11 @@ class EnvironmentResolverTests(SimpleTestCase):
         self.assertEqual(set(snapshot), {'id', 'base_url', 'base_urls', 'variables'})
         snapshot['variables']['nested']['values'].append(2)
         self.assertEqual(self.environment.variables['nested']['values'], [1])
-        self.assertEqual(self.projects.return_value.get.call_count, 2)
-        self.project.owner_id = 2
+        self.assertEqual(self.project_lookup.call_count, 2)
+        self.project.can_access = False
         with self.assertRaises(PermissionDenied):
             EnvironmentResolver.snapshot(resolved, user=self.user, project_id=10)
-        self.project.owner_id = 1
+        self.project.can_access = True
         resolved.base_url = 'https://example.com/#fragment'
         with self.assertRaises(ValidationError):
             EnvironmentResolver.snapshot(resolved, user=self.user, project_id=10)

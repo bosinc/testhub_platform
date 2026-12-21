@@ -229,7 +229,7 @@
 
       <template #footer>
         <el-button @click="dialogVisible = false">{{ $t('appAutomation.common.cancel') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="saveSuite">
+        <el-button type="primary" :loading="saving" :disabled="saving" @click="saveSuite">
           {{ isEdit ? $t('appAutomation.common.save') : $t('appAutomation.suite.create') }}
         </el-button>
       </template>
@@ -294,9 +294,7 @@ import {
   createTestSuite,
   updateTestSuite,
   deleteTestSuite as apiDeleteSuite,
-  addTestCasesToSuite,
-  removeTestCaseFromSuite,
-  updateSuiteTestCaseOrder,
+  syncTestCasesToSuite,
   runTestSuite,
   getTestSuiteExecutions,
   getTestCaseList,
@@ -466,6 +464,7 @@ const showEditDialog = async (suite) => {
 }
 
 const saveSuite = async () => {
+  if (saving.value) return
   if (!suiteForm.value.name.trim()) {
     ElMessage.warning(t('appAutomation.suite.rules.nameRequired'))
     return
@@ -481,30 +480,9 @@ const saveSuite = async () => {
         project: suiteForm.value.project || null
       })
 
-      // 同步用例：获取当前套件中的用例
-      const detailRes = await getTestSuiteDetail(editingSuiteId.value)
-      const currentCases = (detailRes.data.suite_cases || []).map(sc => sc.test_case.id)
       const newCaseIds = selectedCases.value.map(c => c.id)
-
-      // 移除不在新列表中的
-      for (const cid of currentCases) {
-        if (!newCaseIds.includes(cid)) {
-          await removeTestCaseFromSuite(editingSuiteId.value, { test_case_id: cid })
-        }
-      }
-
-      // 添加新的
-      const toAdd = newCaseIds.filter(id => !currentCases.includes(id))
-      if (toAdd.length) {
-        await addTestCasesToSuite(editingSuiteId.value, { test_case_ids: toAdd })
-      }
-
-      // 更新顺序
-      const orderData = selectedCases.value.map((c, idx) => ({
-        test_case_id: c.id,
-        order: idx
-      }))
-      await updateSuiteTestCaseOrder(editingSuiteId.value, { test_case_orders: orderData })
+      // 单次原子同步关联、删除和顺序，避免逐条请求。
+      await syncTestCasesToSuite(editingSuiteId.value, newCaseIds)
 
       ElMessage.success(t('appAutomation.suite.messages.updateSuccess'))
     } else {

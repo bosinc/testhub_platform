@@ -68,9 +68,9 @@ from .request_spec import (
 )
 from .request_transport import DEFAULT_REQUEST_TIMEOUT_SECONDS, build_transport
 from .scenario_variables import VariableScope
-from .script_authorization import (
-    accessible_projects, accessible_requests, execution_authorizer,
-    project_access, project_locks,
+from .permissions import (
+    accessible_projects, accessible_requests, accessible_scheduled_tasks, accessible_scoped_resources,
+    execution_authorizer, project_access, project_locks, require_superuser,
 )
 from .scripting import STAGES, language_capabilities
 from .request_pipeline import run_request_pipeline, save_request_history
@@ -627,14 +627,7 @@ class EnvironmentViewSet(viewsets.ModelViewSet):
     ordering = ['-created_at']
     
     def get_queryset(self):
-        user = self.request.user
-        return Environment.objects.filter(
-            models.Q(scope='GLOBAL') | 
-            models.Q(
-                scope='LOCAL',
-                project__in=accessible_projects(user)
-            )
-        ).distinct().order_by('-created_at')
+        return accessible_scoped_resources(Environment.objects.all(), self.request.user)
     
     @action(detail=True, methods=['post'])
     def activate(self, request, pk=None):
@@ -700,13 +693,16 @@ class RequestHistoryViewSet(viewsets.ModelViewSet):
     pagination_class = StandardPagination
     
     def get_queryset(self):
-        user = self.request.user
-        return RequestHistory.objects.filter(
-            request__in=ApiRequest.objects.in_projects(accessible_projects(user))
-        ).select_related(
+        # 个人请求历史只开放读取，项目记录沿用项目成员的权限。
+        requests = accessible_requests(self.request.user, include_personal=self.action in ('list', 'retrieve'))
+        queryset = RequestHistory.objects.filter(request__in=requests).select_related(
             'request', 'environment', 'executed_by',
             'request__created_by', 'environment__created_by', 'environment__project'
         ).distinct()
+        if self.action == 'list':
+            # 套件运行产生的请求明细由套件报告统一展示，不混入请求历史列表。
+            queryset = queryset.exclude(scheduled_task__task_type='TEST_SUITE')
+        return queryset
 
     @action(detail=False, methods=['post'], url_path='batch-delete')
     def batch_delete(self, request):
@@ -783,7 +779,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
     # 默认分页不识别 page_size，前端传 page_size 时只能按 20 条逐页翻。
     pagination_class = StandardPagination
     filter_backends = [DjangoFilterBackend]
-    filterset_fields = ['project']
+    filterset_fields = ['project', 'created_by']
 
     def get_serializer_class(self):
         # 仅详情展开关联功能用例，避免树、列表和套件批量查询额外加载详情。
@@ -819,7 +815,7 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
             project_id__in=project_queryset.values('id')
         ).only('id', 'project', 'parent', 'name', 'order')
         scenario_queryset = scenario_queryset.only(
-            'id', 'name', 'folder', 'project', 'environment', 'order'
+            'id', 'name', 'folder', 'project', 'environment', 'order', 'created_by'
         )
         return Response({
             'folders': ScenarioCaseFolderTreeSerializer(folder_queryset, many=True).data,
@@ -1148,8 +1144,8 @@ class ScenarioCaseViewSet(viewsets.ModelViewSet):
                                 status=status.HTTP_400_BAD_REQUEST)
             # Global connections can run in saved scenarios, while draft SQL
             # debugging is restricted to superusers.
-            if connection.scope == 'GLOBAL' and not request.user.is_superuser:
-                raise PermissionDenied('只有超级管理员可以调试全局数据库连接步骤')
+            if connection.scope == 'GLOBAL':
+                require_superuser(request.user, '只有超级管理员可以调试全局数据库连接步骤')
         environment = None
         if request.data.get('environment_id'):
             environment = EnvironmentResolver.resolve(
@@ -1976,32 +1972,6 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
     search_fields = ['username', 'email', 'first_name', 'last_name']
 
 
-def _visible_scheduled_tasks(queryset, user):
-    """定时任务和通知日志按可访问项目及本人创建的个人请求过滤。"""
-    projects = accessible_projects(user)
-    queryset = queryset.filter(
-        models.Q(environment__isnull=True) | models.Q(environment__scope='GLOBAL')
-        | models.Q(environment__project__in=projects)
-    )
-    # JSON 中可能有多个目标；整条任务包含运行结果，须有权查看全部目标。
-    request_tasks = dict(queryset.filter(task_type='API_REQUEST').order_by().values_list('pk', 'api_requests'))
-    scenario_tasks = dict(queryset.filter(task_type='SCENARIO_CASE').order_by().values_list('pk', 'scenario_cases'))
-    request_ids = {pk for targets in request_tasks.values() for pk in targets or []}
-    scenario_ids = {pk for targets in scenario_tasks.values() for pk in targets or []}
-    # 接口请求沿用接口列表的权限，未归属项目的请求仅创建者可见。
-    visible_requests = set(accessible_requests(user).filter(pk__in=request_ids).values_list('pk', flat=True))
-    visible_scenarios = set(ScenarioCase.objects.filter(
-        pk__in=scenario_ids, project__in=projects,
-    ).values_list('pk', flat=True))
-    visible_ids = [pk for pk, targets in request_tasks.items() if targets and visible_requests.issuperset(targets)]
-    visible_ids.extend(
-        pk for pk, targets in scenario_tasks.items() if targets and visible_scenarios.issuperset(targets)
-    )
-    return queryset.filter(
-        models.Q(task_type='TEST_SUITE', test_suite__project__in=projects) | models.Q(pk__in=visible_ids)
-    )
-
-
 class ScheduledTaskViewSet(viewsets.ModelViewSet):
     """定时任务视图集"""
     queryset = ScheduledTask.objects.all()
@@ -2015,7 +1985,7 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """列表、详情和操作均按任务目标和环境的访问权限校验。"""
-        return _visible_scheduled_tasks(super().get_queryset(), self.request.user)
+        return accessible_scheduled_tasks(self.request.user, queryset=super().get_queryset())
 
     @transaction.atomic
     def update(self, request, *args, **kwargs):
@@ -2103,7 +2073,7 @@ class TaskExecutionLogViewSet(viewsets.ReadOnlyModelViewSet):
     ordering = ['-created_at']
     
     def get_queryset(self):
-        visible_tasks = _visible_scheduled_tasks(ScheduledTask.objects.all(), self.request.user)
+        visible_tasks = accessible_scheduled_tasks(self.request.user)
         return super().get_queryset().filter(task__in=visible_tasks).select_related('task', 'executed_by')
 
 
@@ -2125,7 +2095,7 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     ordering = ['-created_at']
 
     def get_queryset(self):
-        visible_tasks = _visible_scheduled_tasks(ScheduledTask.objects.all(), self.request.user)
+        visible_tasks = accessible_scheduled_tasks(self.request.user)
         # 列表和详情共用查询范围，列表里的每条通知都可打开详情。
         queryset = super().get_queryset().filter(task__in=visible_tasks).select_related('task').annotate(
             can_view_detail=models.Value(True),
@@ -2151,20 +2121,16 @@ class TaskNotificationSettingViewSet(viewsets.ModelViewSet):
     ordering = ['-created_at']
     
     def get_queryset(self):
-        user = self.request.user
-        return TaskNotificationSetting.objects.filter(
-            models.Q(
-                task__test_suite__project__in=accessible_projects(user)
-            ) | models.Q(
-                task__created_by=user
-            )
-        ).distinct()
+        tasks = accessible_scheduled_tasks(self.request.user, for_notification_management=True)
+        return super().get_queryset().filter(task__in=tasks)
     
     @action(detail=True, methods=['post'], url_path='update-settings')
     def update_notification_settings(self, request, pk=None):
         """更新通知设置"""
         setting = self.get_object()
-        serializer = TaskNotificationSettingDetailSerializer(setting, data=request.data, partial=True)
+        serializer = TaskNotificationSettingDetailSerializer(
+            setting, data=request.data, partial=True, context=self.get_serializer_context(),
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
         
@@ -2205,12 +2171,13 @@ class ApiDashboardViewSet(viewsets.ViewSet):
         # 获取用户可访问的项目ID列表
         projects = accessible_projects(user).distinct()
         project_ids = projects.values_list('id', flat=True)
+        requests = accessible_requests(user, include_personal=False)
 
         # 统计数据
         project_count = projects.count()
         
         # 接口数量 (通过项目关联)
-        interface_count = ApiRequest.objects.in_projects(project_ids).count()
+        interface_count = requests.count()
         
         # 场景用例数量
         scenario_case_count = ScenarioCase.objects.filter(
@@ -2218,9 +2185,7 @@ class ApiDashboardViewSet(viewsets.ViewSet):
         ).count()
         
         # 执行记录数量 (仅统计当前用户有权访问的)
-        history_count = RequestHistory.objects.filter(
-            request__in=ApiRequest.objects.in_projects(project_ids)
-        ).count()
+        history_count = RequestHistory.objects.filter(request__in=requests).count()
 
         return Response({
             'project_count': project_count,
@@ -2253,7 +2218,7 @@ class AIServiceConfigViewSet(viewsets.ModelViewSet):
             return Response({'error': '请提供配置ID'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            config = AIServiceConfig.objects.get(id=config_id, created_by=request.user)
+            config = self.get_queryset().get(id=config_id)
         except AIServiceConfig.DoesNotExist:
             return Response({'error': '配置不存在'}, status=status.HTTP_404_NOT_FOUND)
 

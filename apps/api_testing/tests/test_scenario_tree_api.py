@@ -68,6 +68,7 @@ class ScenarioTreeApiTests(ScenarioTreeFixture):
         self.assertEqual(dict(scenarios[self.scenario.id]), {
             'id': self.scenario.id, 'name': '登录成功', 'folder': self.folder.id,
             'project': self.project.id, 'environment': None, 'order': self.scenario.order,
+            'created_by': self.user.id,
         })
         self.assertIsNone(scenarios[self.ungrouped.id]['folder'])
 
@@ -128,6 +129,20 @@ class ScenarioTreeApiTests(ScenarioTreeFixture):
 
 
 class ScenarioCaseListApiTests(ScenarioTreeFixture):
+    def test_project_member_can_update_scenario_maintainer(self):
+        self.project.members.add(self.other_user)
+
+        response = self.client.patch(
+            f'{LIST_URL}{self.scenario.id}/',
+            {'created_by_id': self.other_user.id},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.scenario.refresh_from_db()
+        self.assertEqual(self.scenario.created_by_id, self.other_user.id)
+        self.assertEqual(response.data['created_by']['id'], self.other_user.id)
+
     def test_page_size_parameter_is_honoured(self):
         self.add_scenarios(25)
 

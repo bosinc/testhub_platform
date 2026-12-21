@@ -6,7 +6,7 @@
       style="width: 100%"
       @selection-change="$emit('selection-change', $event)"
     >
-      <el-table-column type="selection" width="30" align="center" />
+      <el-table-column type="selection" width="30" align="center" :selectable="canDelete" />
       <el-table-column prop="id" label="ID" width="50" align="center" />
       <el-table-column prop="request.name" :label="$t('apiTesting.component.historyTable.requestName')" min-width="200" />
       <el-table-column :label="$t('apiTesting.scheduledTask.relatedTask')" min-width="140" show-overflow-tooltip>
@@ -65,7 +65,7 @@
           <el-button link type="primary" @click="$emit('retry-request', scope.row)" size="small">
             {{ $t('apiTesting.component.historyTable.retryRequest') }}
           </el-button>
-          <el-button link type="danger" @click="$emit('delete-item', scope.row)" size="small">
+          <el-button v-if="canDelete(scope.row)" link type="danger" @click="$emit('delete-item', scope.row)" size="small">
             {{ $t('apiTesting.component.historyTable.delete') }}
           </el-button>
           </div>
@@ -91,6 +91,9 @@ defineProps({
 })
 
 defineEmits(['view-detail', 'retry-request', 'selection-change', 'delete-item'])
+
+// 只允许选择有删除权限的记录进行批量删除。
+const canDelete = (row) => row.can_delete !== false
 
 const getMethodType = (method) => {
   const typeMap = {

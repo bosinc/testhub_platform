@@ -310,8 +310,9 @@ function dropKey(mode) {
 .step-icon.on-error { color: #f56c6c; }
 .step-icon.break_if { color: #e6a23c; }
 .step-icon.database { color: #67c23a; }
-.step-name { font-size: 13px; font-weight: 500; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-summary { flex: 1; min-width: 0; font-size: 12px; color: #909399; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 步骤名称字号与 UI 自动化用例的步骤编排组件保持一致。 */
+.step-name { font-size: 14px; font-weight: 500; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-summary { flex: 1; min-width: 0; font-size: 14px; color: #909399; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-reference { display: none; color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; }
 .step-actions { display: none; align-items: center; gap: 2px; flex: 0 0 auto; margin-left: auto; }
 .step-row:hover .step-actions, .step-row.is-selected .step-actions { display: inline-flex; }

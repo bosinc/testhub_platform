@@ -97,7 +97,25 @@
         @blur="saveMeta"
       />
       <div class="scenario-meta">
-        <span v-if="scenarioCase?.created_by?.username">{{ scenarioCase.created_by.username }}</span>
+        <span
+          v-if="!maintainerEditing"
+          class="scenario-maintainer-label"
+          @mouseenter="enterMaintainerEditing"
+          @click.stop="enterMaintainerEditing"
+        >{{ scenarioCase?.created_by?.username || '-' }}</span>
+        <UserSelect
+          v-else
+          ref="maintainerSelectRef"
+          v-model="maintainerId"
+          :options="projectMembers"
+          class="scenario-maintainer-select"
+          size="small"
+          :disabled="maintainerSaving"
+          :aria-label="$t('apiTesting.automation.maintainer')"
+          @change="saveMaintainer"
+          @blur="exitMaintainerEditing"
+          @visible-change="onMaintainerDropdownVisibleChange"
+        />
         <span v-if="scenarioCase?.updated_at">{{ $t('apiTesting.scenarioEditor.updatedAt', { time: formatDate(scenarioCase.updated_at) }) }}</span>
         <span v-if="scenarioCase?.created_at">{{ $t('apiTesting.scenarioEditor.createdAt', { time: formatDate(scenarioCase.created_at) }) }}</span>
       </div>
@@ -358,6 +376,7 @@ import CurlImportPanel from '@/components/api-testing/CurlImportPanel.vue'
 import ScenarioStepNode from './ScenarioStepNode.vue'
 import StepEditorPanel from './StepEditorPanel.vue'
 import StepResultPanel from './StepResultPanel.vue'
+import UserSelect from '@/components/UserSelect.vue'
 
 const scriptCapability = ref(null)
 const props = defineProps({
@@ -369,7 +388,9 @@ const props = defineProps({
   // 环境由页面顶部统一选择，编辑器不再单独维护
   environmentId: { type: [Number, String], default: null },
   // 项目列表由页面加载，数据库连接弹窗的项目下拉直接复用
-  projects: { type: Array, default: () => [] }
+  projects: { type: Array, default: () => [] },
+  // 当前接口项目负责人和成员，用于编辑场景维护人
+  projectMembers: { type: Array, default: () => [] }
 })
 watch(() => props.scenarioCase?.id, async id => {
   scriptCapability.value = null
@@ -471,6 +492,10 @@ const saving = ref(false)
 const importing = ref(false)
 const localName = ref('')
 const localDescription = ref('')
+const maintainerEditing = ref(false)
+const maintainerSelectRef = ref(null)
+const maintainerId = ref(null)
+const maintainerSaving = ref(false)
 const steps = ref(/** @type {Array<any>} */ ([]))
 // 已在服务端落库的步骤 id；新增/复制的步骤在整体保存前只存在于本地。
 const persistedStepIds = ref(new Set())
@@ -618,6 +643,10 @@ watch(() => props.scenarioCase?.id, () => {
   reload()
 }, { immediate: true })
 
+watch(() => [props.scenarioCase?.id, props.scenarioCase?.created_by?.id], () => {
+  maintainerId.value = props.scenarioCase?.created_by?.id || null
+}, { immediate: true })
+
 async function reload() {
   if (!props.scenarioCase?.id) return
   loading.value = true
@@ -675,6 +704,36 @@ async function saveMeta() {
   } catch (error) {
     ElMessage.error(errorMessage(error))
   }
+}
+
+// 维护人沿用 UI 用例详情的悬停编辑交互，选择后单独保存，避免触发步骤定义的整体保存。
+async function saveMaintainer(id) {
+  const previousId = props.scenarioCase?.created_by?.id || null
+  if (!id || String(id) === String(previousId)) return
+  maintainerSaving.value = true
+  try {
+    await patchScenarioCase(props.scenarioCase.id, { created_by_id: id })
+    emit('updated')
+  } catch (error) {
+    maintainerId.value = previousId
+    ElMessage.error(errorMessage(error))
+  } finally {
+    maintainerSaving.value = false
+  }
+}
+
+function enterMaintainerEditing() {
+  if (!props.projectMembers.length || maintainerSaving.value) return
+  maintainerEditing.value = true
+  nextTick(() => maintainerSelectRef.value?.focus?.())
+}
+
+function exitMaintainerEditing() {
+  if (!maintainerSaving.value) maintainerEditing.value = false
+}
+
+function onMaintainerDropdownVisibleChange(visible) {
+  if (!visible) nextTick(exitMaintainerEditing)
 }
 
 // -- tree interactions ---------------------------------------------------
@@ -1506,6 +1565,21 @@ onBeforeUnmount(() => {
   box-shadow: none; padding: 2px 4px; font-size: 13px; color: #606266; resize: none;
 }
 .scenario-meta { display: flex; gap: 16px; margin-top: 4px; font-size: 12px; color: #909399; }
+.scenario-maintainer-label { cursor: pointer; }
+.scenario-maintainer-label:hover { color: var(--el-color-primary); }
+.scenario-maintainer-select {
+  min-width: 90px;
+  flex: 0 0 90px;
+  margin-top: -5px;
+}
+.scenario-maintainer-select :deep(.el-select__wrapper) {
+  min-height: 24px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  gap: 2px;
+  font-size: 13px;
+}
 .editor-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 5px; border-bottom: 1px solid #ebeef5; background: #fafbfd;

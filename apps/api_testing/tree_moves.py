@@ -7,7 +7,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import ValidationError
 
 from .models import ApiCollection, ApiRequest, ScenarioCase, ScenarioCaseFolder
-from .script_authorization import accessible_projects
+from .permissions import accessible_projects
 from .utils import log_operation
 
 

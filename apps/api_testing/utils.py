@@ -490,7 +490,7 @@ def execute_test_suite(test_suite, environment, executed_by, suite_execution=Non
 
 def execute_api_request(api_request, environment, executed_by, scheduled_task=None):
     """Scheduled requests use the same authorized pipeline and history as Web."""
-    from .script_authorization import execution_authorizer
+    from .permissions import execution_authorizer
     from .request_pipeline import run_request_pipeline, save_request_history
     from .scenario_executor import _validation_message
     try:

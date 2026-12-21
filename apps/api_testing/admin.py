@@ -7,7 +7,7 @@ from .models import (
     ScenarioCase, TestExecution, ApiSuiteExecution, ScheduledTask,
     TaskExecutionLog, AIServiceConfig
 )
-from .script_authorization import (
+from .permissions import (
     check_collection_ownership, check_request_ownership, check_scenario_ownership,
     locked_ownership_write,
 )

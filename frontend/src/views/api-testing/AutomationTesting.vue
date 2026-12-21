@@ -49,6 +49,14 @@
                 <el-icon><Search /></el-icon>
               </template>
             </el-input>
+            <el-button
+              size="small"
+              class="scenario-filter-button"
+              :title="$t(showScenarioFilters ? 'apiTesting.automation.hideFilters' : 'apiTesting.automation.showFilters')"
+              @click.stop="showScenarioFilters = !showScenarioFilters"
+            >
+              <el-icon><Filter /></el-icon>
+            </el-button>
             <div class="sidebar-actions">
               <el-button
                 size="small"
@@ -68,16 +76,25 @@
               />
             </div>
           </div>
+          <div v-if="showScenarioFilters" class="scenario-filter-row">
+            <UserSelect
+              v-model="scenarioFilters.created_by"
+              :options="projectMembers"
+              clearable
+              :placeholder="$t('apiTesting.automation.maintainer')"
+            />
+            <el-button @click="resetScenarioFilters">{{ $t('apiTesting.common.reset') }}</el-button>
+          </div>
         </div>
 
         <SortableResourceTree
             :key="selectedProject"
             panel-class="scenario-tree"
             v-loading="treeLoading || moving"
-            :nodes="visibleScenarios"
+            :nodes="filteredScenarioTree"
             :expanded-keys="expandedKeys"
-            :empty-text="scenarioKeyword.trim() ? $t('apiTesting.interface.noSearchResults') : $t('apiTesting.common.noData')"
-            :disabled="!selectedProject || treeLoading || moving || !!scenarioKeyword.trim() || !!loadingScenarioCaseId"
+            :empty-text="hasScenarioTreeFilters ? $t('apiTesting.interface.noSearchResults') : $t('apiTesting.common.noData')"
+            :disabled="!selectedProject || treeLoading || moving || hasScenarioTreeFilters || !!loadingScenarioCaseId"
             :move="move"
             @drag-start="showFolderContextMenu = false"
             @node-contextmenu="onFolderNodeContextMenu"
@@ -145,6 +162,7 @@
             :environments="environments"
             :environment-id="pageEnvironment"
             :projects="projects"
+            :project-members="projectMembers"
             @updated="onScenarioEdited"
           />
         </div>
@@ -286,12 +304,13 @@
 import SortableResourceTree from '@/components/SortableResourceTree.vue'
 import { useApiResourceTree } from '@/utils/apiResourceTree'
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
-import { ref, reactive, onMounted, computed, nextTick } from 'vue'
+import UserSelect from '@/components/UserSelect.vue'
+import { ref, reactive, onMounted, computed, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import {
-  Plus, Expand, Fold, Search, Folder, FolderAdd, Document, Delete, CopyDocument
+  Plus, Expand, Fold, Search, Filter, Folder, FolderAdd, Document, Delete, CopyDocument
 } from '@element-plus/icons-vue'
 import ScenarioEditor from './components/scenario/ScenarioEditor.vue'
 import {
@@ -342,6 +361,15 @@ const treeLoading = ref(false)
 const pageEnvironment = ref(null)
 const running = ref(false)
 const scenarioKeyword = ref('')
+const showScenarioFilters = ref(false)
+const scenarioFilters = reactive({ created_by: '' })
+
+// 项目接口返回项目负责人和成员，合并后作为场景维护人筛选的候选项。
+const projectMembers = computed(() => {
+  const project = projects.value.find(item => String(item.id) === String(selectedProject.value))
+  const users = [project?.owner, ...(project?.members || [])].filter(Boolean)
+  return [...new Map(users.map(user => [String(user.id), user])).values()]
+})
 
 const { visible: visibleScenarios, expandedKeys, expand, collapse, toggleKeys, allExpanded, toggleAll, moving, move } = useApiResourceTree({
   project: selectedProject, folders: scenarioCaseFolders, leaves: scenarioCases, keyword: scenarioKeyword,
@@ -351,6 +379,33 @@ const { visible: visibleScenarios, expandedKeys, expand, collapse, toggleKeys, a
   }
 })
 const toggleLabel = computed(() => t(allExpanded.value ? 'apiTesting.automation.collapseAll' : 'apiTesting.automation.expandAll'))
+
+// 维护人筛选在前端保留命中的目录层级，避免筛选后丢失场景所在的目录路径。
+const hasScenarioTreeFilters = computed(() => Boolean(scenarioKeyword.value.trim() || scenarioFilters.created_by))
+const filteredScenarioTree = computed(() => {
+  const maintainerId = String(scenarioFilters.created_by || '')
+  if (!maintainerId) return visibleScenarios.value
+  const filterNodes = nodes => nodes.flatMap(node => {
+    if (node.type === 'scenarioCase') {
+      return String(node.created_by) === maintainerId ? [node] : []
+    }
+    const children = filterNodes(node.children || [])
+    return children.length ? [{ ...node, children }] : []
+  })
+  return filterNodes(visibleScenarios.value)
+})
+
+watch(filteredScenarioTree, tree => {
+  if (!scenarioFilters.created_by) return
+  const folderKeys = []
+  const collect = nodes => nodes.forEach(node => {
+    if (node.type !== 'folder') return
+    folderKeys.push(node.key)
+    collect(node.children || [])
+  })
+  collect(tree)
+  folderKeys.forEach(key => expand(key))
+})
 
 const showCreateScenarioCaseDialog = ref(false)
 const showExecutionDialog = ref(false)
@@ -519,7 +574,8 @@ const upsertScenarioCaseRow = (data) => {
     folder: data.folder,
     project: data.project,
     environment: data.environment,
-    order: data.order
+    order: data.order,
+    created_by: data.created_by?.id ?? data.created_by
   }
   const index = scenarioCases.value.findIndex(item => item.id === row.id)
   if (index === -1) {
@@ -562,6 +618,10 @@ const loadScenarioCases = async (projectId = selectedProject.value) => {
     // 快速切换项目时，避免旧请求关闭新项目的 loading
     if (requestId === treeRequestId && projectId === selectedProject.value) treeLoading.value = false
   }
+}
+
+const resetScenarioFilters = () => {
+  scenarioFilters.created_by = ''
 }
 
 const onFolderNodeContextMenu = async (event, data) => {
@@ -733,6 +793,8 @@ const loadEnvironments = async () => {
 }
 
 const onProjectChange = async () => {
+  // 项目切换后清除上一个项目的维护人条件，避免沿用无效用户筛选。
+  scenarioFilters.created_by = ''
   // 检查选中的项目是否为HTTP项目
   const selectedProjectData = projects.value.find(p => p.id === selectedProject.value)
   if (selectedProjectData && selectedProjectData.project_type === 'WEBSOCKET') {
@@ -1072,6 +1134,22 @@ onMounted(() => {
 .header-actions .el-input {
   flex: 1 1 150px;
   min-width: 120px;
+}
+
+.scenario-filter-button {
+  flex: 0 0 auto;
+  margin-left: 0;
+}
+
+.scenario-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scenario-filter-row :deep(.el-select) {
+  flex: 1;
+  min-width: 0;
 }
 
 .sidebar-actions {

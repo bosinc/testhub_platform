@@ -1,5 +1,4 @@
 from rest_framework import serializers
-from rest_framework.exceptions import PermissionDenied
 from django.db import transaction
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -10,9 +9,9 @@ from .request_spec import (
     validate_base_url, validate_extra_base_urls,
 )
 from .task_notifications import save_task_notification_settings
-from .script_authorization import (
-    accessible_projects, check_collection_ownership, check_request_ownership,
-    check_scenario_ownership, locked_ownership_write,
+from .permissions import (
+    check_collection_ownership, check_request_ownership, check_scenario_ownership,
+    check_scheduled_task_configuration, locked_ownership_write, require_notification_task_management,
 )
 
 
@@ -260,6 +259,7 @@ class RequestHistorySerializer(serializers.ModelSerializer):
     environment = EnvironmentSerializer(read_only=True)
     executed_by = UserSerializer(read_only=True)
     scheduled_task_name = serializers.CharField(source='scheduled_task.name', read_only=True, allow_null=True)
+    can_delete = serializers.SerializerMethodField()
 
     class Meta:
         model = RequestHistory
@@ -268,8 +268,12 @@ class RequestHistorySerializer(serializers.ModelSerializer):
             'status_code', 'response_time', 'error_message', 'assertions_results',
             'execution_details',
             'scheduled_task', 'scheduled_task_name',
-            'executed_by', 'executed_at'
+            'executed_by', 'executed_at', 'can_delete',
         ]
+
+    def get_can_delete(self, obj):
+        # 个人请求历史可查看，删除权限仍沿用项目范围。
+        return obj.request.project_id is not None
 
 
 class ScenarioCaseFolderSerializer(serializers.ModelSerializer):
@@ -312,12 +316,16 @@ class ScenarioCaseFolderTreeSerializer(serializers.ModelSerializer):
 
 class ScenarioCaseSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
     created_by = UserSerializer(read_only=True)
+    # 维护人编辑使用独立的写入字段，保持响应中的 created_by 继续返回用户详情对象。
+    created_by_id = serializers.PrimaryKeyRelatedField(
+        source='created_by', queryset=User.objects.all(), write_only=True, required=False,
+    )
 
     class Meta:
         model = ScenarioCase
         fields = [
             'id', 'name', 'description', 'folder', 'project', 'environment', 'order',
-            'created_by', 'created_at', 'updated_at'
+            'created_by', 'created_by_id', 'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at', 'order']
 
@@ -327,6 +335,12 @@ class ScenarioCaseSerializer(OwnershipWriteMixin, serializers.ModelSerializer):
 
     def validate(self, attrs):
         check_scenario_ownership(self.context['request'].user, self.instance, attrs)
+        project = attrs.get('project', self.instance.project if self.instance else None)
+        maintainer = attrs.get('created_by')
+        if maintainer and project and not (
+            project.owner_id == maintainer.pk or project.members.filter(pk=maintainer.pk).exists()
+        ):
+            raise serializers.ValidationError({'created_by_id': '维护人必须是项目负责人或成员'})
         return attrs
 
 
@@ -373,11 +387,11 @@ class ScenarioCaseDetailSerializer(ScenarioCaseSerializer):
 
 
 class ScenarioCaseTreeSerializer(serializers.ModelSerializer):
-    """场景树使用的轻量场景字段，避免序列化创建人等详情数据。"""
+    """场景树使用的轻量场景字段，维护人仅返回用户 ID 供树筛选。"""
 
     class Meta:
         model = ScenarioCase
-        fields = ['id', 'name', 'folder', 'project', 'environment', 'order']
+        fields = ['id', 'name', 'folder', 'project', 'environment', 'order', 'created_by']
 
 
 class TestSuiteSerializer(serializers.ModelSerializer):
@@ -678,66 +692,10 @@ class ScheduledTaskSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'environment': '局部环境必须属于场景用例项目'})
             attrs['scenario_cases'] = scenario_cases
 
-        self._validate_access_scope(attrs)
-        return attrs
-
-    def _access_scope(self, attrs):
-        """返回任务要求可访问的项目及个人请求创建者。"""
-        def value(field):
-            return attrs[field] if field in attrs else getattr(self.instance, field, None)
-
-        projects, owners = set(), set()
-        task_type = value('task_type')
-        if task_type == 'TEST_SUITE':
-            if suite := value('test_suite'):
-                projects.add(suite.project_id)
-        elif task_type == 'SCENARIO_CASE':
-            projects.update(ScenarioCase.objects.filter(pk__in=value('scenario_cases') or []).values_list(
-                'project_id', flat=True,
-            ))
-        elif task_type == 'API_REQUEST':
-            rows = ApiRequest.objects.filter(pk__in=value('api_requests') or []).values_list(
-                'project_id', 'created_by_id',
-            )
-            for project_id, owner_id in rows:
-                if project_id is None:
-                    owners.add(owner_id)
-                else:
-                    projects.add(project_id)
-
-        environment = value('environment')
-        if environment and environment.scope == 'LOCAL':
-            projects.add(environment.project_id)
-        return projects, owners
-
-    def _validate_access_scope(self, attrs):
         request = self.context.get('request')
-        if request is None:
-            return
-
-        projects, owners = self._access_scope(attrs)
-        actor = request.user
-        if owners - {actor.pk} or accessible_projects(actor).filter(pk__in=projects).count() != len(projects):
-            raise PermissionDenied('没有任务目标或执行环境的访问权限')
-        if self.instance is None:
-            return
-
-        old_projects, old_owners = self._access_scope({})
-        if (projects, owners) == (old_projects, old_owners):
-            return
-
-        # 自动调度使用创建者身份，变更范围时需要保留创建者的执行权限。
-        creator = self.instance.created_by
-        if owners - {creator.pk} or accessible_projects(creator).filter(pk__in=projects).count() != len(projects):
-            raise serializers.ValidationError('任务创建者没有新目标或执行环境的访问权限')
-
-        # 防止通过重新绑定目标或环境把以往的执行结果和通知共享到其他项目。
-        if (old_projects - projects or old_owners - owners) and (
-            self.instance.last_run_time
-            or self.instance.execution_logs.exists()
-            or NotificationLog.objects.filter(task=self.instance).exists()
-        ):
-            raise serializers.ValidationError('已有执行或通知记录的任务不能扩大原有数据的可见范围')
+        if request is not None:
+            check_scheduled_task_configuration(request.user, self.instance, attrs)
+        return attrs
 
     def get_scenario_case_names(self, obj):
         ids = obj.scenario_cases or []
@@ -894,7 +852,14 @@ class NotificationLogSerializer(NotificationLogDisplayMixin, serializers.ModelSe
         return ', '.join(targets) if targets else '-'
 
 
-class TaskNotificationSettingSerializer(serializers.ModelSerializer):
+class NotificationTaskValidation:
+    def validate_task(self, task):
+        # 新建和改绑通知设置同样需要校验提交的目标任务。
+        require_notification_task_management(self.context['request'].user, task.pk)
+        return task
+
+
+class TaskNotificationSettingSerializer(NotificationTaskValidation, serializers.ModelSerializer):
     """定时任务通知设置序列化器"""
     notification_type_display = serializers.SerializerMethodField()
     notification_config_info = serializers.SerializerMethodField()
@@ -1041,7 +1006,7 @@ class NotificationLogDetailSerializer(NotificationLogDisplayMixin, serializers.M
         return targets
 
 
-class TaskNotificationSettingDetailSerializer(serializers.ModelSerializer):
+class TaskNotificationSettingDetailSerializer(NotificationTaskValidation, serializers.ModelSerializer):
     """定时任务通知设置详情序列化器"""
     notification_type_display = serializers.SerializerMethodField()
     webhook_bots_display = serializers.SerializerMethodField()

@@ -27,7 +27,7 @@ from .database_service import DatabaseStepError
 from .models import TestExecution
 from .request_transport import ControlledSession
 from .request_pipeline import run_request_pipeline
-from .script_authorization import execution_authorizer
+from .permissions import execution_authorizer
 from .scripting import run_script_step
 from .scenario_variables import (
     MISSING,

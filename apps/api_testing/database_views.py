@@ -27,10 +27,13 @@ from .database_service import (
     test_connection,
 )
 from .request_spec import EnvironmentResolver, environment_variables
-from .models import ApiProject, DatabaseConnection, ScenarioStep
+from .models import DatabaseConnection, ScenarioStep
 from .views import StandardPagination
 from .utils import log_operation
-from .script_authorization import accessible_projects
+from .permissions import (
+    accessible_projects, accessible_scoped_resources, can_access_project,
+    require_database_project_owner, require_superuser,
+)
 
 # Changing any of these makes a stored password a value for a different
 # server, so the caller must resend it.
@@ -39,16 +42,6 @@ IDENTITY_FIELDS = ('db_type', 'host', 'port', 'username')
 
 def _error(field, message):
     raise ValidationError({'errors': {field: [message]}})
-
-
-def can_access_project(user, project_id):
-    return accessible_projects(user).filter(pk=project_id).exists()
-
-
-def _require_project_owner(user, project):
-    # Managing credentials is separate from using a connection in a step.
-    if project.owner_id != user.pk:
-        raise PermissionDenied('只有项目负责人可以配置项目级数据库连接')
 
 
 class DatabaseConnectionFieldValidation:
@@ -130,8 +123,7 @@ class DatabaseConnectionSerializer(DatabaseConnectionFieldValidation, serializer
                 _error('project', '关联项目创建后不可修改')
 
         if scope == 'GLOBAL':
-            if not user or not user.is_superuser:
-                raise PermissionDenied('只有超级管理员可以管理全局数据库连接')
+            require_superuser(user, '只有超级管理员可以管理全局数据库连接')
             if any(char in attrs.get('host', '') for char in '{}'):
                 _error('host', '全局数据库地址必须使用固定值')
             if attrs.get('project') is not None:
@@ -141,7 +133,7 @@ class DatabaseConnectionSerializer(DatabaseConnectionFieldValidation, serializer
             project = attrs.get('project', instance.project if instance else None)
             if project is None:
                 _error('project', '项目级连接必须关联项目')
-            _require_project_owner(user, project)
+            require_database_project_owner(user, project.pk)
             attrs['project'] = project
 
         # A missing or blank port takes the engine default; it never carries a
@@ -222,9 +214,9 @@ class DatabaseConnectionViewSet(viewsets.ModelViewSet):
     pagination_class = StandardPagination
 
     def get_queryset(self):
-        user = self.request.user
-        visible = Q(scope='GLOBAL') | Q(scope='LOCAL', project__in=accessible_projects(user))
-        return DatabaseConnection.objects.filter(visible).select_related('project', 'created_by')
+        return accessible_scoped_resources(DatabaseConnection.objects.all(), self.request.user).select_related(
+            'project', 'created_by',
+        )
 
     def filter_queryset(self, queryset):
         params = self.request.query_params
@@ -271,10 +263,10 @@ class DatabaseConnectionViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         # A visible global connection is writable only by a superuser.
-        if instance.scope == 'GLOBAL' and not self.request.user.is_superuser:
-            raise PermissionDenied('只有超级管理员可以管理全局数据库连接')
+        if instance.scope == 'GLOBAL':
+            require_superuser(self.request.user, '只有超级管理员可以管理全局数据库连接')
         if instance.scope == 'LOCAL':
-            _require_project_owner(self.request.user, instance.project)
+            require_database_project_owner(self.request.user, instance.project_id)
         visible, hidden = self._references(instance)
         if visible or hidden:
             raise ValidationError({'errors': {'id': [self._reference_message(visible, hidden)]}})
@@ -283,16 +275,18 @@ class DatabaseConnectionViewSet(viewsets.ModelViewSet):
 
     def _references(self, instance):
         """Return ``(accessible scenario names, hidden reference count)``."""
-        steps = ScenarioStep.objects.filter(
+        steps = list(ScenarioStep.objects.filter(
             source_type='database_connection', source_id=str(instance.pk),
-        ).select_related('scenario_case')
+        ).select_related('scenario_case'))
+        project_ids = {step.scenario_case.project_id for step in steps}
+        visible_projects = set(accessible_projects(self.request.user).filter(
+            pk__in=project_ids,
+        ).values_list('pk', flat=True))
         visible = sorted({
             step.scenario_case.name for step in steps
-            if can_access_project(self.request.user, step.scenario_case.project_id)
+            if step.scenario_case.project_id in visible_projects
         })
-        hidden = sum(
-            1 for step in steps
-            if not can_access_project(self.request.user, step.scenario_case.project_id))
+        hidden = sum(step.scenario_case.project_id not in visible_projects for step in steps)
         return visible, hidden
 
     @staticmethod
@@ -313,11 +307,9 @@ class DatabaseConnectionViewSet(viewsets.ModelViewSet):
 
         project_id = data.get('project')
         if project_id is not None:
-            project = ApiProject.objects.filter(pk=project_id, owner=request.user).first()
-            if project is None:
-                raise PermissionDenied('只有项目负责人可以配置项目级数据库连接')
-        elif not request.user.is_superuser:
-            raise PermissionDenied('只有超级管理员可以测试全局数据库连接')
+            require_database_project_owner(request.user, project_id)
+        else:
+            require_superuser(request.user, '只有超级管理员可以测试全局数据库连接')
 
         saved = None
         if data.get('id') is not None:

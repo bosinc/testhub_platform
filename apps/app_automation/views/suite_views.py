@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.filters import SearchFilter
 from django_filters.rest_framework import DjangoFilterBackend
+from django.db import transaction
 import logging
 
 from ..models import AppTestSuite, AppTestSuiteCase, AppTestCase, AppDevice, AppTestExecution
@@ -110,6 +111,63 @@ class AppTestSuiteViewSet(viewsets.ModelViewSet):
             'message': f'成功添加 {added} 个用例',
             'added': added
         })
+
+    @action(detail=True, methods=['post'])
+    @transaction.atomic
+    def sync_test_cases(self, request, pk=None):
+        """按传入顺序原子同步 APP 测试套件中的用例关联。"""
+        suite = self.get_object()
+        test_case_ids = request.data.get('test_case_ids', [])
+        if not isinstance(test_case_ids, list):
+            return Response({'success': False, 'message': 'test_case_ids 必须是数组'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            normalized_ids = [int(test_case_id) for test_case_id in test_case_ids]
+        except (TypeError, ValueError):
+            return Response({'success': False, 'message': 'test_case_ids 必须是整数数组'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        if len(normalized_ids) != len(set(normalized_ids)):
+            return Response({'success': False, 'message': 'test_case_ids 不能包含重复用例'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        valid_ids = set(AppTestCase.objects.filter(pk__in=normalized_ids).values_list('pk', flat=True))
+        invalid_ids = [test_case_id for test_case_id in normalized_ids if test_case_id not in valid_ids]
+        if invalid_ids:
+            return Response({
+                'success': False,
+                'message': '包含不存在的测试用例',
+                'invalid_test_case_ids': invalid_ids,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        existing = {
+            relation.test_case_id: relation
+            for relation in AppTestSuiteCase.objects.filter(test_suite=suite)
+        }
+        desired_ids = set(normalized_ids)
+        AppTestSuiteCase.objects.filter(test_suite=suite).exclude(test_case_id__in=desired_ids).delete()
+
+        to_create = []
+        to_update = []
+        for order, test_case_id in enumerate(normalized_ids):
+            relation = existing.get(test_case_id)
+            if relation is None:
+                to_create.append(AppTestSuiteCase(
+                    test_suite=suite,
+                    test_case_id=test_case_id,
+                    order=order,
+                ))
+            elif relation.order != order:
+                relation.order = order
+                to_update.append(relation)
+
+        if to_create:
+            AppTestSuiteCase.objects.bulk_create(to_create)
+        if to_update:
+            AppTestSuiteCase.objects.bulk_update(to_update, ['order'])
+
+        return Response({'success': True, 'count': len(normalized_ids)})
 
     @action(detail=True, methods=['post'])
     def remove_test_case(self, request, pk=None):

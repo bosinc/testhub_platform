@@ -499,6 +499,17 @@ export function addTestCasesToSuite(suiteId, data) {
 }
 
 /**
+ * 按界面中的有序用例列表一次性同步套件关联。
+ */
+export function syncTestCasesToSuite(suiteId, testCaseIds) {
+  return request({
+    url: `/app-automation/test-suites/${suiteId}/sync_test_cases/`,
+    method: 'post',
+    data: { test_case_ids: testCaseIds }
+  })
+}
+
+/**
  * 从套件移除测试用例
  */
 export function removeTestCaseFromSuite(suiteId, data) {

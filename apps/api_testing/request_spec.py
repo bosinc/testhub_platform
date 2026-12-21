@@ -19,7 +19,8 @@ from django.core.validators import URLValidator
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
-from .models import ApiProject, Environment
+from .models import Environment
+from .permissions import check_execution_environment
 from .scripting import DEFAULT_SCRIPT_LANGUAGE, STAGES, normalize_scripts
 
 
@@ -429,27 +430,7 @@ class EnvironmentResolver:
             _error('environment_id', _('必须登录后才能访问环境'), PermissionDenied)
         if project_id is not None:
             project_id = EnvironmentResolver._identifier(project_id, 'project_id')
-        if environment.scope == 'LOCAL':
-            if project_id is None:
-                _error('project_id', _('局部环境必须指定当前项目'))
-            if environment.project_id != project_id:
-                _error('environment_id', _('环境不属于当前项目'), PermissionDenied)
-        elif environment.scope != 'GLOBAL':
-            _error('environment_id', _('环境作用域无效'))
-
-        # Query projects again so cached foreign keys cannot bypass soft deletion
-        # or membership changes between resolution and snapshot creation.
-        project_ids = {pk for pk in (project_id, environment.project_id) if pk is not None}
-        for pk in project_ids:
-            try:
-                project = ApiProject.all_objects.select_related('workspace_project').get(pk=pk)
-            except ApiProject.DoesNotExist:
-                _error('project_id', _('关联项目不存在'), NotFound)
-            if project.is_deleted or (project.workspace_project_id and project.workspace_project.is_deleted):
-                _error('project_id', _('不能访问已删除项目的环境'), PermissionDenied)
-            if (environment.scope == 'LOCAL' or pk == project_id) and (
-                    project.owner_id != user.pk and not project.members.filter(pk=user.pk).exists()):
-                _error('environment_id', _('没有项目环境访问权限'), PermissionDenied)
+        check_execution_environment(user, environment, project_id)
 
     @staticmethod
     def _identifier(value, field):

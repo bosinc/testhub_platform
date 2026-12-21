@@ -5,10 +5,82 @@ from unittest.mock import MagicMock, patch
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.test import SimpleTestCase, TestCase, override_settings
+from rest_framework.test import APIClient
 
-from ..models import ApiProject, ApiSuiteExecution, ScheduledTask, TaskExecutionLog, TestSuite
+from ..models import (
+    ApiProject, ApiRequest, ApiSuiteExecution, NotificationLog, ScenarioCase, ScheduledTask, TaskExecutionLog,
+    TaskNotificationSetting, TestSuite,
+)
 from ..scheduled_tasks import run_scheduled_task
 from ..task_notifications import _send_email_notification, _send_webhook_notification, render_task_notification
+
+
+class TaskNotificationAccessTests(TestCase):
+    def setUp(self):
+        users = get_user_model().objects
+        self.owner = users.create_user(username='notification-owner')
+        self.member = users.create_user(username='notification-member')
+        self.project = ApiProject.objects.create(name='共享项目', owner=self.owner)
+        self.project.members.add(self.member)
+        self.other_project = ApiProject.objects.create(name='其他项目', owner=self.owner)
+        self.client = APIClient()
+        self.client.force_authenticate(self.member)
+
+    def _suite_task(self, project):
+        suite = TestSuite.objects.create(name='回归套件', project=project, created_by=self.owner)
+        return ScheduledTask.objects.create(
+            name='套件任务', task_type='TEST_SUITE', test_suite=suite, created_by=self.owner,
+        )
+
+    def test_task_and_logs_require_access_to_all_target_projects(self):
+        endpoints = []
+        for task_type, model, field in (
+            ('API_REQUEST', ApiRequest, 'api_requests'),
+            ('SCENARIO_CASE', ScenarioCase, 'scenario_cases'),
+        ):
+            targets = [model.objects.create(name=project.name, project=project, created_by=self.owner)
+                       for project in (self.project, self.other_project)]
+            task = ScheduledTask.objects.create(
+                name='跨项目任务', task_type=task_type, created_by=self.owner,
+                **{field: [target.pk for target in targets]},
+            )
+            notification = NotificationLog.objects.create(task=task, task_name=task.name, recipient_info=[])
+            execution = TaskExecutionLog.objects.create(task=task, executed_by=self.owner)
+            endpoints.extend((
+                f'scheduled-tasks/{task.pk}/',
+                f'notification-logs/{notification.pk}/detail/',
+                f'task-execution-logs/{execution.pk}/',
+            ))
+
+        # 能访问部分目标的成员不能读取整条任务及其历史结果。
+        for allowed in (False, True):
+            if allowed:
+                self.other_project.members.add(self.member)
+            for endpoint in endpoints:
+                with self.subTest(endpoint=endpoint, allowed=allowed):
+                    response = self.client.get(f'/api/api-testing/{endpoint}')
+                    self.assertEqual(response.status_code, 200 if allowed else 404)
+
+    def test_notification_settings_cannot_be_attached_to_an_inaccessible_task(self):
+        shared = self._suite_task(self.project)
+        private = self._suite_task(self.other_project)
+        url = '/api/api-testing/task-notification-settings/'
+        response = self.client.post(url, {'task': shared.pk})
+        self.assertEqual(response.status_code, 201, response.data)
+        setting_id = response.data['id']
+        for endpoint, submit in (
+            (url, self.client.post),
+            (f'{url}{setting_id}/', self.client.patch),
+            (f'{url}{setting_id}/update-settings/', self.client.post),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(submit(endpoint, {'task': private.pk}).status_code, 403)
+        self.assertEqual(TaskNotificationSetting.objects.get(pk=setting_id).task_id, shared.pk)
+
+        # 曾创建任务的用户在被移出项目后也不能再读取独立通知配置。
+        ScheduledTask.objects.filter(pk=shared.pk).update(created_by=self.member)
+        self.project.members.remove(self.member)
+        self.assertEqual(self.client.get(f'{url}{setting_id}/').status_code, 404)
 
 
 @override_settings(TESTHUB_BASE_URL='https://testhub.example.com')

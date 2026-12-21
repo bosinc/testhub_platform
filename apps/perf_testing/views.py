@@ -374,12 +374,10 @@ class PerfScenarioViewSet(viewsets.ModelViewSet):
         from apps.api_testing.request_spec import (
             BASE_URL_PREFIX_RE, EnvironmentResolver, resolve_request_base,
         )
-        from apps.api_testing.models import ApiRequest
-
-        from apps.api_testing.script_authorization import accessible_projects
+        from apps.api_testing.permissions import accessible_requests
 
         # 导入项目根目录及集合内的接口时使用相同的项目权限。
-        api_requests = list(ApiRequest.objects.in_projects(accessible_projects(request.user)).filter(
+        api_requests = list(accessible_requests(request.user, include_personal=False).filter(
             id__in=request_ids, request_type='HTTP',
         ).select_related('collection'))
         if not api_requests:

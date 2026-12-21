@@ -16,7 +16,7 @@ from .models import ApiRequest, DatabaseConnection, ScenarioCase, ScenarioStep
 from .request_spec import request_from_model
 from .scenario_definition import clone_definition, validate_definition
 from .step_registry import STEP_REGISTRY, StepValidationError
-from .script_authorization import accessible_projects, locked_ownership_write, project_access
+from .permissions import can_access_project, locked_ownership_write, project_access
 
 MAX_REFERENCE_DEPTH = 8
 EXECUTION_CONFIG_DEFAULTS = {'total_timeout_ms': 600000, 'on_error': 'stop'}
@@ -25,10 +25,6 @@ EXECUTION_ON_ERROR = ('stop', 'continue')
 
 def _error(field, message):
     raise ValidationError({'errors': {field: [message]}})
-
-
-def _can_access_project(user, project_id):
-    return accessible_projects(user).filter(pk=project_id).exists()
 
 
 def _as_int(value):
@@ -55,14 +51,14 @@ def resolve_source(scenario, source_type, source_id, *, user):
         if request is None:
             return None
         project_id = request.project_id
-        if project_id != scenario.project_id or not _can_access_project(user, project_id):
+        if project_id != scenario.project_id or not can_access_project(user, project_id):
             return None
         return request
     if source_type == 'scenario_case':
         target = ScenarioCase.objects.filter(pk=identifier).first()
         if target is None or target.pk == scenario.pk:
             return None
-        if target.project_id != scenario.project_id or not _can_access_project(user, target.project_id):
+        if target.project_id != scenario.project_id or not can_access_project(user, target.project_id):
             return None
         return target
     if source_type == 'database_connection':
@@ -70,7 +66,7 @@ def resolve_source(scenario, source_type, source_id, *, user):
         connection = DatabaseConnection.objects.filter(pk=identifier).first()
         if connection is None:
             return None
-        if not _can_access_project(user, scenario.project_id):
+        if not can_access_project(user, scenario.project_id):
             return None
         if connection.scope == 'GLOBAL':
             return connection
@@ -275,7 +271,7 @@ def import_api_request(scenario, request_id, *, user, parent_id=None):
     if request is None:
         _error('request_id', '单接口用例不存在')
     project_id = request.project_id
-    if project_id != scenario.project_id or not _can_access_project(user, project_id):
+    if project_id != scenario.project_id or not can_access_project(user, project_id):
         raise PermissionDenied('没有该单接口用例的访问权限')
     dto = request_from_model(request)
     node = {

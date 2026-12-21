@@ -1463,7 +1463,7 @@ def normalize_mcp_api_request(data):
 
 
 def validate_api_request_preview(arguments, user):
-    from apps.api_testing.script_authorization import project_access
+    from apps.api_testing.permissions import project_access
     data = arguments.get('data') or {}
     project_access(user, arguments.get('project_id'))
     normalize_mcp_api_request(data)
@@ -1521,7 +1521,7 @@ def create_api_request_action(arguments: dict, user) -> dict:
         ApiRequest.objects.in_projects([project.pk]).filter(method=method, url=url)
         .values('id', 'name')[:5])
 
-    from apps.api_testing.script_authorization import project_locks
+    from apps.api_testing.permissions import project_locks
     with project_locks(project.pk):
         if data.get('collection_path') and not data.get('collection_id'):
             # 显式路径：支持「父集合/子集合」，路径本身消除同名歧义
