@@ -14,6 +14,8 @@ class Command(BaseCommand):
 
     # 上次清理过期 JWT 记录的日期
     _tokens_flushed_on = None
+    # 运行明细和报告文件每天只清理一次
+    _retention_cleaned_on = None
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -63,6 +65,8 @@ class Command(BaseCommand):
 
                 # 每天清理一次已过期的 JWT 记录
                 self.flush_expired_tokens(now.date())
+                # 每天清理一次短期保留的运行明细、操作日志和报告文件
+                self.cleanup_retained_data(now.date())
 
                 total_count = api_count + ui_count + app_count + perf_count
                 if total_count > 0:
@@ -123,6 +127,33 @@ class Command(BaseCommand):
         except Exception as e:  # noqa: BLE001 - 清理失败不能中断调度器
             logger.error(f"清理过期 JWT 记录失败: {e}", exc_info=True)
             self.stdout.write(self.style.ERROR(f"  [系统] 清理过期 JWT 记录失败: {e}"))
+
+    def cleanup_retained_data(self, today):
+        """按统一保留周期清理短期运行数据，失败不阻断业务调度。"""
+        if self._retention_cleaned_on == today:
+            return
+        # 先记日期，避免清理失败时每 60 秒重复扫描大表。
+        self._retention_cleaned_on = today
+        try:
+            from apps.core.retention import cleanup_retained_data
+
+            result = cleanup_retained_data()
+            removed = sum(
+                result[key] for key in (
+                    'mcp_pending_confirms', 'mcp_call_logs',
+                    'api_operation_logs', 'ui_operation_records',
+                    'api_request_histories', 'api_task_execution_logs',
+                    'api_suite_executions', 'api_test_executions',
+                    'ui_test_case_executions', 'ui_test_executions',
+                    'ui_screenshots',
+                )
+            )
+            self.stdout.write(self.style.SUCCESS(
+                f"  [系统] 已清理短期保留数据 {removed} 条，删除文件 {result['files_removed']} 个"
+            ))
+        except Exception as e:  # noqa: BLE001 - 清理失败不能中断调度器
+            logger.error(f"清理短期保留数据失败: {e}", exc_info=True)
+            self.stdout.write(self.style.ERROR(f"  [系统] 清理短期保留数据失败: {e}"))
 
     def schedule_api_tasks(self, *, daemon=True):
         """调度 API 测试模块的定时任务"""

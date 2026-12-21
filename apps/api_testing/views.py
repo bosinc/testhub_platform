@@ -60,6 +60,7 @@ from .utils import (
 )
 from apps.core.date_filters import filter_by_date_range
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
+from apps.core.retention import remove_api_execution_artifacts
 from .collection_io import export_openapi, parse_collection
 from .request_spec import (
     REQUEST_FIELDS, EnvironmentResolver, environment_variables, normalize_request,
@@ -1259,6 +1260,7 @@ class TestExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewS
         """只允许删除已结束的执行记录，避免影响正在运行的任务。"""
         if instance.status in ('PENDING', 'RUNNING'):
             raise ValidationError({'error': '执行中的记录不能删除'})
+        remove_api_execution_artifacts([instance.id])
         instance.delete()
 
     @action(detail=False, methods=['post'], url_path='batch-delete')
@@ -1276,6 +1278,7 @@ class TestExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewS
         # 权限查询使用 distinct()，先取出合法 ID，再对基础查询集执行删除。
         valid_ids = list(queryset.values_list('id', flat=True))
         deleted_count = len(valid_ids)
+        remove_api_execution_artifacts(valid_ids)
         TestExecution.objects.filter(id__in=valid_ids).delete()
         return Response({'message': f'成功删除 {deleted_count} 条记录', 'deleted_count': deleted_count})
 
@@ -1911,6 +1914,32 @@ class ApiSuiteExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelV
             'failed_scenarios', 'results', 'error_message', 'created_at',
         ).distinct()
 
+    @staticmethod
+    def _execution_ids_from_suite(suite):
+        """从套件报告快照中取出场景执行 ID。"""
+        ids = []
+        for item in suite.results or []:
+            if not isinstance(item, dict) or not item.get('execution_id'):
+                continue
+            try:
+                ids.append(int(item['execution_id']))
+            except (TypeError, ValueError):
+                continue
+        return ids
+
+    def perform_destroy(self, instance):
+        """删除套件报告时同步删除场景执行、步骤明细和 Allure 文件。"""
+        if instance.status in ('PENDING', 'RUNNING'):
+            raise ValidationError({'error': '执行中的记录不能删除'})
+        execution_ids = self._execution_ids_from_suite(instance)
+        valid_ids = list(TestExecution.objects.filter(
+            id__in=execution_ids,
+            scenario_case__project_id=instance.test_suite.project_id,
+        ).values_list('id', flat=True))
+        remove_api_execution_artifacts(valid_ids)
+        TestExecution.objects.filter(id__in=valid_ids).delete()
+        instance.delete()
+
     @action(detail=False, methods=['post'], url_path='batch-delete')
     def batch_delete(self, request):
         """批量删除已结束的套件报告。"""
@@ -1920,7 +1949,17 @@ class ApiSuiteExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelV
         queryset = self.get_queryset().filter(id__in=ids)
         if queryset.filter(status__in=('PENDING', 'RUNNING')).exists():
             return Response({'error': '执行中的记录不能删除'}, status=status.HTTP_400_BAD_REQUEST)
-        valid_ids = list(queryset.values_list('id', flat=True))
+        suites = list(queryset)
+        valid_ids = [suite.id for suite in suites]
+        execution_ids = []
+        for suite in suites:
+            execution_ids.extend(self._execution_ids_from_suite(suite))
+        scenario_execution_ids = list(TestExecution.objects.filter(
+            id__in=execution_ids,
+            scenario_case__project_id__in=[suite.test_suite.project_id for suite in suites],
+        ).values_list('id', flat=True))
+        remove_api_execution_artifacts(scenario_execution_ids)
+        TestExecution.objects.filter(id__in=scenario_execution_ids).delete()
         deleted_count = len(valid_ids)
         ApiSuiteExecution.objects.filter(id__in=valid_ids).delete()
         return Response({'message': f'成功删除 {deleted_count} 条记录', 'deleted_count': deleted_count})

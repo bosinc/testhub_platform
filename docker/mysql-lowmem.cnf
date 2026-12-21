@@ -6,6 +6,11 @@
 
 [mysqld]
 
+# 二进制日志只保留 2 天。单机部署完成全量备份后，过期日志由 MySQL 自动清理。
+# 如后续启用复制或按 binlog 做时间点恢复，需要把该值调整为备份与复制策略要求的周期。
+binlog_expire_logs_seconds = 172800
+binlog_expire_logs_auto_purge = ON
+
 # ---------- 内存 ----------
 innodb_buffer_pool_size       = 128M
 # MySQL 8.4 默认 64M；小事务为主先用 16M，并观察 Innodb_log_waits。

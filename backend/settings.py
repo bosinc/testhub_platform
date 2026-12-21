@@ -615,5 +615,10 @@ PERF_FORBIDDEN_HOSTS = [
 PERF_RETENTION_DAYS = config('PERF_RETENTION_DAYS', default=90, cast=int)        # 执行记录
 PERF_ARTIFACT_RETENTION_DAYS = config('PERF_ARTIFACT_RETENTION_DAYS', default=30, cast=int)  # 产物文件
 
+# 看板明细和审计记录统一保留周期。每日清理任务使用该值，默认只保留 3 天。
+DATA_RETENTION_DAYS = config('DATA_RETENTION_DAYS', default=3, cast=int)
+if DATA_RETENTION_DAYS < 1:
+    raise ImproperlyConfigured('DATA_RETENTION_DAYS 必须大于等于 1')
+
 # 压力机自监控告警阈值
 PERF_LOAD_GEN_CPU_WARN = config('PERF_LOAD_GEN_CPU_WARN', default=85.0, cast=float)

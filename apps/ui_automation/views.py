@@ -9,6 +9,7 @@ from rest_framework.parsers import JSONParser, FormParser, MultiPartParser
 from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
 from django.http import HttpResponse, FileResponse
+from django.core.files.storage import default_storage
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db import models, transaction
 from django.utils import timezone
@@ -56,6 +57,7 @@ from . import case_tree, element_tree
 from .operation_logger import log_operation
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
 from apps.core.notification_templates import render_failed_cases, render_notification, render_text
+from apps.core.retention import remove_ui_execution_artifacts
 from .script_security import MAX_SCRIPT_BYTES, ScriptSecurityError, analyze_script
 from .recording_import import import_recorded_script
 from .recording_sync import UnsupportedRecordingCode, generate_code, parse_recording
@@ -1716,6 +1718,7 @@ class TestExecutionViewSet(viewsets.ModelViewSet):
         # 记录操作（删除测试报告）
         suite_name = instance.test_suite.name if instance.test_suite else f"执行记录#{instance.id}"
         log_operation('delete', 'report', instance.id, suite_name, self.request.user)
+        remove_ui_execution_artifacts([instance])
         instance.delete()
 
     @action(detail=True, methods=['get'], url_path='logs')
@@ -1766,6 +1769,15 @@ class ScreenshotViewSet(viewsets.ModelViewSet):
         ).distinct()
         executions = TestExecution.objects.filter(project__in=accessible_projects)
         return Screenshot.objects.filter(execution__in=executions)
+
+    def perform_destroy(self, instance):
+        """删除截图记录时同步删除 ImageField 对应的文件。"""
+        if instance.image:
+            try:
+                default_storage.delete(instance.image.name)
+            except Exception:
+                logger.warning('删除 UI 截图文件失败 screenshot_id=%s', instance.id, exc_info=True)
+        instance.delete()
 
 
 class TestCaseFolderViewSet(viewsets.ModelViewSet):
