@@ -865,9 +865,11 @@ export default {
       endDate: 'End Date',
       // Status options
       allStatus: 'All Status',
+      statusPending: 'Pending',
+      statusSending: 'Sending',
       statusSuccess: 'Success',
       statusFailed: 'Failed',
-      statusRetrying: 'Retrying',
+      statusCancelled: 'Cancelled',
       notificationStatus: 'Notification Status',
       // Table columns
       taskName: 'Task Name',

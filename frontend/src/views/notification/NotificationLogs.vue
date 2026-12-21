@@ -37,9 +37,11 @@
               @change="handleSearch"
           >
             <el-option :label="$t('notification.logs.statusOptions.all')" value=""/>
-            <el-option :label="$t('notification.logs.statusOptions.success')" value="SUCCESS"/>
-            <el-option :label="$t('notification.logs.statusOptions.failed')" value="FAILED"/>
-            <el-option :label="$t('notification.logs.statusOptions.retrying')" value="RETRYING"/>
+            <el-option :label="$t('notification.logs.statusOptions.pending')" value="pending"/>
+            <el-option :label="$t('notification.logs.statusOptions.sending')" value="sending"/>
+            <el-option :label="$t('notification.logs.statusOptions.success')" value="success"/>
+            <el-option :label="$t('notification.logs.statusOptions.failed')" value="failed"/>
+            <el-option :label="$t('notification.logs.statusOptions.cancelled')" value="cancelled"/>
           </el-select>
         </el-col>
         <el-col :span="6">
@@ -120,7 +122,7 @@
           </template>
         </el-table-column>
         <el-table-column
-            prop="status_display"
+            prop="status"
             :label="$t('notification.logs.columns.status')"
             min-width="100"
             sortable="custom"
@@ -339,6 +341,11 @@ export default {
         logsData.value = response.data.results || []
         pagination.total = response.data.count || 0
       } catch (error) {
+        // 当前页数据被删减后页码可能越界，回退到第一页重新加载
+        if (error.response?.status === 404 && pagination.currentPage > 1) {
+          pagination.currentPage = 1
+          return fetchLogsData()
+        }
         console.error('Fetch notification logs failed:', error)
         ElMessage.error(t('notification.logs.messages.fetchFailed'))
       } finally {
@@ -377,6 +384,7 @@ export default {
     const handleSortChange = ({prop, order}) => {
       sortParams.prop = prop
       sortParams.order = order || 'descending'
+      pagination.currentPage = 1
       fetchLogsData()
     }
 

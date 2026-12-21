@@ -44,7 +44,7 @@
       <el-table-column prop="created_at" :label="$t('appAutomation.notification.notificationTime')" width="180" sortable="custom">
         <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('appAutomation.common.status')" width="100" sortable="custom">
+      <el-table-column prop="status" :label="$t('appAutomation.common.status')" width="100" sortable="custom">
         <template #default="{ row }">
           <el-tag :type="getStatusTag(row.status)" size="small">{{ row.status_display }}</el-tag>
         </template>
@@ -64,7 +64,7 @@
         :page-sizes="[10, 20, 50, 100]"
         :total="pagination.total"
         layout="total, sizes, prev, pager, next"
-        @size-change="fetchLogs"
+        @size-change="handleSizeChange"
         @current-change="fetchLogs"
       />
     </div>
@@ -166,13 +166,21 @@ async function fetchLogs() {
     const res = await getAppNotificationLogs(params)
     logsData.value = res.data.results || []
     pagination.total = res.data.count || 0
-  } catch { ElMessage.error(t('appAutomation.notification.loadFailed')) }
+  } catch (error) {
+    // 当前页数据被删减后页码可能越界，回退到第一页重新加载
+    if (error.response?.status === 404 && pagination.currentPage > 1) {
+      pagination.currentPage = 1
+      return fetchLogs()
+    }
+    ElMessage.error(t('appAutomation.notification.loadFailed'))
+  }
   finally { loading.value = false }
 }
 
 function handleSearch() { pagination.currentPage = 1; fetchLogs() }
 function handleReset() { searchForm.taskName = ''; searchForm.dateRange = []; searchForm.status = ''; handleSearch() }
-function handleSortChange({ prop, order }) { sortParams.prop = prop; sortParams.order = order || 'descending'; fetchLogs() }
+function handleSizeChange() { pagination.currentPage = 1; fetchLogs() }
+function handleSortChange({ prop, order }) { sortParams.prop = prop; sortParams.order = order || 'descending'; pagination.currentPage = 1; fetchLogs() }
 function viewDetail(row) { selectedLog.value = row; detailVisible.value = true }
 
 function formatDate(s) { return s ? new Date(s).toLocaleString('zh-CN') : '-' }

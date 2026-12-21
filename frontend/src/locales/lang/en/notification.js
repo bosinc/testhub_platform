@@ -79,9 +79,11 @@ export default {
     // Status options
     statusOptions: {
       all: 'All Status',
+      pending: 'Pending',
+      sending: 'Sending',
       success: 'Success',
       failed: 'Failed',
-      retrying: 'Retrying'
+      cancelled: 'Cancelled'
     },
 
     // Table columns

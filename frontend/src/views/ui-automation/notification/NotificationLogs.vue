@@ -37,9 +37,11 @@
               @change="handleSearch"
           >
             <el-option :label="$t('uiAutomation.notification.logs.allStatus')" value=""/>
-            <el-option :label="$t('uiAutomation.notification.logs.statusSuccess')" value="SUCCESS"/>
-            <el-option :label="$t('uiAutomation.notification.logs.statusFailed')" value="FAILED"/>
-            <el-option :label="$t('uiAutomation.notification.logs.statusRetrying')" value="RETRYING"/>
+            <el-option :label="$t('uiAutomation.notification.logs.statusPending')" value="pending"/>
+            <el-option :label="$t('uiAutomation.notification.logs.statusSending')" value="sending"/>
+            <el-option :label="$t('uiAutomation.notification.logs.statusSuccess')" value="success"/>
+            <el-option :label="$t('uiAutomation.notification.logs.statusFailed')" value="failed"/>
+            <el-option :label="$t('uiAutomation.notification.logs.statusCancelled')" value="cancelled"/>
           </el-select>
         </el-col>
         <el-col :span="6">
@@ -111,7 +113,7 @@
           </template>
         </el-table-column>
         <el-table-column
-            prop="status_display"
+            prop="status"
             :label="$t('uiAutomation.common.status')"
             min-width="100"
             sortable="custom"
@@ -322,6 +324,11 @@ export default {
         logsData.value = response.data.results || []
         pagination.total = response.data.count || 0
       } catch (error) {
+        // 当前页数据被删减后页码可能越界，回退到第一页重新加载
+        if (error.response?.status === 404 && pagination.currentPage > 1) {
+          pagination.currentPage = 1
+          return fetchLogsData()
+        }
         console.error('Failed to fetch notification logs:', error)
         ElMessage.error(t('uiAutomation.notification.logs.messages.loadFailed'))
       } finally {
@@ -360,6 +367,7 @@ export default {
     const handleSortChange = ({prop, order}) => {
       sortParams.prop = prop
       sortParams.order = order || 'descending'
+      pagination.currentPage = 1
       fetchLogsData()
     }
 

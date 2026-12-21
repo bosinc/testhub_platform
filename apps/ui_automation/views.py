@@ -20,6 +20,7 @@ import time
 import shlex
 from urllib.parse import urlparse
 from apps.projects.models import Project
+from apps.core.date_filters import filter_by_date_range
 
 from .models import (
     UiProject, StorageState, LocatorStrategy, Element, TestScript, TestSuite,
@@ -3123,16 +3124,18 @@ class UiNotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = UiNotificationLog.objects.all()
     serializer_class = UiNotificationLogSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = StandardPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status', 'notification_type']
     search_fields = ['task_name', 'notification_content']
-    ordering_fields = ['created_at', 'sent_at']
+    ordering_fields = ['created_at', 'sent_at', 'status', 'task_name']
     ordering = ['-created_at']
 
     def get_queryset(self):
         # 通过通知关联的任务确定项目，列表、详情和重试使用同一范围。
         visible_tasks = _visible_ui_scheduled_tasks(self.request.user)
-        return super().get_queryset().filter(task__in=visible_tasks).select_related('task')
+        queryset = super().get_queryset().filter(task__in=visible_tasks).select_related('task')
+        return filter_by_date_range(queryset, self.request.query_params)
 
     @action(detail=True, methods=['post'])
     def retry(self, request, pk=None):
@@ -3152,6 +3155,7 @@ class UiTaskNotificationSettingViewSet(viewsets.ModelViewSet):
     queryset = UiTaskNotificationSetting.objects.all()
     serializer_class = UiTaskNotificationSettingSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = StandardPagination
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ['task', 'is_enabled', 'notification_type']
 

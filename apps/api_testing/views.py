@@ -58,6 +58,7 @@ from .utils import (
     extract_response_variables,
     log_operation,
 )
+from apps.core.date_filters import filter_by_date_range
 from apps.projects.services import ensure_workspace_project_for_module, soft_delete_module_project, sync_project_members_from_module, sync_workspace_project_from_module
 from .collection_io import export_openapi, parse_collection
 from .request_spec import (
@@ -1974,14 +1975,15 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     ordering = ['-created_at']
 
     def get_queryset(self):
-        """列表和详情按任务目标权限查看，管理操作仍按任务原有权限校验。"""
-        user = self.request.user
-        queryset = super().get_queryset()
-        if self.action in ('list', 'retrieve'):
-            return _visible_scheduled_tasks(queryset, user)
-        if user.is_staff:
-            return queryset
-        return queryset.filter(created_by=user)
+        """列表、详情和操作均按任务目标和环境的访问权限校验。"""
+        return _visible_scheduled_tasks(super().get_queryset(), self.request.user)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        # 与调度领取共用任务行锁，编辑范围校验和保存期间不会新增执行记录。
+        task = self.get_object()
+        get_object_or_404(ScheduledTask.objects.select_for_update(), pk=task.pk)
+        return super().update(request, *args, **kwargs)
 
     @action(detail=True, methods=['post'])
     def run_now(self, request, pk=None):
@@ -2009,7 +2011,7 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
         
         task.status = 'ACTIVE'
         task.next_run_time = task.calculate_next_run()
-        task.save()
+        task.save(update_fields=['status', 'next_run_time', 'updated_at'])
         
         return Response(
             {'message': '任务已激活', 'next_run_time': task.next_run_time},
@@ -2029,7 +2031,7 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
         
         task.status = 'PAUSED'
         task.next_run_time = None
-        task.save()
+        task.save(update_fields=['status', 'next_run_time', 'updated_at'])
         
         return Response(
             {'message': '任务已暂停'},
@@ -2040,14 +2042,6 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     def execution_logs(self, request, pk=None):
         """获取任务执行日志"""
         task = self.get_object()
-        
-        # 检查权限
-        if not request.user.is_staff and task.created_by != request.user:
-            return Response(
-                {'error': '无权查看此任务的执行日志'}, 
-                status=status.HTTP_403_FORBIDDEN
-            )
-        
         logs = TaskExecutionLog.objects.filter(task=task).order_by('-created_at')
         page = self.paginate_queryset(logs)
         
@@ -2070,10 +2064,8 @@ class TaskExecutionLogViewSet(viewsets.ReadOnlyModelViewSet):
     ordering = ['-created_at']
     
     def get_queryset(self):
-        user = self.request.user
-        return TaskExecutionLog.objects.filter(
-            task__created_by=user
-        ).select_related('task', 'executed_by')
+        visible_tasks = _visible_scheduled_tasks(ScheduledTask.objects.all(), self.request.user)
+        return super().get_queryset().filter(task__in=visible_tasks).select_related('task', 'executed_by')
 
 
 
@@ -2086,16 +2078,20 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = NotificationLog.objects.all()
     serializer_class = NotificationLogSerializer
     permission_classes = [IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
+    pagination_class = StandardPagination
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status', 'notification_type']
+    search_fields = ['task_name', 'notification_content']
+    ordering_fields = ['created_at', 'sent_at', 'status', 'task_name']
     ordering = ['-created_at']
 
     def get_queryset(self):
         visible_tasks = _visible_scheduled_tasks(ScheduledTask.objects.all(), self.request.user)
         # 列表和详情共用查询范围，列表里的每条通知都可打开详情。
-        return super().get_queryset().filter(task__in=visible_tasks).select_related('task').annotate(
+        queryset = super().get_queryset().filter(task__in=visible_tasks).select_related('task').annotate(
             can_view_detail=models.Value(True),
         )
+        return filter_by_date_range(queryset, self.request.query_params)
     
     @action(detail=True, methods=['get'], url_path='detail')
     def get_notification_detail(self, request, pk=None):
@@ -2110,6 +2106,7 @@ class TaskNotificationSettingViewSet(viewsets.ModelViewSet):
     queryset = TaskNotificationSetting.objects.all()
     serializer_class = TaskNotificationSettingSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = StandardPagination
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ['task', 'is_enabled']
     ordering = ['-created_at']
@@ -2145,6 +2142,7 @@ class OperationLogViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = OperationLog.objects.all()
     serializer_class = OperationLogSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = StandardPagination
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_fields = ['operation_type', 'resource_type', 'user']
     ordering = ['-created_at']

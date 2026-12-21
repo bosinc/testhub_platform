@@ -91,11 +91,11 @@
         <el-table-column :label="$t('apiTesting.common.operation')" width="250" fixed="right" align="center" class-name="action-col">
           <template #default="scope">
             <div class="row-actions">
-              <el-button v-if="scope.row.can_manage" size="small" text @click="editTask(scope.row)">
+              <el-button size="small" text @click="editTask(scope.row)">
                 <el-icon><Edit /></el-icon>
                 {{ $t('apiTesting.scheduledTask.actions.edit') }}
               </el-button>
-              <el-button v-if="scope.row.can_manage" size="small" text type="primary" @click="runTaskNow(scope.row)" :loading="scope.row.running">
+              <el-button size="small" text type="primary" @click="runTaskNow(scope.row)" :loading="scope.row.running">
                 <el-icon><VideoPlay /></el-icon>
                 {{ $t('apiTesting.scheduledTask.runNow') }}
               </el-button>
@@ -103,15 +103,15 @@
                 <el-icon><Clock /></el-icon>
                 {{ $t('apiTesting.scheduledTask.executionHistory') }}
               </el-button>
-              <el-button v-if="scope.row.can_manage && scope.row.status === 'ACTIVE'" size="small" text @click="pauseTask(scope.row)">
+              <el-button v-if="scope.row.status === 'ACTIVE'" size="small" text @click="pauseTask(scope.row)">
                 <el-icon><VideoPause /></el-icon>
                 {{ $t('apiTesting.scheduledTask.actions.pause') }}
               </el-button>
-              <el-button v-if="scope.row.can_manage && scope.row.status === 'PAUSED'" size="small" text type="success" @click="activateTask(scope.row)">
+              <el-button v-if="scope.row.status === 'PAUSED'" size="small" text type="success" @click="activateTask(scope.row)">
                 <el-icon><CaretRight /></el-icon>
                 {{ $t('apiTesting.scheduledTask.actions.resume') }}
               </el-button>
-              <el-button v-if="scope.row.can_manage" size="small" text type="danger" :aria-label="$t('apiTesting.scheduledTask.actions.delete')" @click="deleteTask(scope.row)">
+              <el-button size="small" text type="danger" :aria-label="$t('apiTesting.scheduledTask.actions.delete')" @click="deleteTask(scope.row)">
                 <el-icon><Delete /></el-icon>
               </el-button>
             </div>
@@ -650,6 +650,7 @@ const submitTaskForm = async () => {
     console.error('Task operation failed:', error)
     ElMessage.error(error.response?.data?.error ||
                    error.response?.data?.detail ||
+                   error.response?.data?.non_field_errors?.[0] ||
                    (editingTask.value ? t('apiTesting.messages.error.updateTaskFailed') : t('apiTesting.messages.error.createTaskFailed')))
   } finally {
     submitting.value = false

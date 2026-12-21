@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
 
+from apps.core.date_filters import filter_by_date_range
 from .test_case_views import AppPagination
 from ..models import (
     AppScheduledTask, AppNotificationLog,
@@ -164,8 +165,12 @@ class AppNotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status', 'notification_type']
     search_fields = ['task_name', 'notification_content']
-    ordering_fields = ['created_at', 'sent_at']
+    ordering_fields = ['created_at', 'sent_at', 'status', 'task_name']
     ordering = ['-created_at']
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        return filter_by_date_range(queryset, self.request.query_params)
 
     @action(detail=True, methods=['post'])
     def retry(self, request, pk=None):

@@ -1,6 +1,4 @@
 from django.http import FileResponse
-from django.utils.dateparse import parse_date
-from datetime import datetime, time, timedelta
 from rest_framework import generics, permissions, status, pagination
 from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
@@ -14,6 +12,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.gzip import gzip_page
 
 from .models import TestCase, TestCaseAutomationLink, TestCaseModule, TestCaseStep, TestCaseAttachment, TestCaseComment, TestCaseImportRecord
+from apps.core.date_filters import filter_by_date_range
 from .serializers import (
     TestCaseSerializer, TestCaseListSerializer, TestCaseCreateSerializer, TestCaseUpdateSerializer,
     TestCaseImportRecordListSerializer, TestCaseImportRecordDetailSerializer
@@ -111,21 +110,7 @@ class TestCaseFilterMixin:
         maintainer_param = params.get('maintainer')
         if maintainer_param and maintainer_param.isdigit():
             queryset = queryset.filter(author_id=int(maintainer_param))
-        # 含首尾两天；不用 created_at__date，避免依赖 MySQL 时区表。
-        for param_name, lookup in (('date_from', 'gte'), ('date_to', 'lt')):
-            raw_value = params.get(param_name)
-            if not raw_value:
-                continue
-            try:
-                parsed_date = parse_date(raw_value)
-            except ValueError:
-                parsed_date = None
-            if not parsed_date:
-                raise serializers.ValidationError({param_name: '日期格式应为 YYYY-MM-DD'})
-            day_start = timezone.make_aware(datetime.combine(parsed_date, time.min))
-            boundary = day_start if lookup == 'gte' else day_start + timedelta(days=1)
-            queryset = queryset.filter(**{f'created_at__{lookup}': boundary})
-        return queryset
+        return filter_by_date_range(queryset, params)
 
 
 def serialize_module_tree(project_id, queryset=None, *, include_counts=True):

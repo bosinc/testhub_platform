@@ -85,6 +85,55 @@ class TaskNotificationVisibilityTests(TestCase):
         self.assertEqual(response.data['results'], [])
         self.assertEqual(client.get(f'{self.url}{self.case_log.pk}/').status_code, 404)
 
+    def test_notification_list_supports_date_range_and_page_size(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        UiNotificationLog.objects.filter(pk=self.suite_log.pk).update(
+            created_at=timezone.now() - timedelta(days=3),
+        )
+        client = APIClient()
+        client.force_authenticate(self.owner)
+        today = timezone.localdate().isoformat()
+
+        response = client.get(self.url, {'start_date': today, 'end_date': today})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual([row['id'] for row in response.data['results']], [self.case_log.pk])
+
+        response = client.get(self.url, {'page': 1, 'page_size': 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 2)
+        self.assertEqual(len(response.data['results']), 1)
+
+        response = client.get(self.url, {'start_date': '2026/12/21'})
+        self.assertEqual(response.status_code, 400)
+
+    def test_notification_list_supports_search_status_and_ordering(self):
+        client = APIClient()
+        client.force_authenticate(self.owner)
+
+        response = client.get(self.url, {'search': 'TEST_SUITE'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row['id'] for row in response.data['results']], [self.suite_log.pk])
+
+        response = client.get(self.url, {'status': 'failed'})
+        self.assertEqual(response.data['count'], 2)
+
+        response = client.get(self.url, {'status': 'success'})
+        self.assertEqual(response.data['count'], 0)
+
+        response = client.get(self.url, {'ordering': 'task_name'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [row['id'] for row in response.data['results']],
+            [self.case_log.pk, self.suite_log.pk],
+        )
+
+        response = client.get(self.url, {'ordering': 'status'})
+        self.assertEqual(response.status_code, 200)
+
 
 @override_settings(TESTHUB_BASE_URL=BASE_URL)
 class TaskNotificationRenderTests(TestCase):

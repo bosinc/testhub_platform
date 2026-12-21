@@ -378,9 +378,9 @@ class TestCaseModuleFilterTests(APITestCase):
             ({'priority': 'high'}, [0, 2, 3]),
             ({'automatability': 'false'}, [1, 2]),
             ({'maintainer': self.maintainer.id}, [1, 3]),
-            ({'date_from': '2026-12-02', 'date_to': '2026-12-02'}, [1, 3]),
+            ({'start_date': '2026-12-02', 'end_date': '2026-12-02'}, [1, 3]),
             ({'search': '登录', 'priority': 'high', 'automatability': 'true',
-              'maintainer': self.user.id, 'date_from': '2026-12-01', 'date_to': '2026-12-02'}, [0]),
+              'maintainer': self.user.id, 'start_date': '2026-12-01', 'end_date': '2026-12-02'}, [0]),
             ({'search': '没有匹配项'}, []),
             ({}, [0, 1, 2, 3]),
         ]:
@@ -414,7 +414,7 @@ class TestCaseModuleFilterTests(APITestCase):
     def test_module_filters_validate_dates_and_project_access(self):
         for date_value in ['invalid', '2026-02-30']:
             response = self.client.get('/api/testcases/modules/', {
-                'project': self.project.id, 'date_from': date_value,
+                'project': self.project.id, 'start_date': date_value,
             })
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         private_project = Project.objects.create(name='无权访问项目', owner=self.maintainer)

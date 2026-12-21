@@ -865,9 +865,11 @@ export default {
       endDate: '结束日期',
       // 状态选项
       allStatus: '全部状态',
-      statusSuccess: '成功',
-      statusFailed: '失败',
-      statusRetrying: '重试中',
+      statusPending: '待发送',
+      statusSending: '发送中',
+      statusSuccess: '发送成功',
+      statusFailed: '发送失败',
+      statusCancelled: '已取消',
       notificationStatus: '通知状态',
       // 表格列
       taskName: '任务名称',

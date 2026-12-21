@@ -649,8 +649,8 @@ const buildCaseFilterParams = () => {
     maintainer: maintainerFilter.value
   }
   if (Array.isArray(dateRange.value) && dateRange.value.length === 2) {
-    params.date_from = dateRange.value[0]
-    params.date_to = dateRange.value[1]
+    params.start_date = dateRange.value[0]
+    params.end_date = dateRange.value[1]
   }
   return params
 }

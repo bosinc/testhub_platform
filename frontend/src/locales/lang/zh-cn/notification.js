@@ -79,9 +79,11 @@ export default {
     // 状态选项
     statusOptions: {
       all: '全部状态',
-      success: '成功',
-      failed: '失败',
-      retrying: '重试中'
+      pending: '待发送',
+      sending: '发送中',
+      success: '发送成功',
+      failed: '发送失败',
+      cancelled: '已取消'
     },
 
     // 表格列
