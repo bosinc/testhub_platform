@@ -15,6 +15,10 @@
       <div><span>{{ $t('execution.testcaseType') }}</span>{{ testTypeText }}</div>
       <div><span>{{ $t('execution.maintainer') }}</span>{{ testCase.author?.username || '-' }}</div>
       <div><span>{{ $t('execution.project') }}</span>{{ testCase.project_name || testCase.project?.name || '-' }}</div>
+      <div class="case-module">
+        <span>{{ $t('testcase.owningModule') }}</span>
+        <TestCaseModulePath :module="testCase.module" />
+      </div>
     </div>
     <div class="case-section">
       <h3>{{ $t('execution.preconditions') }}</h3>
@@ -44,6 +48,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TestCaseStepEditor from '@/components/testcases/TestCaseStepEditor.vue'
+import TestCaseModulePath from '@/components/testcases/TestCaseModulePath.vue'
 
 const props = defineProps({
   testCase: { type: Object, required: true }
@@ -148,9 +153,13 @@ const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n')
   overflow-wrap: anywhere;
 }
 
-.case-meta-grid span {
+.case-meta-grid > div > span:first-child {
   flex: 0 0 auto;
   color: var(--el-text-color-secondary);
+}
+
+.case-module {
+  grid-column: 1 / -1;
 }
 
 .case-section {

@@ -51,6 +51,15 @@ export function bulkDeleteTestCases(testcaseIds) {
   })
 }
 
+// 批量更新正式测试用例中已选值的字段。
+export function bulkUpdateTestCases(testcaseIds, updates) {
+  return request({
+    url: '/testcases/bulk-update/',
+    method: 'post',
+    data: { testcase_ids: testcaseIds, ...updates }
+  })
+}
+
 // 删除测试用例模块。
 export function deleteTestCaseModule(moduleId) {
   return request({

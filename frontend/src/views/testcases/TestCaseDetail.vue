@@ -32,6 +32,11 @@
         </el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.testType')">{{ getTypeText(testcase.test_type) }}</el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.project')">{{ testcase.project?.name || $t('testcase.noProject') }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('testcase.owningModule')">
+          <TestCaseModulePath :module="testcase.module" />
+        </el-descriptions-item>
+        <el-descriptions-item :label="$t('testcase.author')">{{ testcase.author?.username }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('testcase.createdAt')" :span="2">{{ formatDate(testcase.created_at) }}</el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.relatedVersions')" :span="2">
           <div v-if="testcase.versions && testcase.versions.length > 0" class="version-tags">
             <el-tag
@@ -46,8 +51,6 @@
           </div>
           <span v-else class="no-version">{{ $t('testcase.noVersion') }}</span>
         </el-descriptions-item>
-        <el-descriptions-item :label="$t('testcase.author')">{{ testcase.author?.username }}</el-descriptions-item>
-        <el-descriptions-item :label="$t('testcase.createdAt')" :span="2">{{ formatDate(testcase.created_at) }}</el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.caseDescription')" :span="2">{{ testcase.description || $t('testcase.noDescription') }}</el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.preconditions')" :span="2">
           <div class="text-content" v-html="testcase.preconditions || $t('testcase.none')"></div>
@@ -87,6 +90,7 @@ import api from '@/utils/api'
 import dayjs from 'dayjs'
 import TestCaseStepEditor from '@/components/testcases/TestCaseStepEditor.vue'
 import TestCaseFormDialog from '@/components/testcases/TestCaseFormDialog.vue'
+import TestCaseModulePath from '@/components/testcases/TestCaseModulePath.vue'
 
 const { t } = useI18n()
 const route = useRoute()

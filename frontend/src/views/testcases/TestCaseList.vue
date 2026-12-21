@@ -12,6 +12,9 @@
         <el-button v-if="selectedTestCases.length > 0" @click="openCopyDialog">
           {{ $t('testcase.copyCases') }}
         </el-button>
+        <el-button v-if="selectedTestCases.length > 0" :disabled="loading" @click="openBatchOperationDialog">
+          {{ $t('testcase.batchOperation') }}
+        </el-button>
         <el-button
           v-if="selectedTestCases.length > 0"
           type="danger" plain
@@ -329,6 +332,54 @@
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="batchOperationDialogVisible"
+      :title="$t('testcase.batchOperation')"
+      :show-close="!isUpdatingBatch"
+      :close-on-click-modal="!isUpdatingBatch"
+      :close-on-press-escape="!isUpdatingBatch"
+      width="420px"
+    >
+      <p class="batch-dialog-hint">{{ $t('testcase.batchUpdateScope', { count: batchTargetIds?.length ?? selectedCount }) }}</p>
+      <el-form class="batch-dialog-form" label-position="left" label-width="auto" :disabled="isUpdatingBatch || !batchTargetIds?.length">
+        <el-form-item :label="$t('testcase.automatability')">
+          <el-select v-model="batchForm.automatability" clearable :placeholder="$t('testcase.batchUpdatePlaceholder')">
+            <el-option :label="$t('common.yes')" :value="true" />
+            <el-option :label="$t('common.no')" :value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('testcase.priority')">
+          <el-select v-model="batchForm.priority" clearable :placeholder="$t('testcase.selectPriority')">
+            <el-option v-for="priority in PRIORITY_OPTIONS" :key="priority" :label="getPriorityText(priority)" :value="priority" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('testcase.testType')">
+          <el-select v-model="batchForm.test_type" clearable :placeholder="$t('testcase.selectTestType')">
+            <el-option v-for="type in TEST_TYPE_OPTIONS" :key="type" :label="getTypeText(type)" :value="type" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('testcase.maintainer')">
+          <UserSelect
+            v-model="batchForm.maintainer_id"
+            clearable
+            :options="batchMaintainers"
+            :loading="loadingBatchMaintainers"
+            :placeholder="$t('testcase.batchUpdatePlaceholder')"
+            :no-data-text="$t(batchMaintainerLoadFailed ? 'testcase.batchMaintainersFailed' : 'testcase.batchNoMaintainers')"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="isUpdatingBatch" @click="batchOperationDialogVisible = false">{{ $t('common.cancel') }}</el-button>
+        <el-button
+          type="primary"
+          :disabled="!batchTargetIds?.length || !Object.keys(batchUpdates).length"
+          :loading="isUpdatingBatch"
+          @click="confirmBatchOperation"
+        >{{ $t('common.confirm') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="linkPlanDialogVisible" :title="$t('testcase.linkTestPlan')" width="520px">
       <el-form label-position="top">
         <el-form-item :label="$t('testcase.selectTestPlan')">
@@ -457,7 +508,13 @@ import AutomationCaseLinks from '@/components/testcases/AutomationCaseLinks.vue'
 import TestCaseFormDialog from '@/components/testcases/TestCaseFormDialog.vue'
 import api from '@/utils/api'
 import UserSelect from '@/components/UserSelect.vue'
-import { deleteTestCase as deleteTestCaseApi, bulkDeleteTestCases as bulkDeleteTestCasesApi, deleteTestCaseModule as deleteTestCaseModuleApi } from '@/api/testcases'
+import { getProjectMembers } from '@/api/projects'
+import {
+  bulkUpdateTestCases,
+  deleteTestCase as deleteTestCaseApi,
+  bulkDeleteTestCases as bulkDeleteTestCasesApi,
+  deleteTestCaseModule as deleteTestCaseModuleApi
+} from '@/api/testcases'
 import dayjs from 'dayjs'
 import * as XLSX from 'xlsx'
 import { getPreferredProjectId, rememberSelectedProject } from '@/utils/projectSelection'
@@ -466,6 +523,8 @@ import { findModulePath, mergeTestCaseRows } from '@/utils/testcaseListState.mjs
 
 const { t, locale } = useI18n()
 const router = useRouter()
+const PRIORITY_OPTIONS = ['low', 'medium', 'high', 'critical']
+const TEST_TYPE_OPTIONS = ['functional', 'integration', 'api', 'ui', 'performance', 'security']
 // 新建 / 编辑用例弹窗状态：testCaseId 为空表示新建
 const formDialogVisible = ref(false)
 const editingCaseId = ref(null)
@@ -522,6 +581,18 @@ const movingModule = ref(null)
 const copyDialogVisible = ref(false)
 const copyTargetModule = ref(null)
 const isCopying = ref(false)
+const batchOperationDialogVisible = ref(false)
+const batchForm = ref({})
+const batchTargetIds = ref(null)
+const batchMaintainers = ref([])
+const loadingBatchMaintainers = ref(false)
+const batchMaintainerLoadFailed = ref(false)
+const isUpdatingBatch = ref(false)
+let batchDialogRequestId = 0
+// 跳过空值和已清除的选项，保留「可自动化」选为否时的布尔值。
+const batchUpdates = computed(() => Object.fromEntries(
+  Object.entries(batchForm.value).filter(([, value]) => value != null && value !== '')
+))
 const linkPlanDialogVisible = ref(false)
 const selectedPlanId = ref(null)
 const availablePlans = ref([])
@@ -978,6 +1049,57 @@ const confirmCopy = async () => {
     isCopying.value = false
   }
 }
+const openBatchOperationDialog = async () => {
+  const requestId = ++batchDialogRequestId
+  const isCurrentDialog = () => requestId === batchDialogRequestId && batchOperationDialogVisible.value
+  batchForm.value = {}
+  batchTargetIds.value = null
+  batchMaintainers.value = []
+  batchMaintainerLoadFailed.value = false
+  loadingBatchMaintainers.value = true
+  batchOperationDialogVisible.value = true
+
+  try {
+    // 表头全选时先获取当前筛选的全部目标，包括尚未加载的用例。
+    const targets = await resolveSelectedForAction()
+    if (!isCurrentDialog()) return
+    batchTargetIds.value = targets.map(item => item.id)
+    if (!targets.length) {
+      ElMessage.warning(t('testcase.batchUpdateEmpty'))
+      return
+    }
+
+    const projectId = projectFilter.value || targets[0].project.id
+    const { data } = await getProjectMembers(projectId)
+    if (!isCurrentDialog()) return
+    const members = new Map(data.map(member => [member.id, member]))
+    batchMaintainers.value = [...members.values()]
+      .sort((left, right) => left.username.localeCompare(right.username))
+  } catch (error) {
+    if (!isCurrentDialog()) return
+    if (batchTargetIds.value) batchMaintainerLoadFailed.value = true
+    else ElMessage.error(t('testcase.fetchListFailed'))
+  } finally {
+    if (isCurrentDialog()) loadingBatchMaintainers.value = false
+  }
+}
+const confirmBatchOperation = async () => {
+  if (!batchTargetIds.value?.length || !Object.keys(batchUpdates.value).length || isUpdatingBatch.value) return
+
+  isUpdatingBatch.value = true
+  try {
+    const { data } = await bulkUpdateTestCases(batchTargetIds.value, batchUpdates.value)
+    batchOperationDialogVisible.value = false
+    tableRef.value?.clearSelection()
+    await Promise.all([fetchTestCases(), loadModuleTree()])
+    ElMessage.success(t('testcase.batchUpdateSuccess', { count: data.updated }))
+  } catch (error) {
+    const data = error.response?.data
+    ElMessage.error(data?.detail || data?.maintainer_id?.[0] || t('testcase.batchUpdateFailed'))
+  } finally {
+    isUpdatingBatch.value = false
+  }
+}
 const fetchAvailablePlans = async () => {
   loadingPlans.value = true
   try {
@@ -1247,25 +1369,11 @@ const batchDeleteTestCases = async () => {
 }
 
 const getPriorityText = (priority) => {
-  const textMap = {
-    low: t('testcase.low'),
-    medium: t('testcase.medium'),
-    high: t('testcase.high'),
-    critical: t('testcase.critical')
-  }
-  return textMap[priority] || priority
+  return PRIORITY_OPTIONS.includes(priority) ? t(`testcase.${priority}`) : priority
 }
 
 const getTypeText = (type) => {
-  const textMap = {
-    functional: t('testcase.functional'),
-    integration: t('testcase.integration'),
-    api: t('testcase.api'),
-    ui: t('testcase.ui'),
-    performance: t('testcase.performance'),
-    security: t('testcase.security')
-  }
-  return textMap[type] || '-'
+  return TEST_TYPE_OPTIONS.includes(type) ? t(`testcase.${type}`) : '-'
 }
 
 const formatDate = (dateString) => {
@@ -1605,6 +1713,16 @@ onMounted(async () => {
   .header-actions {
     gap: 0;
   }
+}
+
+/* 批量操作弹窗：提示和字段行的间距与测试计划保持一致。 */
+.batch-dialog-hint {
+  margin: 0 0 14px;
+  color: var(--el-text-color-secondary);
+}
+
+.batch-dialog-form :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
 }
 
 .card-container {

@@ -115,6 +115,89 @@ class TestCaseApiTests(APITestCase):
         tc.refresh_from_db()
         self.assertEqual(tc.title, '新标题')
 
+    def test_bulk_update_automatability_updates_only_selected_cases(self):
+        """批量设为否或是均能保存，列表的可自动化统计随之更新。"""
+        selected = [TCModel.objects.create(title=f'已选{i}', project=self.project, author=self.user) for i in range(2)]
+        unselected = TCModel.objects.create(title='未选', project=self.project, author=self.user)
+        ids = [case.id for case in selected]
+
+        for value, expected_total in [(False, 1), (True, 3)]:
+            with self.subTest(automatability=value):
+                response = self.client.post(f'{self.list_url}bulk-update/', {
+                    'testcase_ids': [*ids, ids[0]], 'automatability': value,
+                }, format='json')
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data['updated'], 2)
+                self.assertEqual(TCModel.objects.filter(pk__in=ids, automatability=value).count(), 2)
+                unselected.refresh_from_db()
+                self.assertTrue(unselected.automatability)
+                response = self.client.get(self.list_url)
+                self.assertEqual(response.data['automation_summary']['automatable_total'], expected_total)
+
+    def test_bulk_update_rejects_inaccessible_cases_without_updating_any(self):
+        """混入无权访问的用例时，已授权用例也不会被修改。"""
+        selected = TCModel.objects.create(title='已选', project=self.project, author=self.user)
+        other_project = Project.objects.create(name='其他项目', owner=self.other_user)
+        inaccessible = TCModel.objects.create(title='无权访问', project=other_project, author=self.other_user)
+        response = self.client.post(f'{self.list_url}bulk-update/', {
+            'testcase_ids': [selected.id, inaccessible.id], 'automatability': False,
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        selected.refresh_from_db()
+        inaccessible.refresh_from_db()
+        self.assertTrue(selected.automatability)
+        self.assertTrue(inaccessible.automatability)
+
+    def test_bulk_update_changes_only_the_requested_fields(self):
+        """一次提交多个字段，所选项目的共同成员可设为维护人。"""
+        other_project = Project.objects.create(name='第二个项目', owner=self.other_user)
+        ProjectMember.objects.create(project=other_project, user=self.user, role='tester')
+        ProjectMember.objects.create(project=self.project, user=self.other_user, role='tester')
+        selected = [
+            TCModel.objects.create(title='已选一', project=self.project, author=self.user),
+            TCModel.objects.create(title='已选二', project=other_project, author=self.user, automatability=False),
+        ]
+        unselected = TCModel.objects.create(title='未选', project=self.project, author=self.user)
+        response = self.client.post(f'{self.list_url}bulk-update/', {
+            'testcase_ids': [case.id for case in selected],
+            'priority': 'critical', 'test_type': 'api', 'maintainer_id': self.other_user.id,
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['updated'], 2)
+        for case, original_automatability in zip(selected, [True, False]):
+            case.refresh_from_db()
+            self.assertEqual((case.priority, case.test_type, case.author_id), ('critical', 'api', self.other_user.id))
+            self.assertEqual(case.automatability, original_automatability)
+        unselected.refresh_from_db()
+        self.assertEqual((unselected.priority, unselected.test_type, unselected.author_id), ('medium', 'functional', self.user.id))
+
+    def test_bulk_update_rolls_back_when_maintainer_is_ineligible_for_one_project(self):
+        """维护人须有资格维护每条用例，否则其他字段也不会部分保存。"""
+        ProjectMember.objects.create(project=self.project, user=self.other_user, role='tester')
+        other_project = Project.objects.create(name='第二个项目', owner=self.user)
+        first = TCModel.objects.create(title='已选一', project=self.project, author=self.user)
+        second = TCModel.objects.create(title='已选二', project=other_project, author=self.user)
+        response = self.client.post(f'{self.list_url}bulk-update/', {
+            'testcase_ids': [first.id, second.id], 'maintainer_id': self.other_user.id, 'priority': 'high',
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('maintainer_id', response.data)
+        for case in [first, second]:
+            case.refresh_from_db()
+            self.assertEqual((case.priority, case.author_id), ('medium', self.user.id))
+
+    def test_bulk_update_validates_choices_and_requires_changes(self):
+        """空修改及无效的优先级或测试类型均会被拒绝。"""
+        case = TCModel.objects.create(title='已选', project=self.project, author=self.user)
+        for updates, error_field in [({}, 'non_field_errors'), ({'priority': 'other'}, 'priority'),
+                                     ({'test_type': 'other'}, 'test_type')]:
+            with self.subTest(updates=updates):
+                response = self.client.post(f'{self.list_url}bulk-update/', {
+                    'testcase_ids': [case.id], **updates,
+                }, format='json')
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn(error_field, response.data)
+
     def test_delete_testcase(self):
         """删除测试用例"""
         tc = TCModel.objects.create(

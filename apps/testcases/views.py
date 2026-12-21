@@ -4,7 +4,8 @@ from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters
 from django.db import models, transaction
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from rest_framework.exceptions import NotFound
 from rest_framework.views import APIView
 from rest_framework import serializers
 from django.utils import timezone
@@ -389,6 +390,58 @@ class TestCaseCopyView(APIView):
                 copied_ids.append(copied_case.id)
 
         return Response({'created': len(copied_ids), 'testcase_ids': copied_ids}, status=status.HTTP_201_CREATED)
+
+
+class TestCaseBulkUpdateSerializer(serializers.Serializer):
+    testcase_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=9223372036854775807),
+        allow_empty=False,
+    )
+    automatability = serializers.BooleanField(required=False)
+    priority = serializers.ChoiceField(choices=TestCase.PRIORITY_CHOICES, required=False)
+    test_type = serializers.ChoiceField(choices=TestCase.TYPE_CHOICES, required=False)
+    maintainer_id = serializers.IntegerField(min_value=1, max_value=9223372036854775807, required=False)
+
+    def validate(self, attrs):
+        if len(attrs) == 1:
+            raise serializers.ValidationError('请选择至少一个要修改的字段')
+        return attrs
+
+
+class TestCaseBulkUpdateView(APIView):
+    """批量修改指定字段，使用与单条用例编辑相同的项目访问范围。"""
+
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [JSONParser]
+    serializer_class = TestCaseBulkUpdateSerializer
+    batch_size = 5000
+
+    def post(self, request):
+        serializer = self.serializer_class(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        updates = dict(serializer.validated_data)
+        ids = sorted(set(updates.pop('testcase_ids')))
+        cases = TestCase.objects.filter(project__in=get_user_accessible_projects(request.user))
+        maintainer_id = updates.pop('maintainer_id', None)
+        updates['updated_at'] = timezone.now()
+        if maintainer_id is not None:
+            updates['author_id'] = maintainer_id
+
+        # 每批写入同时校验用例访问权限及维护人所属项目，任意一条失败时回滚整批。
+        with transaction.atomic():
+            for start in range(0, len(ids), self.batch_size):
+                chunk = ids[start:start + self.batch_size]
+                selected = cases.filter(pk__in=chunk)
+                editable = selected
+                if maintainer_id is not None:
+                    editable = editable.filter(project__in=get_user_accessible_projects(maintainer_id))
+                if editable.update(**updates) == len(chunk):
+                    continue
+                if maintainer_id is not None and selected.count() == len(chunk):
+                    raise serializers.ValidationError({'maintainer_id': '维护人必须是所有所选用例所属项目的成员'})
+                raise NotFound('包含不存在或无权访问的用例')
+
+        return Response({'updated': len(ids)})
 
 
 class TestCaseBulkDeleteView(APIView):
