@@ -60,12 +60,6 @@
             </el-link>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('uiAutomation.execution.relatedObject')" width="100" align="center">
-          <template #default="{ row }">
-            <el-tag v-if="!row.test_suite" type="info" size="small">{{ $t('uiAutomation.execution.case') }}</el-tag>
-            <el-tag v-else type="warning" size="small">{{ $t('uiAutomation.execution.suiteTag') }}</el-tag>
-          </template>
-        </el-table-column>
         <el-table-column :label="$t('uiAutomation.scheduledTask.relatedTask')" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">{{ row.scheduled_task_name || '-' }}</template>
         </el-table-column>

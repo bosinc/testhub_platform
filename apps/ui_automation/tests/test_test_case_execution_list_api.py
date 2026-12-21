@@ -33,6 +33,10 @@ class TestCaseExecutionListApiTests(TestCase):
             error_message='checkout failure\n' * 1000,
             screenshots=[{'url': 'data:image/png;base64,' + 'a' * 10000}],
         )
+        cls.manual_execution = TestCaseExecution.objects.create(
+            project=cls.project, test_case=cls.case, created_by=cls.owner,
+            execution_source='manual', status='passed', execution_time=1.5,
+        )
 
     def setUp(self):
         self.client = APIClient()
@@ -67,10 +71,11 @@ class TestCaseExecutionListApiTests(TestCase):
         self.assertEqual(row['test_case'], self.case.pk)
         self.assertEqual(row['test_case_name'], self.case.name)
         self.assertEqual(row['project_name'], self.project.name)
-        self.assertEqual(row['test_suite_name'], self.suite.name)
+        self.assertIsNone(row['test_suite'])
+        self.assertIsNone(row['test_suite_name'])
         self.assertEqual(row['created_by_name'], self.owner.username)
-        self.assertTrue(row['headless'])
-        self.assertEqual(row['execution_time'], 2.5)
+        self.assertEqual(row['execution_source'], 'manual')
+        self.assertEqual(row['execution_time'], 1.5)
 
     def test_query_count_stays_fixed_and_null_suite_is_supported(self):
         with CaptureQueriesContext(connection) as before:
@@ -145,7 +150,7 @@ class TestCaseExecutionListApiTests(TestCase):
         first = self.client.get(self.url, params)
         second = self.client.get(self.url, {**params, 'page': 2})
         self.assertEqual(first.data['results'][0]['id'], newer.pk)
-        self.assertEqual(second.data['results'][0]['id'], self.execution.pk)
+        self.assertEqual(second.data['results'][0]['id'], self.manual_execution.pk)
         self.assertIsNotNone(first.data['next'])
         self.assertIsNone(second.data['next'])
         with CaptureQueriesContext(connection) as queries:
@@ -153,8 +158,7 @@ class TestCaseExecutionListApiTests(TestCase):
                 **self.params, 'search': 'checkout failure', 'status': 'failed',
                 'test_suite': self.suite.pk, 'test_case': self.case.pk, 'execution_source': 'suite',
             })
-        self.assertEqual(filtered.data['count'], 1)
-        self.assertEqual(filtered.data['results'][0]['id'], self.execution.pk)
+        self.assertEqual(filtered.data['count'], 0)
         self.assert_lightweight_queries(queries)
         named = self.client.get(self.url, {**self.params, 'search': self.case.name})
         self.assertEqual(named.data['count'], 2)

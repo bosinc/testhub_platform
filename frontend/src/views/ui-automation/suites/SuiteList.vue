@@ -207,8 +207,7 @@ import {
   deleteTestSuite,
   getTestCaseTree,
   getTestSuiteTestCases,
-  addTestCaseToTestSuite,
-  removeTestCaseFromTestSuite,
+  syncTestCasesToTestSuite,
   runTestSuite,
   getStorageStates
 } from '@/api/ui_automation'
@@ -405,22 +404,8 @@ const handleCreate = async () => {
       suiteId = response.data.id
     }
 
-    // 保存测试用例关联
-    // 编辑时即使已选用例为空，也需要清除旧关联。
-    if (isEditing.value) {
-      const existingTestCases = await getTestSuiteTestCases(suiteId)
-      for (const tc of existingTestCases.data) {
-        await removeTestCaseFromTestSuite(suiteId, tc.test_case.id)
-      }
-    }
-
-    // 添加新的关联
-    for (let i = 0; i < selectedCaseIds.length; i++) {
-      await addTestCaseToTestSuite(suiteId, {
-        test_case_id: selectedCaseIds[i],
-        order: i
-      })
-    }
+    // 通过一个原子请求同步关联，保留未变更的用例，空列表也能清除旧关联。
+    await syncTestCasesToTestSuite(suiteId, selectedCaseIds)
 
     ElMessage.success(t(isEditing.value ? 'uiAutomation.suite.messages.updateSuccess' : 'uiAutomation.suite.messages.createSuccess'))
     showCreateDialog.value = false

@@ -1513,6 +1513,67 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
+    @action(detail=True, methods=['post'])
+    @transaction.atomic
+    def sync_test_cases(self, request, pk=None):
+        """按传入顺序原子同步测试套件中的用例关联。"""
+        test_suite = self.get_object()
+        test_case_ids = request.data.get('test_case_ids', [])
+        if not isinstance(test_case_ids, list):
+            return Response({'error': 'test_case_ids 必须是数组'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            normalized_ids = [int(test_case_id) for test_case_id in test_case_ids]
+        except (TypeError, ValueError):
+            return Response({'error': 'test_case_ids 必须是整数数组'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if len(normalized_ids) != len(set(normalized_ids)):
+            return Response({'error': 'test_case_ids 不能包含重复用例'}, status=status.HTTP_400_BAD_REQUEST)
+
+        valid_ids = set(TestCase.objects.filter(
+            pk__in=normalized_ids,
+            project_id=test_suite.project_id,
+        ).values_list('pk', flat=True))
+        invalid_ids = [test_case_id for test_case_id in normalized_ids if test_case_id not in valid_ids]
+        if invalid_ids:
+            return Response(
+                {'error': '用例必须属于套件所在项目', 'invalid_test_case_ids': invalid_ids},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        existing = {
+            relation.test_case_id: relation
+            for relation in TestSuiteTestCase.objects.filter(test_suite=test_suite)
+        }
+        desired_ids = set(normalized_ids)
+        TestSuiteTestCase.objects.filter(
+            test_suite=test_suite,
+        ).exclude(test_case_id__in=desired_ids).delete()
+
+        to_create = []
+        to_update = []
+        for order, test_case_id in enumerate(normalized_ids):
+            relation = existing.get(test_case_id)
+            if relation is None:
+                to_create.append(TestSuiteTestCase(
+                    test_suite=test_suite,
+                    test_case_id=test_case_id,
+                    order=order,
+                ))
+            elif relation.order != order:
+                relation.order = order
+                to_update.append(relation)
+
+        if to_create:
+            TestSuiteTestCase.objects.bulk_create(to_create)
+        if to_update:
+            TestSuiteTestCase.objects.bulk_update(to_update, ['order'])
+
+        relations = TestSuiteTestCase.objects.filter(
+            test_suite=test_suite,
+        ).select_related('test_case').order_by('order')
+        return Response(TestSuiteTestCaseSerializer(relations, many=True).data)
+
     @action(detail=True, methods=['delete'])
     def remove_test_case(self, request, pk=None):
         """从测试套件移除测试用例"""
@@ -2607,6 +2668,10 @@ class TestCaseExecutionViewSet(viewsets.ModelViewSet):
         ).select_related(
             'test_case', 'project', 'test_suite', 'created_by', 'scheduled_task'
         )
+        if self.action == 'list':
+            # 套件内的逐用例记录属于报告明细，执行记录列表只展示单用例执行。
+            # 报告详情仍通过 retrieve 接口读取这些记录，不能把过滤扩展到详情查询。
+            queryset = queryset.filter(test_suite__isnull=True, suite_execution__isnull=True)
         if self.action in ('list', 'retrieve'):
             # 展示名称只需关联对象的主键和名称，避免详情加载项目变量、任务结果等无用正文。
             fields = [

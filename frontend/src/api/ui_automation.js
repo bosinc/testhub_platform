@@ -327,6 +327,15 @@ export function addTestCaseToTestSuite(id, data) {
   })
 }
 
+// 按界面中的有序用例列表一次性同步套件关联，避免逐条删除和新增产生大量请求。
+export function syncTestCasesToTestSuite(id, testCaseIds) {
+  return request({
+    url: `/ui-automation/test-suites/${id}/sync_test_cases/`,
+    method: 'post',
+    data: { test_case_ids: testCaseIds }
+  })
+}
+
 // 从测试套件移除测试用例
 export function removeTestCaseFromTestSuite(suiteId, testCaseId) {
   return request({
