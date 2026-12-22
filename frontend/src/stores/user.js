@@ -4,6 +4,7 @@ import api from '@/utils/api'
 import { track } from '@/utils/tracker'
 import { redirectToLogin } from '@/utils/authNavigation'
 import { resetUiRemoteCapabilities } from '@/utils/ui-automation'
+import { invalidateUiProjectOptions } from '@/api/ui_automation'
 
 const AUTH_STORAGE_KEYS = ['access_token', 'refresh_token', 'token_expires_at', 'user']
 const REFRESH_LOCK_NAME = 'testhub_token_refresh'
@@ -178,13 +179,14 @@ export const useUserStore = defineStore('user', () => {
   let isLoggingOut = false
 
   const clearAuthState = () => {
-    // 只清内存中的登录态，同时使远程能力缓存及未完成请求失效。
+    // 只清内存中的登录态，同时使该用户的远程能力和项目选项失效。
     stopAutoRefresh()
     accessToken.value = ''
     refreshToken.value = ''
     user.value = null
     tokenExpiresAt.value = 0
     resetUiRemoteCapabilities()
+    invalidateUiProjectOptions()
   }
 
   const clearAuth = () => {

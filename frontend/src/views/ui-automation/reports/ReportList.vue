@@ -117,7 +117,7 @@ import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSele
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Document, Delete } from '@element-plus/icons-vue'
 import {
-  getUiProjects,
+  getUiProjectOptions,
   getTestExecutions,
   deleteTestExecution
 } from '@/api/ui_automation'
@@ -145,7 +145,7 @@ const clearTaskFilter = () => {
 const reports = ref([])
 const projects = ref([])
 const selectedProject = ref('')
-useRememberedProject(selectedProject, projects)
+useRememberedProject(selectedProject, projects, 'ui-automation')
 const loading = ref(true)
 const total = ref(0)
 const pagination = reactive({
@@ -156,8 +156,7 @@ const pagination = reactive({
 // 加载项目列表
 const loadProjects = async () => {
   try {
-    const response = await getUiProjects({ page_size: 100 })
-    projects.value = response.data.results || response.data
+    projects.value = await getUiProjectOptions()
   } catch (error) {
     console.error('Failed to load projects:', error)
     ElMessage.error(t('uiAutomation.report.messages.loadProjectsFailed'))

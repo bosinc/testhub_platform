@@ -219,7 +219,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, View, Edit, Delete } from '@element-plus/icons-vue'
 import {
-  getUiProjects,
+  getUiProjectOptions,
   getElements,
   createElement,
   updateElement,
@@ -235,7 +235,7 @@ const { t } = useI18n()
 // 项目和元素数据
 const projects = ref([])
 const projectId = ref('')
-useRememberedProject(projectId, projects)
+useRememberedProject(projectId, projects, 'ui-automation')
 const elements = ref([])
 
 // 定位策略数据
@@ -317,8 +317,7 @@ const formatDate = (row, column, cellValue) => {
 // 加载项目列表
 const loadProjects = async () => {
   try {
-    const response = await getUiProjects({ page_size: 100 })
-    projects.value = response.data.results || response.data
+    projects.value = await getUiProjectOptions()
   } catch (error) {
     ElMessage.error(t('uiAutomation.project.messages.loadFailed'))
     console.error('获取项目列表失败:', error)

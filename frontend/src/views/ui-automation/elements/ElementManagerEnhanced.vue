@@ -309,7 +309,7 @@
 import ResizableSplitPane from '@/components/ResizableSplitPane.vue'
 import SortableResourceTree from '@/components/SortableResourceTree.vue'
 import ElementPageSelect from '@/components/ui-automation/ElementPageSelect.vue'
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
 import { useI18n } from 'vue-i18n'
 import { buildElementPageOptions, canDropElementTreeNode, filterElementTree, getElementLibraryNodes } from '@/utils/ui-automation'
@@ -319,13 +319,13 @@ import {
   Folder, Document as DocumentIcon, Operation, DocumentCopy, ArrowDown
 } from '@element-plus/icons-vue'
 import {
-  getUiProjects,
-  getElements,
+  getUiProjectOptions,
   createElement,
   getElementDetail,
   updateElement,
   deleteElement,
   getElementTree,
+  getProjectElementLocators,
   moveElementTreeNode,
   getElementGroupDetail,
   createElementGroup,
@@ -343,7 +343,7 @@ const sidebarWidth = ref(300)
 // 响应式数据
 const projects = ref([])
 const selectedProject = ref('')
-useRememberedProject(selectedProject, projects)
+useRememberedProject(selectedProject, projects, 'ui-automation')
 const pages = ref([])
 const locatorStrategies = ref([])
 const treeData = ref([])
@@ -356,6 +356,12 @@ const detailLoading = ref(false)
 let elementTreeRequestId = 0
 let elementDetailRequestId = 0
 let treeProjectGeneration = 0
+let elementLocators = new Map()
+onBeforeUnmount(() => {
+  treeProjectGeneration++
+  elementTreeRequestId++
+  elementDetailRequestId++
+})
 const selectedElement = ref(null)
 const expandedKeys = ref([])
 const treeKey = ref(0) // 用于强制重新渲染树组件
@@ -564,8 +570,7 @@ onMounted(async () => {
 // 加载项目列表
 const loadProjects = async () => {
   try {
-    const response = await getUiProjects()
-    projects.value = response.data?.results || response.data || []
+    projects.value = await getUiProjectOptions()
   } catch (error) {
     console.error('获取项目列表失败:', error)
   }
@@ -660,7 +665,9 @@ const loadElementTree = async () => {
 
 // 项目切换
 const onProjectChange = async () => {
-  treeProjectGeneration++
+  const generation = ++treeProjectGeneration
+  const project = selectedProject.value
+  elementLocators = new Map()
   elementDetailRequestId++
   detailLoading.value = false
   treeMoveLoading.value = false
@@ -674,6 +681,7 @@ const onProjectChange = async () => {
   console.log('当前项目ID:', selectedProject.value)
 
   await loadElementTree()
+  if (generation !== treeProjectGeneration) return
 
   console.log('项目切换完成，检查treeData:', treeData.value)
   console.log('treeData长度:', treeData.value.length)
@@ -688,6 +696,13 @@ const onProjectChange = async () => {
 
   // 项目切换时强制刷新树
   treeKey.value += 1
+  // 左侧树可先操作，项目定位器返回后供右侧详情复用。
+  if (project) {
+    void getProjectElementLocators(project).then(({ data }) => {
+      if (generation !== treeProjectGeneration) return
+      elementLocators = new Map(data.map(locator => [locator.id, locator]))
+    }).catch(error => console.error('获取项目元素定位器失败:', error))
+  }
 }
 
 // 创建空元素
@@ -794,17 +809,26 @@ const setElementDetail = data => {
   formKey.value += 1
 }
 
+const fetchElementDetail = async id => {
+  const locator = elementLocators.get(id)
+  const { data } = await getElementDetail(id, locator ? { locator_version: locator.locator_version } : undefined)
+  // 详情在定位器版本变化时自带最新字段，优先使用服务端这次返回的内容。
+  return { ...locator, ...data }
+}
+
 // 节点点击
 const onNodeClick = async (data) => {
   if (data.type === 'element') {
     const requestId = ++elementDetailRequestId
     detailLoading.value = true
     try {
-      const response = await getElementDetail(data.id)
+      const detail = await fetchElementDetail(data.id)
       if (requestId !== elementDetailRequestId) return
-      setElementDetail(response.data)
+      setElementDetail(detail)
     } catch (error) {
+      if (requestId !== elementDetailRequestId) return
       console.error('获取元素详情失败:', error)
+      ElMessage.error(t('uiAutomation.element.messages.getDetailFailed'))
     } finally {
       if (requestId === elementDetailRequestId) detailLoading.value = false
     }
@@ -1149,15 +1173,7 @@ const editNode = async () => {
       ElMessage.error(t('uiAutomation.element.messages.getDetailFailed'))
     }
   } else if (rightClickedNode.value.type === 'element') {
-    console.log('Editing element node')
-    // 编辑元素 - 通过API获取完整的元素详情，避免使用树节点的复杂数据
-    try {
-      const response = await getElementDetail(rightClickedNode.value.id)
-      setElementDetail(response.data)
-    } catch (error) {
-      console.error('获取元素详情失败:', error)
-      ElMessage.error(t('uiAutomation.element.messages.getDetailFailed'))
-    }
+    await onNodeClick(rightClickedNode.value)
   } else {
     console.log('Unknown node type:', rightClickedNode.value.type)
   }

@@ -261,7 +261,7 @@ import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPrevie
 import {
   getTestCaseExecutions,
   getTestCaseExecutionDetail,
-  getUiProjects,
+  getUiProjectOptions,
   deleteTestCaseExecution,
   batchDeleteTestCaseExecutions,
   runTestCase
@@ -284,7 +284,7 @@ const clearTaskFilter = () => {
 // 项目和执行数据
 const projects = ref([])
 const projectId = ref('')
-useRememberedProject(projectId, projects)
+useRememberedProject(projectId, projects, 'ui-automation')
 const executions = ref([])
 const loading = ref(true)
 const total = ref(0)
@@ -426,8 +426,7 @@ const parseExecutionLogs = (logs) => {
 // 加载项目列表
 const loadProjects = async () => {
   try {
-    const response = await getUiProjects({ page_size: 100 })
-    projects.value = response.data.results || response.data
+    projects.value = await getUiProjectOptions()
   } catch (error) {
     ElMessage.error(t('uiAutomation.project.messages.loadFailed'))
     console.error('获取项目列表失败:', error)

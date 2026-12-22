@@ -709,6 +709,16 @@ class ElementEnhancedSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ('created_at', 'updated_at', 'created_by', 'usage_count', 'last_validated')
 
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+        if (request and request.method == 'GET' and isinstance(self.instance, Element)
+                and request.query_params.get('locator_version') == self.instance.updated_at.isoformat()):
+            # 页面已批量加载这一版本的主定位器。版本不同则由详情直接返回最新值。
+            for name in ('locator_strategy', 'locator_strategy_id', 'locator_value', 'locator_options', 'all_locators'):
+                fields.pop(name)
+        return fields
+
     def get_parent_element(self, obj):
         """获取父元素信息"""
         if obj.parent_element:
@@ -804,17 +814,16 @@ class ElementListSerializer(serializers.ModelSerializer):
         )
 
 
-class ElementTreeSerializer(ElementListSerializer):
-    """树节点只保留展示和定位所需字段，引用次数由详情接口提供。"""
+class ElementTreeSerializer(serializers.ModelSerializer):
+    """树节点只保留展示及拖拽需要的字段。"""
     type = serializers.ReadOnlyField(default='element')
     key = serializers.SerializerMethodField()
     children = serializers.ListField(read_only=True, default=list)
 
-    class Meta(ElementListSerializer.Meta):
+    class Meta:
+        model = Element
         fields = (
-            'id', 'name', 'element_type', 'locator_strategy', 'locator_value',
-            'locator_options', 'page', 'group_id', 'validation_status', 'order',
-            'key', 'type', 'children',
+            'id', 'name', 'element_type', 'page', 'group_id', 'order', 'key', 'type', 'children',
         )
 
     def get_key(self, obj):
@@ -1029,9 +1038,11 @@ class TestCaseSerializer(serializers.ModelSerializer):
     class Meta:
         model = TestCase
         fields = [
-            'id', 'name', 'description', 'folder', 'project', 'project_name', 'status', 'priority',
+            'id', 'name', 'description', 'folder', 'project', 'project_name', 'status', 'priority', 'sort_order',
             'created_by', 'created_by_name', 'created_at', 'updated_at', 'steps', 'prerequisites', 'dependents'
         ]
+        # 保存后用于校验本地树的位置，序号仍由树的移动接口维护。
+        read_only_fields = ('sort_order',)
 
     def get_prerequisites(self, obj):
         from .prerequisites import prerequisites
@@ -1061,7 +1072,7 @@ class TestCaseListSerializer(serializers.ModelSerializer):
     class Meta:
         model = TestCase
         fields = [field for field in TestCaseSerializer.Meta.fields
-                  if field not in ('steps', 'prerequisites', 'dependents')] + ['steps_count']
+                  if field not in ('steps', 'prerequisites', 'dependents', 'sort_order')] + ['steps_count']
 
 
 class TestCaseDetailSerializer(TestCaseSerializer):

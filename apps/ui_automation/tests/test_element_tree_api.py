@@ -79,11 +79,48 @@ class ElementTreeApiTests(TestCase):
         self.assertEqual(set(response.data[0]), {'key', 'id', 'name', 'type', 'parent_group', 'order', 'children'})
         self.assertEqual(response.data[0]['children'], [{
             'key': f'element:{self.element.pk}', 'id': self.element.pk, 'name': 'Submit', 'type': 'element', 'element_type': 'BUTTON',
-            'locator_strategy': 'role', 'locator_value': 'button',
-            'locator_options': {'name': 'Submit', 'exact': True},
-            'validation_status': 'UNKNOWN', 'order': 2,
-            'group_id': self.group.pk, 'page': 'Product', 'children': [],
+            'order': 2, 'group_id': self.group.pk, 'page': 'Product', 'children': [],
         }])
+        element_sql = queries[1]['sql'].lower()
+        for name in ('locator_strategies', 'locator_value', 'locator_options'):
+            self.assertNotIn(name, element_sql)
+
+    def test_project_locators_are_flat_and_follow_project_permissions(self):
+        url = reverse('element-locators')
+        params = {'project': self.project.pk}
+        # 批量接口只查询定位器，并与树使用同一个元素 ID 关联。
+        with self.assertNumQueries(1):
+            response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, [{
+            'id': self.element.pk, 'locator_strategy': 'role', 'locator_strategy_id': self.strategy.pk,
+            'locator_value': 'button', 'locator_options': {'name': 'Submit', 'exact': True},
+            'locator_version': self.element.updated_at.isoformat(),
+        }])
+        self.assertEqual(self.client.get(url).status_code, 400)
+        self.client.force_authenticate(self.other_user)
+        self.assertEqual(self.client.get(url, params).data, [])
+        self.project.members.add(self.other_user)
+        self.assertEqual(self.client.get(url, params).data, response.data)
+        self.project.is_deleted = True
+        self.project.save(update_fields=['is_deleted'])
+        self.assertEqual(self.client.get(url, params).data, [])
+
+    def test_detail_only_omits_locator_fields_for_matching_version(self):
+        url = reverse('element-detail', args=[self.element.pk])
+        params = {'locator_version': self.element.updated_at.isoformat()}
+        detail = self.client.get(url, params).data
+        self.assertEqual(detail['name'], 'Submit')
+        self.assertEqual(detail['usage_count'], 2)
+        for field in ('locator_strategy', 'locator_strategy_id', 'locator_value', 'locator_options', 'all_locators'):
+            self.assertNotIn(field, detail)
+
+        # 进入页面后另一用户可能修改定位器，详情在同次请求中补齐最新字段。
+        self.element.locator_value = 'link'
+        self.element.save(update_fields=['locator_value', 'updated_at'])
+        detail = self.client.get(url, params).data
+        self.assertEqual(detail['locator_value'], 'link')
+        self.assertEqual(detail['locator_options'], {'name': 'Submit', 'exact': True})
 
     def test_tree_is_not_paginated_and_query_count_does_not_grow(self):
         Element.objects.bulk_create([
@@ -190,7 +227,8 @@ class ElementTreeApiTests(TestCase):
         element = nodes[f'element:{self.element.pk}']
         self.assertEqual(nodes[f'group:{target.pk}']['children'], [element])
         self.assertEqual(element['name'], 'Renamed')
-        self.assertEqual(element['locator_options'], {'name': 'Renamed', 'exact': True})
+        locators = self.client.get(reverse('element-locators'), {'project': self.project.pk}).data
+        self.assertEqual(locators[0]['locator_options'], {'name': 'Renamed', 'exact': True})
         self.assertEqual(self.client.delete(reverse('elementgroup-detail', args=[target.pk])).status_code, 204)
         nodes = self.nodes(self.client.get(self.url, {'project': self.project.pk}).data)
         self.assertNotIn(f'group:{target.pk}', nodes)

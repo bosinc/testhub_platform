@@ -85,6 +85,8 @@ class TestCaseTreeApiTests(TestCase):
         self.assertEqual(len(self.nodes(response.data)), 1031)
         self.assertEqual(len(queries), len(small_queries))
         self.assertEqual(len(queries), 2)
+        # 用例行在 Python 按目录排序，数据库不再对整个项目的用例做一次排序。
+        self.assertNotIn(' order by ', queries[1]['sql'].lower())
         for query in queries:
             # 允许步骤计数子查询，禁止读取步骤正文、描述和详情关联。
             sql = query['sql'].lower()
@@ -167,3 +169,18 @@ class TestCaseTreeApiTests(TestCase):
         self.assertNotIn(f'folder:{self.empty.pk}', nodes)
         self.assertIsNone(nodes[f'case:{self.case.pk}']['folder'])
         self.assertIn(nodes[f'case:{self.case.pk}'], tree)
+
+    def test_tree_order_for_local_updates_matches_save_response(self):
+        tree = self.client.get(self.url, {**self.params, 'include_sort_order': 1}).data
+        case = self.nodes(tree)[f'case:{self.case.pk}']
+        response = self.client.patch(reverse('testcase-detail', args=[self.case.pk]), {
+            'name': 'Renamed', 'priority': 'low', 'steps': [], 'sort_order': 1000,
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+        # 保存确认现有顺序，普通写入不能修改拖拽序号。
+        self.assertEqual(response.data['sort_order'], case['sort_order'])
+        updated_tree = self.client.get(self.url, {**self.params, 'include_sort_order': 1}).data
+        updated_case = self.nodes(updated_tree)[f'case:{self.case.pk}']
+        self.assertEqual(updated_case['sort_order'], case['sort_order'])
+        self.assertEqual(updated_case['name'], 'Renamed')
+        self.assertEqual(updated_case['steps_count'], len(response.data['steps']))

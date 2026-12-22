@@ -447,11 +447,8 @@ class ElementViewSet(viewsets.ModelViewSet):
         ).distinct()
         queryset = Element.objects.filter(project__in=accessible_projects).order_by('page', 'order', 'name', 'id')
         if self.action in ('tree', 'move_tree_node'):
-            # 树只读取展示、排序和步骤选取所需字段，不加载描述、引用统计或详情关联。
-            return queryset.select_related('locator_strategy').only(
-                'id', 'name', 'element_type', 'locator_strategy_id', 'locator_strategy__name',
-                'locator_value', 'locator_options', 'page', 'group_id', 'validation_status', 'order',
-            )
+            # 树的渲染与拖拽仅依赖节点字段，定位器在单独的请求中批量读取。
+            return queryset.only('id', 'name', 'element_type', 'page', 'group_id', 'order')
         if self.action == 'list':
             # 轻量响应只读取标量字段及定位策略，分页计数也无需关联步骤表聚合。
             return queryset.select_related('locator_strategy').only(
@@ -517,13 +514,31 @@ class ElementViewSet(viewsets.ModelViewSet):
         serializer = ScriptElementUsageSerializer(usages, many=True)
         return Response(serializer.data)
 
-    @action(detail=False, methods=['get'])
-    def tree(self, request):
-        """获取元素树形结构"""
+    def _get_tree_project_id(self, request):
         project_id = request.query_params.get('project', '')
         if not re.fullmatch(r'[0-9]{1,19}', project_id) or not 0 < int(project_id) <= 9223372036854775807:
             raise ValidationError({'project': '需要指定有效的项目ID'})
+        return int(project_id)
+
+    @action(detail=False, methods=['get'])
+    def tree(self, request):
+        """获取元素树形结构"""
+        project_id = self._get_tree_project_id(request)
         return Response(self._build_tree(project_id))
+
+    @action(detail=False, methods=['get'])
+    def locators(self, request):
+        """一次返回项目中的主定位器，由客户端按元素 ID 与树节点关联。"""
+        project_id = self._get_tree_project_id(request)
+        rows = self.get_queryset().filter(project_id=project_id).order_by('id').values(
+            'id', 'locator_strategy_id', 'locator_value', 'locator_options', 'updated_at',
+            locator_strategy_name=models.F('locator_strategy__name'),
+        )
+        return Response([{
+            'id': row['id'], 'locator_strategy': row['locator_strategy_name'],
+            'locator_strategy_id': row['locator_strategy_id'], 'locator_value': row['locator_value'],
+            'locator_options': row['locator_options'], 'locator_version': row['updated_at'].isoformat(),
+        } for row in rows])
 
     @action(detail=False, methods=['post'], url_path='tree/move')
     def move_tree_node(self, request):
@@ -2019,7 +2034,8 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             cases = cases.annotate(has_prerequisites=models.Exists(
                 TestCasePrerequisite.objects.filter(test_case_id=models.OuterRef('pk'))))
             extra_fields.append('has_prerequisites')
-        cases = cases.order_by('name', 'id').values(
+        # 组树时会对同级节点执行完整排序，清除用例查询的默认排序。
+        cases = cases.order_by().values(
             'id', 'name', 'folder_id', 'priority', 'status', 'steps_count',
             'created_by_id', 'created_by__username', 'sort_order', *extra_fields,
         )
@@ -2035,6 +2051,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             }
             (parent['children'] if parent else roots).append(node)
         # 目录与用例在同一个父节点下混排，保持两次轻量查询和原有响应字段。
+        include_sort_order = request.query_params.get('include_sort_order') == '1'
         pending = [roots]
         while pending:
             children = pending.pop()
@@ -2042,7 +2059,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 node['_sort_order'], 0 if node['type'] == 'folder' else 1, node['name'], node['id'],
             ))
             for node in children:
-                node.pop('_sort_order')
+                sort_order = node.pop('_sort_order')
+                if include_sort_order and node['type'] == 'testCase':
+                    node['sort_order'] = sort_order
                 if node.get('children'):
                     pending.append(node['children'])
         return Response(roots)

@@ -23,8 +23,18 @@ const hasWorkspaceProjectReference = (project) =>
   Object.prototype.hasOwnProperty.call(project || {}, 'workspace_project') ||
   Object.prototype.hasOwnProperty.call(project || {}, 'workspace_project_id')
 
+const getSavedProjectPreference = () => {
+  const saved = localStorage.getItem(getStorageKey())
+  if (!saved) return {}
+  try {
+    return JSON.parse(saved) || {}
+  } catch (error) {
+    return { workspaceProjectId: saved }
+  }
+}
+
 // 在不同业务模块之间通过统一项目ID保留最近选择；未关联统一项目时使用模块项目ID。
-export const rememberSelectedProject = (projectId, projects = []) => {
+export const rememberSelectedProject = (projectId, projects = [], module) => {
   const storageKey = getStorageKey()
   if (projectId === null || projectId === undefined || projectId === '') {
     localStorage.removeItem(storageKey)
@@ -38,20 +48,22 @@ export const rememberSelectedProject = (projectId, projects = []) => {
       ? { workspaceProjectId: String(workspaceProjectId) }
       : { legacyProjectName: selectedProject.name }
     : { workspaceProjectId: String(projectId) }
+  // 模块 ID 直接用于该模块的首屏请求，统一项目 ID 继续用于跨模块选择。
+  if (module && selectedProject) {
+    preference.module = module
+    preference.moduleProjectId = String(selectedProject.id)
+  }
   localStorage.setItem(storageKey, JSON.stringify(preference))
+}
+
+export const getRememberedModuleProjectId = module => {
+  const preference = getSavedProjectPreference()
+  return preference.module === module ? preference.moduleProjectId || null : null
 }
 
 // 优先恢复用户最近选择的项目；项目不在当前模块候选项中时沿用页面原有默认值。
 export const getPreferredProjectId = (projects = [], fallbackId = null) => {
-  const savedPreference = localStorage.getItem(getStorageKey())
-  if (!savedPreference) return fallbackId
-
-  let preference
-  try {
-    preference = JSON.parse(savedPreference)
-  } catch (error) {
-    preference = { workspaceProjectId: savedPreference }
-  }
+  const preference = getSavedProjectPreference()
 
   const linkedProject = preference.workspaceProjectId && projects.find(project =>
     String(getWorkspaceProjectId(project)) === preference.workspaceProjectId
@@ -70,10 +82,10 @@ export const getPreferredProjectId = (projects = [], fallbackId = null) => {
 }
 
 // 页面刚初始化时的空值不会覆盖之前记住的项目。
-export const useRememberedProject = (projectRef, projectsRef) => {
+export const useRememberedProject = (projectRef, projectsRef, module) => {
   watch(projectRef, projectId => {
     if (projectId !== null && projectId !== undefined && projectId !== '') {
-      rememberSelectedProject(projectId, projectsRef.value || [])
+      rememberSelectedProject(projectId, projectsRef.value || [], module)
     }
   })
 }

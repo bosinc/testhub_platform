@@ -211,7 +211,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, Edit, Delete, VideoPlay, CircleClose } from '@element-plus/icons-vue'
 import TestCaseSelector from '@/components/ui-automation/TestCaseSelector.vue'
 import {
-  getUiProjects,
+  getUiProjectOptions,
   getTestSuites,
   createTestSuite,
   updateTestSuite,
@@ -234,7 +234,7 @@ const router = useRouter()
 // 响应式数据
 const projects = ref([])
 const projectId = ref('')
-useRememberedProject(projectId, projects)
+useRememberedProject(projectId, projects, 'ui-automation')
 const suites = ref([])
 const loading = ref(true)
 let suiteListRequestId = 0
@@ -302,8 +302,7 @@ const currentRunningSuite = ref(null)
 // 加载项目列表
 const loadProjects = async () => {
   try {
-    const response = await getUiProjects({ page_size: 100 })
-    projects.value = response.data.results || response.data
+    projects.value = await getUiProjectOptions()
   } catch (error) {
     console.error('获取项目列表失败:', error)
     ElMessage.error(t('uiAutomation.project.messages.loadFailed'))

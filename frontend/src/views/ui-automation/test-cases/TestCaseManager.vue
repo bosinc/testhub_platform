@@ -3,7 +3,7 @@
     <div class="page-header">
       <h1 class="page-title">{{ t('uiAutomation.testCase.title') }}</h1>
       <div class="header-actions">
-        <el-select v-model="projectId" :placeholder="t('uiAutomation.project.selectProject')" class="project-selector" @change="onProjectChange">
+        <el-select v-model="projectId" :placeholder="t('uiAutomation.project.selectProject')" class="project-selector" @change="onProjectChange()">
           <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
         </el-select>
         <el-button :disabled="!projectId" @click="openStorageStateManager">
@@ -68,8 +68,8 @@
             </el-button>
         </div>
         <div v-if="showCaseFilters" class="case-filter-row">
-          <UserSelect v-model="caseFilters.created_by" :options="projectMembers" clearable :placeholder="t('uiAutomation.testCase.createdBy')" @change="onCaseFilterChange" />
-          <el-select v-model="caseFilters.priority" clearable :placeholder="t('uiAutomation.testCase.priority')" @change="onCaseFilterChange">
+          <UserSelect v-model="caseFilters.created_by" :options="projectMembers" clearable :placeholder="t('uiAutomation.testCase.createdBy')" />
+          <el-select v-model="caseFilters.priority" clearable :placeholder="t('uiAutomation.testCase.priority')">
             <el-option :label="t('uiAutomation.testCase.priorityHigh')" value="high" />
             <el-option :label="t('uiAutomation.testCase.priorityMedium')" value="medium" />
             <el-option :label="t('uiAutomation.testCase.priorityLow')" value="low" />
@@ -657,7 +657,8 @@ const router = useRouter()
 const leftPanelWidth = ref(350)
 
 import {
-  getUiProjects,
+  getUiProjectOptions,
+  invalidateUiProjectOptions,
   getUiProjectDetail,
   updateUiProject,
   getElements,
@@ -674,18 +675,20 @@ import {
   copyTestCase as copyTestCaseApi,
   getLocatorStrategies,
   getElementTree,
+  getProjectElementLocators,
   getStorageStates, createStorageState, createStorageStateFromContent, updateStorageState, deleteStorageState, downloadStorageState, updateStorageStateContent, linkFunctionalTestCase
 } from '@/api/ui_automation'
 import { getVariableFunctions } from '@/api/data-factory'
 
-import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
+import { getPreferredProjectId, getRememberedModuleProjectId, useRememberedProject } from '@/utils/projectSelection'
 import SortableResourceTree from '@/components/SortableResourceTree.vue'
 import { applyCaseTreeMove } from '@/utils/uiCaseTree.mjs'
 
 // 响应式数据
 const projects = ref([])
 const projectId = ref('')
-useRememberedProject(projectId, projects)
+useRememberedProject(projectId, projects, 'ui-automation')
+let initialTreeController = null
 let projectVariablesRequestId = 0
 // 以服务端树为唯一列表数据源，平铺视图仅用于目录选项和按 id 查找。
 const testCaseTreeData = ref([])
@@ -762,11 +765,12 @@ const showVariablesDialog = ref(false)
 const variableDraft = ref([])
 const savingVariables = ref(false)
 const availableElements = ref([])
-const elementsLoading = ref(false)
+const elementLibraryLoading = ref(false)
 const elementLibraryLoaded = ref(false)
 let elementLibraryRequestId = 0
 const elementSearchCache = new Set()
-const elementSearchInFlight = new Set()
+const elementSearchInFlight = reactive(new Set())
+const elementsLoading = computed(() => elementLibraryLoading.value || elementSearchInFlight.size > 0)
 const elementSearchTimers = new Map()
 const pages = ref([])
 const searchKeyword = ref('')
@@ -990,16 +994,19 @@ const parsedExecutionLogs = computed(() => {
 // 方法定义
 const loadProjects = async () => {
   try {
-    const response = await getUiProjects({ page_size: 100 })
-    projects.value = response.data.results || response.data
+    projects.value = await getUiProjectOptions()
+    return true
   } catch (error) {
     ElMessage.error('获取项目列表失败')
     console.error('获取项目列表失败:', error)
+    return false
   }
 }
 
+const requestTestCaseTree = (project, signal) => getTestCaseTree({ project, include_sort_order: 1 }, { signal })
+
 // 一个请求读取完整目录及用例树，项目切换或后续刷新会淘汰较早的响应。
-const loadTestCaseTree = async (project = projectId.value) => {
+const loadTestCaseTree = async (project = projectId.value, prefetchedTree = null) => {
   const requestId = ++testCaseTreeRequestId
   testCaseTreeLoading.value = Boolean(project)
   if (!project) {
@@ -1008,7 +1015,7 @@ const loadTestCaseTree = async (project = projectId.value) => {
   }
   try {
     // 始终缓存完整树，筛选仅在本地进行，清除筛选后不会拿残缺数据参与排序。
-    const { data } = await getTestCaseTree({ project })
+    const { data } = (prefetchedTree && await prefetchedTree) || await requestTestCaseTree(project)
     if (requestId !== testCaseTreeRequestId || String(projectId.value) !== String(project)) return
     testCaseTreeData.value = data
     const current = getTestCaseTreeNodes(data, 'testCase').find(node => node.id === selectedTestCase.value?.id)
@@ -1025,17 +1032,11 @@ const loadTestCaseTree = async (project = projectId.value) => {
 const resetCaseFilters = () => {
   caseFilters.created_by = ''
   caseFilters.priority = ''
-  loadTestCaseTree()
 }
 
 // 清空搜索词后仅重置本地筛选条件，避免重复请求用例树。
 const clearCaseSearch = () => {
   searchKeyword.value = ''
-}
-
-// 统一处理筛选变更，避免将 Element Plus change 事件参数误当成项目 ID。
-const onCaseFilterChange = () => {
-  loadTestCaseTree()
 }
 
 const onCreatorChange = creatorId => {
@@ -1201,39 +1202,42 @@ const moveTestCaseToFolder = async () => {
   }
 }
 
-const loadElements = async () => {
-  // 一个轻量树请求同时提供全部元素与页面选项，避免单页列表被误认为完整数据。
-  const requestId = ++elementLibraryRequestId
+const resetElementLibrary = project => {
   availableElements.value = []
   pages.value = []
-  elementsLoading.value = true
+  elementLibraryLoading.value = Boolean(project)
   elementLibraryLoaded.value = false
   elementSearchCache.clear()
   elementSearchInFlight.clear()
   elementSearchTimers.forEach(timer => clearTimeout(timer))
   elementSearchTimers.clear()
+  return ++elementLibraryRequestId
+}
 
-  if (!projectId.value) {
-    elementsLoading.value = false
-    return
+const loadElements = async (project, requestId) => {
+  const isCurrent = () => requestId === elementLibraryRequestId && String(projectId.value) === project
+  // 页面选项可先回显，元素候选只有在拿到对应的定位器后才进入选择器。
+  const treeRequest = getElementTree({ project }).then(({ data }) => {
+    if (isCurrent()) pages.value = buildElementPageOptions(data)
+    return getElementLibraryNodes(data, 'element')
+  })
+  try {
+    const [elements, { data }] = await Promise.all([treeRequest, getProjectElementLocators(project)])
+    if (!isCurrent()) return
+    const locatorsById = new Map(data.map(locator => [locator.id, locator]))
+    const completeElements = []
+    for (const element of elements) {
+      const locator = locatorsById.get(element.id)
+      if (locator) completeElements.push({ ...element, ...locator })
+    }
+    mergeAvailableElements(completeElements)
+    // 两次请求之间新增的元素可能缺少定位器，保留分页搜索作为回退。
+    elementLibraryLoaded.value = completeElements.length === elements.length
+  } catch (error) {
+    if (isCurrent()) console.error('获取元素库失败:', error)
+  } finally {
+    if (isCurrent()) elementLibraryLoading.value = false
   }
-
-  const project = projectId.value
-  const request = getElementTree({ project })
-    .then(({ data }) => {
-      if (requestId !== elementLibraryRequestId || String(projectId.value) !== String(project)) return
-      mergeAvailableElements(getElementLibraryNodes(data, 'element'))
-      pages.value = buildElementPageOptions(data)
-      elementLibraryLoaded.value = true
-    })
-    .catch(error => {
-      if (requestId !== elementLibraryRequestId) return
-      console.error('获取元素列表失败:', error)
-    })
-    .finally(() => {
-      if (requestId === elementLibraryRequestId) elementsLoading.value = false
-    })
-  return request
 }
 
 const mergeAvailableElements = (elements = []) => {
@@ -1246,8 +1250,8 @@ const elementSearchKey = (step, keyword = '') => `${step.element_group_id ?? ''}
 
 const fetchElementsForStep = async (step, keyword = '') => {
   if (!projectId.value) return
-  // 全量缓存完成后由 Element Plus 在本地过滤，避免打开选择器再次请求后端。
-  if (elementLibraryLoaded.value) return
+  // 批量请求进行中或已有完整候选时，打开选择器不再发起请求。
+  if (elementLibraryLoading.value || elementLibraryLoaded.value) return
   const project = projectId.value
   const requestId = elementLibraryRequestId
   const normalizedKeyword = String(keyword || '').trim()
@@ -1255,7 +1259,6 @@ const fetchElementsForStep = async (step, keyword = '') => {
   if (elementSearchCache.has(cacheKey) || elementSearchInFlight.has(cacheKey)) return
 
   elementSearchInFlight.add(cacheKey)
-  elementsLoading.value = true
   try {
     const response = await getElements({
       project,
@@ -1264,7 +1267,7 @@ const fetchElementsForStep = async (step, keyword = '') => {
       search: normalizedKeyword || undefined,
       page_size: 50
     })
-    // 完整树加载完成或项目变化后，旧的兜底搜索不能覆盖当前元素库。
+    // 项目变化后，旧的兜底搜索不能覆盖当前元素库。
     if (requestId !== elementLibraryRequestId || project !== projectId.value || elementLibraryLoaded.value) return
     mergeAvailableElements(response.data.results || response.data)
     elementSearchCache.add(cacheKey)
@@ -1272,10 +1275,7 @@ const fetchElementsForStep = async (step, keyword = '') => {
     if (requestId !== elementLibraryRequestId) return
     console.error('按需获取元素失败:', error)
   } finally {
-    if (requestId === elementLibraryRequestId) {
-      elementSearchInFlight.delete(cacheKey)
-      elementsLoading.value = false
-    }
+    if (requestId === elementLibraryRequestId) elementSearchInFlight.delete(cacheKey)
   }
 }
 
@@ -1297,7 +1297,7 @@ const searchElementsForStep = ({ step, keyword }) => {
   elementSearchTimers.set(timerKey, timer)
 }
 
-const onProjectChange = async () => {
+const onProjectChange = async (prefetchedTree = null) => {
   treeProjectGeneration += 1
   treeMoveLoading.value = false
   testCaseDetailRequestId += 1
@@ -1305,16 +1305,16 @@ const onProjectChange = async () => {
   selectedTestCase.value = null
   currentSteps.value = []
   const requestedProjectId = String(projectId.value || '')
+  const elementRequestId = resetElementLibrary(requestedProjectId)
   const variablesRequestId = ++projectVariablesRequestId
   projectVariablesLoading.value = Boolean(requestedProjectId)
   testCaseTreeData.value = []
   testCaseTreeLoading.value = Boolean(requestedProjectId)
   currentVariables.value = []
+  projectMembers.value = []
   executionResult.value = null
 
-  // 元素库在后台加载；用例列表和页面树无需等待全量元素响应。
-  loadElements()
-  const treeRequest = loadTestCaseTree(requestedProjectId)
+  const treeRequest = loadTestCaseTree(requestedProjectId, prefetchedTree)
 
   if (requestedProjectId) {
     getUiProjectDetail(requestedProjectId)
@@ -1326,24 +1326,48 @@ const onProjectChange = async () => {
           projectMembers.value = [...new Map([...owner, ...members].map(member => [String(member.id), member])).values()]
         }
       })
-      .catch(error => console.error('获取项目变量失败:', error))
+      .catch(async error => {
+        if (variablesRequestId !== projectVariablesRequestId) return
+        const status = error.response?.status
+        if (status !== 403 && status !== 404) {
+          console.error('获取项目变量失败:', error)
+          return
+        }
+        // 选择器数据仍在有效期内时，项目也可能已删除或失去访问权限。
+        invalidateUiProjectOptions()
+        const loaded = await loadProjects()
+        if (!loaded || variablesRequestId !== projectVariablesRequestId) return
+        if (projects.value.some(project => String(project.id) === requestedProjectId)) return
+        projectId.value = getPreferredProjectId(projects.value, projects.value[0]?.id ?? '')
+        await onProjectChange()
+      })
       .finally(() => {
         if (variablesRequestId === projectVariablesRequestId) projectVariablesLoading.value = false
       })
   }
   void loadStorageStates()
   await treeRequest
+  // 首屏用例树先完成，再后台加载步骤编辑器的页面与定位器。
+  if (requestedProjectId && elementRequestId === elementLibraryRequestId) {
+    void loadElements(requestedProjectId, elementRequestId)
+  }
 }
 
 const loadStorageStates = async () => {
   // 项目切换后刷新可用登录态，保证选择器和管理列表使用同一数据源。
-  if (!projectId.value) { storageStates.value = []; storageStateTotal.value = 0; return }
+  if (!projectId.value) { storageStates.value = []; storageStateTotal.value = 0; loadingStorageStates.value = false; return }
+  const generation = treeProjectGeneration
   loadingStorageStates.value = true
   try {
     const response = await getStorageStates({ project: projectId.value, page_size: 200 })
+    if (generation !== treeProjectGeneration) return
     storageStates.value = response.data.results || response.data
     storageStateTotal.value = response.data.count ?? storageStates.value.length
-  } catch { storageStates.value = []; storageStateTotal.value = 0 } finally { loadingStorageStates.value = false }
+  } catch {
+    if (generation === treeProjectGeneration) { storageStates.value = []; storageStateTotal.value = 0 }
+  } finally {
+    if (generation === treeProjectGeneration) loadingStorageStates.value = false
+  }
 }
 const openStorageStateManager = () => { showStorageStateDialog.value = true; void loadStorageStates() }
 const formatStorageSize = size => size < 1024 ? `${size} B` : `${(size / 1024).toFixed(1)} KB`
@@ -1588,17 +1612,42 @@ const confirmCaseAction = async message => {
   }
 }
 
+const syncSavedCaseTree = async saved => {
+  const node = testCases.value.find(item => item.id === saved.id)
+  // 同级旧数据可能共用序号，此时改名后的顺序由服务端确认。
+  const needsReorder = node && node.name !== saved.name && testCases.value.some(item =>
+    item.id !== node.id && item.folder === node.folder && item.sort_order === node.sort_order
+  )
+  if (testCaseTreeLoading.value || !node || node.folder !== saved.folder ||
+      node.sort_order !== saved.sort_order || needsReorder) {
+    await loadTestCaseTree(saved.project)
+    return
+  }
+  Object.assign(node, {
+    name: saved.name,
+    priority: saved.priority,
+    status: saved.status,
+    created_by: saved.created_by,
+    created_by_name: saved.created_by_name,
+    steps_count: saved.steps.length
+  })
+}
+
 const saveTestCase = async () => {
   if (!selectedTestCase.value || treeMoveLoading.value || savingTestCase.value) return
 
   savingTestCase.value = true
   try {
     const caseId = selectedTestCase.value.id
+    const generation = treeProjectGeneration
+    const detailRequestId = testCaseDetailRequestId
+    const isSelected = () => generation === treeProjectGeneration && detailRequestId === testCaseDetailRequestId &&
+      selectedTestCase.value?.id === caseId
     const updateData = casePayload()
     if (JSON.stringify(updateData.steps) !== JSON.stringify(savedCase.value?.steps)) {
       // 编辑期间可能新增主用例，确认前再读取一次最新引用关系。
       const { data } = await getTestCaseDetail(caseId)
-      if (selectedTestCase.value?.id !== caseId) return
+      if (!isSelected()) return
       const affected = data.dependents || []
       selectedTestCase.value.dependents = affected
       if (affected.length && !await confirmCaseAction(t('uiAutomation.testCase.prerequisite.impact', {
@@ -1607,17 +1656,18 @@ const saveTestCase = async () => {
     }
 
     // 保存响应已包含最新步骤 ID 和元素定位信息，直接用于回显。
-    if (selectedTestCase.value?.id !== caseId) return
+    if (!isSelected()) return
     const { data: savedTestCase } = await updateTestCase(caseId, updateData)
-    if (selectedTestCase.value?.id !== caseId) return
-    currentSteps.value = hydrateTestCaseSteps(savedTestCase.steps || [])
-    ElMessage.success(t('uiAutomation.testCase.save.success'))
+    if (generation !== treeProjectGeneration) return
+    if (isSelected()) {
+      currentSteps.value = hydrateTestCaseSteps(savedTestCase.steps || [])
+      // 合并保存结果以保留详情中的正式用例关联。
+      selectedTestCase.value = { ...selectedTestCase.value, ...savedTestCase }
+      rememberSavedCase()
+    }
 
-    // 保存响应不含关联功能用例和统一项目字段，合并以保留详情中的关联信息。
-    selectedTestCase.value = { ...selectedTestCase.value, ...savedTestCase }
-    rememberSavedCase()
-    // 树摘要及步骤数由服务端重新生成，详情继续独立保留供编辑使用。
-    await loadTestCaseTree()
+    ElMessage.success(t('uiAutomation.testCase.save.success'))
+    await syncSavedCaseTree(savedTestCase)
   } catch (error) {
     const data = error.response?.data
     const reason = data?.prerequisite_case_ids || data?.steps || data?.variables || data?.detail
@@ -1641,7 +1691,14 @@ const onRemoteFinished = event => {
   remoteCaseFinished(event.data.session)
 }
 window.addEventListener('message', onRemoteFinished)
-onBeforeUnmount(() => window.removeEventListener('message', onRemoteFinished))
+onBeforeUnmount(() => {
+  initialTreeController?.abort()
+  treeProjectGeneration += 1
+  testCaseTreeRequestId += 1
+  projectVariablesRequestId += 1
+  resetElementLibrary('')
+  window.removeEventListener('message', onRemoteFinished)
+})
 
 const runTestCase = async (testCase) => {
   if (JSON.stringify(casePayload()) !== JSON.stringify(savedCase.value) &&
@@ -1984,6 +2041,7 @@ const saveTestCaseForm = async () => {
   }
 
   try {
+    const generation = treeProjectGeneration
     const data = {
       name: testCaseForm.name,
       description: testCaseForm.description,
@@ -1994,22 +2052,27 @@ const saveTestCaseForm = async () => {
 
     let savedAutomationCaseId = editingTestCase.value?.id
     if (editingTestCase.value) {
-      // 编辑现有用例
-      await updateTestCase(editingTestCase.value.id, data)
+      const { data: saved } = await updateTestCase(editingTestCase.value.id, data)
+      if (generation !== treeProjectGeneration) return
       ElMessage.success(t('uiAutomation.testCase.update.success'))
 
-      if (selectedTestCase.value?.id === editingTestCase.value.id) {
-        selectedTestCase.value = { ...selectedTestCase.value, ...data }
-        Object.assign(savedCase.value, { name: data.name, description: data.description, priority: data.priority })
+      if (selectedTestCase.value?.id === saved.id) {
+        // 仅合并表单提交的字段，保留右侧尚未保存的步骤。
+        const { name, description, priority, folder } = saved
+        Object.assign(selectedTestCase.value, { name, description, priority, folder })
+        Object.assign(savedCase.value, { name, description, priority })
       }
+      await syncSavedCaseTree(saved)
     } else {
       // 创建新用例
       const response = await createTestCase(data)
+      if (generation !== treeProjectGeneration) return
       savedAutomationCaseId = response.data.id
       ElMessage.success(t('uiAutomation.testCase.create.success'))
+      await loadTestCaseTree()
     }
 
-    await loadTestCaseTree()
+    if (generation !== treeProjectGeneration) return
     const formalCaseId = route.query.automation_for_test_case_id
     if (formalCaseId && savedAutomationCaseId) {
       try {
@@ -2107,12 +2170,22 @@ onMounted(async () => {
   // 登录后预加载可选远程能力，不阻塞用例列表。
   void loadUiRemoteCapabilities()
   console.log('TestCaseManager onMounted 开始执行...')
-  await loadProjects()
+  const generation = treeProjectGeneration
+  const formalCaseId = route.query.automation_for_test_case_id
+  const linkedCaseId = route.query.test_case_id
+  const projectListRequest = loadProjects()
+  // 仅使用该模块记录的项目 ID，并等待选项确认后再显示树数据。
+  const rememberedProjectId = !formalCaseId && !linkedCaseId ? getRememberedModuleProjectId('ui-automation') : null
+  if (rememberedProjectId) initialTreeController = new AbortController()
+  const prefetchedTree = rememberedProjectId
+    ? requestTestCaseTree(rememberedProjectId, initialTreeController.signal).catch(() => null)
+    : null
+  await projectListRequest
+  if (generation !== treeProjectGeneration) return
   // 变量函数仅供编辑器辅助使用，不应阻塞用例树首屏加载。
   void loadVariableFunctions()
   if (!projects.value.length) testCaseTreeLoading.value = false
 
-  const formalCaseId = route.query.automation_for_test_case_id
   if (formalCaseId) {
     const workspaceProjectId = route.query.workspace_project_id
     const linkedProject = projects.value.find(project =>
@@ -2131,7 +2204,6 @@ onMounted(async () => {
     return
   }
 
-  const linkedCaseId = route.query.test_case_id
   if (linkedCaseId) {
     try {
       const response = await getTestCaseDetail(linkedCaseId)
@@ -2157,10 +2229,13 @@ onMounted(async () => {
     }
   }
 
-  if (projects.value.length > 0) {
-    projectId.value = getPreferredProjectId(projects.value, projects.value[0].id)
-    await onProjectChange()
-  }
+  const rememberedProject = projects.value.find(project => String(project.id) === rememberedProjectId)
+  const preferredProjectId = rememberedProject?.id ?? getPreferredProjectId(projects.value, projects.value[0]?.id ?? '')
+  if (!rememberedProject) initialTreeController?.abort()
+  if (!preferredProjectId) return
+  projectId.value = preferredProjectId
+  await onProjectChange(rememberedProject ? prefetchedTree : null)
+  initialTreeController = null
 })
 </script>
 

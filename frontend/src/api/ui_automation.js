@@ -1,4 +1,5 @@
-import request from '@/utils/api'
+import request, { fetchAllPages } from '@/utils/api'
+import { useUserStore } from '@/stores/user'
 
 // 仪表盘相关API
 export function getDashboardStats() {
@@ -19,13 +20,49 @@ export function getUiProjects(params) {
   })
 }
 
+const PROJECT_OPTIONS_MAX_AGE = 60_000
+let projectOptions = null
+
+export function invalidateUiProjectOptions() {
+  projectOptions = null
+}
+
+export function invalidateUiProjectOptionsOnSuccess(response) {
+  invalidateUiProjectOptions()
+  return response
+}
+
+// 项目选择器共用同一登录用户的完整列表和进行中的请求。
+export function getUiProjectOptions() {
+  const userStore = useUserStore()
+  const userId = userStore.user?.id
+  if (userId == null) return fetchAllPages(getUiProjects)
+  if (projectOptions?.userId === userId && projectOptions.expiresAt > Date.now()) {
+    return projectOptions.promise
+  }
+
+  const entry = { userId, expiresAt: Infinity }
+  entry.promise = fetchAllPages(getUiProjects).then(projects => {
+    if (userStore.user?.id !== userId) return []
+    // 写入完成后作废旧响应；等待中的选择器改用同一份新列表。
+    if (projectOptions !== entry) return getUiProjectOptions()
+    entry.expiresAt = Date.now() + PROJECT_OPTIONS_MAX_AGE
+    return projects
+  }, error => {
+    if (projectOptions === entry) invalidateUiProjectOptions()
+    throw error
+  })
+  projectOptions = entry
+  return entry.promise
+}
+
 // 创建UI项目
 export function createUiProject(data) {
   return request({
     url: '/ui-automation/projects/',
     method: 'post',
     data
-  })
+  }).then(invalidateUiProjectOptionsOnSuccess)
 }
 
 // 获取UI项目详情
@@ -42,7 +79,7 @@ export function updateUiProject(id, data) {
     url: `/ui-automation/projects/${id}/`,
     method: 'patch',
     data
-  })
+  }).then(invalidateUiProjectOptionsOnSuccess)
 }
 
 // 删除UI项目
@@ -50,7 +87,7 @@ export function deleteUiProject(id) {
   return request({
     url: `/ui-automation/projects/${id}/`,
     method: 'delete'
-  })
+  }).then(invalidateUiProjectOptionsOnSuccess)
 }
 
 // 定位策略相关API
@@ -94,10 +131,11 @@ export function createElement(data) {
 }
 
 // 获取UI元素详情
-export function getElementDetail(id) {
+export function getElementDetail(id, params) {
   return request({
     url: `/ui-automation/elements/${id}/`,
-    method: 'get'
+    method: 'get',
+    params
   })
 }
 
@@ -570,6 +608,15 @@ export function getElementTree(params) {
   })
 }
 
+// 进入页面后按项目一次加载主定位器，调用方负责当前页面的数据生命周期。
+export function getProjectElementLocators(project) {
+  return request({
+    url: '/ui-automation/elements/locators/',
+    method: 'get',
+    params: { project }
+  })
+}
+
 // 以节点 key 和相对位置移动页面或元素，由服务端同步归属和顺序。
 export function moveElementTreeNode(data) {
   return request({
@@ -780,11 +827,12 @@ export function getTestCases(params) {
 }
 
 // 获取用例树
-export function getTestCaseTree(params) {
+export function getTestCaseTree(params, { signal } = {}) {
   return request({
     url: '/ui-automation/test-cases/tree/',
     method: 'get',
-    params
+    params,
+    signal
   })
 }
 

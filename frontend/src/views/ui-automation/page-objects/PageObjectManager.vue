@@ -316,7 +316,7 @@ import {
 } from '@element-plus/icons-vue'
 
 import {
-  getUiProjects,
+  getUiProjectOptions,
   getPageObjects,
   createPageObject,
   updatePageObject,
@@ -335,7 +335,7 @@ const leftPanelWidth = ref(350)
 // 响应式数据
 const projects = ref([])
 const projectId = ref('')
-useRememberedProject(projectId, projects)
+useRememberedProject(projectId, projects, 'ui-automation')
 const pageObjects = ref([])
 // 各列表只等待自己的接口，请求序号防止快速切换后旧响应覆盖当前内容。
 const pageObjectsLoading = ref(true)
@@ -420,8 +420,7 @@ const filteredElements = computed(() => {
 // 方法定义
 const loadProjects = async () => {
   try {
-    const response = await getUiProjects({ page_size: 100 })
-    projects.value = response.data.results || response.data
+    projects.value = await getUiProjectOptions()
   } catch (error) {
     ElMessage.error(t('uiAutomation.pageObject.messages.loadProjectsFailed'))
     console.error('获取项目列表失败:', error)
