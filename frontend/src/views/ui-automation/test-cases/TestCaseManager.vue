@@ -262,7 +262,7 @@
                 {{ t('uiAutomation.testCase.saveTestCase') }}
               </el-button>
               <el-button size="default" v-if="executionResult" @click="toggleView">
-                <el-icon><component :is="showSteps ? 'View' : 'Edit'" /></el-icon>
+                <el-icon><component :is="showSteps ? View : Edit" /></el-icon>
                 {{ showSteps ? t('uiAutomation.testCase.viewResult') : t('uiAutomation.testCase.editSteps') }}
               </el-button>
               <el-button

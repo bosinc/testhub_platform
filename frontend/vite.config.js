@@ -1,10 +1,46 @@
-import { defineConfig } from 'vite'
+import { defineConfig, normalizePath } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import Components from 'unplugin-vue-components/vite'
+import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import { resolve } from 'path'
+
+const appStylesEntry = normalizePath(resolve(__dirname, 'src/assets/css/appStyles.js'))
 
 export default defineConfig({
   envDir: resolve(__dirname, '..'),
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    // 只为模板实际使用的 Element Plus 组件引入实现和样式。
+    Components({
+      dirs: [],
+      dts: false,
+      resolvers: [ElementPlusResolver({ importStyle: 'css', directives: false })],
+    }),
+    {
+      name: 'preload-app-styles',
+      transformIndexHtml: {
+        order: 'post',
+        handler(_, { bundle }) {
+          if (!bundle) return
+          const styleEntry = Object.values(bundle).find(chunk => chunk.type === 'chunk' && chunk.facadeModuleId === appStylesEntry)
+          if (!styleEntry) return
+          // 与入口脚本并行下载 CSS，但让浏览器先绘制 HTML 骨架。
+          return [
+            {
+              tag: 'link',
+              attrs: { rel: 'modulepreload', href: `/${styleEntry.fileName}`, crossorigin: true },
+              injectTo: 'head',
+            },
+            ...Array.from(styleEntry.viteMetadata.importedCss, file => ({
+              tag: 'link',
+              attrs: { rel: 'preload', as: 'style', href: `/${file}`, crossorigin: true },
+              injectTo: 'head',
+            })),
+          ]
+        },
+      },
+    },
+  ],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),

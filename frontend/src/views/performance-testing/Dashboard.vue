@@ -85,7 +85,7 @@
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import { Odometer, Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { getPerfProjects, getPerfDashboard, getPerfRequestStats } from '@/api/performance-testing'

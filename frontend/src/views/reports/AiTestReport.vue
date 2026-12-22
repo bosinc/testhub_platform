@@ -147,7 +147,7 @@ import { ref, reactive, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Collection, Document, CircleCheck, Warning, Download } from '@element-plus/icons-vue'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import api from '@/utils/api'
 
 const { t } = useI18n()

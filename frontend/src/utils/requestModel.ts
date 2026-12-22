@@ -1,5 +1,3 @@
-import * as curlconverter from 'curlconverter'
-
 export interface RequestModel {
   method: string
   baseURL: string
@@ -52,7 +50,9 @@ export interface Auth {
 export class RequestModelParser {
   static async parseCurl(curlCommand: string): Promise<RequestModel> {
     try {
-      const harData = curlconverter.toHarString(curlCommand)
+      // cURL 解析器会初始化 WASM，仅在导入命令时加载。
+      const { toHarString } = await import('curlconverter')
+      const harData = toHarString(curlCommand)
       const har = JSON.parse(harData)
       
       if (!har.log || !har.log.entries || har.log.entries.length === 0) {

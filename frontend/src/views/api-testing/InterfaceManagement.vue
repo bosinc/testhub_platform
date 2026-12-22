@@ -493,7 +493,7 @@
           <el-button v-else type="primary" :loading="importLoading" :disabled="!selectedImportIds.length" @click="submitBatchImport">{{ $t('apiTesting.interface.importBatch.importSelected') }}</el-button>
         </template>
         <template v-else>
-          <el-button @click="parseAndImportCurl">{{ $t('apiTesting.requestEditor.preview') }}</el-button>
+          <el-button :loading="curlImportPanelRef?.parsing" @click="parseAndImportCurl">{{ $t('apiTesting.requestEditor.preview') }}</el-button>
           <el-button v-if="curlPreview" type="primary" :loading="curlImporting" @click="applyCurlPreview">{{ $t('apiTesting.interface.parseAndImport') }}</el-button>
         </template>
       </template>
@@ -1378,6 +1378,7 @@ const exportRequest = async () => {
   } catch (error) { ElMessage.error(requestErrorMessage(error) || t('apiTesting.interface.exportFailed')) }
 }
 
+let codeGeneration = 0
 const generateCode = async (language) => {
   if (!selectedRequest.value) return
 
@@ -1386,6 +1387,8 @@ const generateCode = async (language) => {
     return
   }
 
+  // WASM 首次加载期间切换语言时，只显示最后一次生成的结果。
+  const generation = ++codeGeneration
   try {
     // 更新语言选择器的值
     codeLanguage.value = language
@@ -1393,9 +1396,11 @@ const generateCode = async (language) => {
     const requestModel = await codegenRequestModel()
     if (!requestModel) return
     const code = await CodeGenerator.generateCode(requestModel, language)
+    if (generation !== codeGeneration) return
     generatedCode.value = code
     showCodeGenerateDialog.value = true
   } catch (error) {
+    if (generation !== codeGeneration) return
     ElMessage.error(requestErrorMessage(error) || t('apiTesting.interface.codeGenerationFailed'))
     console.error('生成代码失败:', error)
   }

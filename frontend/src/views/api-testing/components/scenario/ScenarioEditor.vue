@@ -338,7 +338,7 @@
       />
       <template #footer>
         <el-button @click="curlVisible = false">{{ $t('apiTesting.common.cancel') }}</el-button>
-        <el-button :disabled="!curlCommand.trim()" @click="parseCurl">{{ $t('apiTesting.scenarioEditor.parse') }}</el-button>
+        <el-button :disabled="!curlCommand.trim()" :loading="curlImportPanelRef?.parsing" @click="parseCurl">{{ $t('apiTesting.scenarioEditor.parse') }}</el-button>
         <el-button type="primary" :disabled="!curlPreview" @click="confirmCurlImport">
           {{ $t('apiTesting.scenarioEditor.import') }}
         </el-button>

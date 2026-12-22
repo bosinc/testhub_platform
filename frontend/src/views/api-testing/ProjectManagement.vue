@@ -232,6 +232,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox, ElDescriptions, ElDescriptionsItem } from 'element-plus'
+import 'element-plus/es/components/descriptions/style/css'
 import { useI18n } from 'vue-i18n'
 import { Delete, Edit, Plus, Search, View } from '@element-plus/icons-vue'
 import api from '@/utils/api'

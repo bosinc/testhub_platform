@@ -4,7 +4,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 
 const props = defineProps({
   height: { type: Number, default: 320 },

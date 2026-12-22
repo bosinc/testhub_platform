@@ -16,13 +16,111 @@
     <meta property="og:image:width" content="310" />
     <meta property="og:image:height" content="300" />
     <meta property="og:image:alt" content="TestHub logo" />
-    <!-- Grafana 真实字族配对：Poppins(display) / Inter(body) -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Poppins:wght@500;600&display=swap" rel="stylesheet" />
+    <style>
+      /* 首次绘制只依赖 HTML，应用样式和路由就绪后再替换骨架。 */
+      .app-startup {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        grid-template: var(--startup-header, 60px) 1fr / 144px minmax(0, 1fr);
+        grid-template-areas: "sidebar header" "sidebar content";
+        background: #f5f5f5;
+      }
+
+      .app-startup-sidebar {
+        grid-area: sidebar;
+        background: linear-gradient(#fff 0 var(--startup-header, 60px), #001529 var(--startup-header, 60px));
+      }
+
+      .app-startup-header {
+        grid-area: header;
+        border-bottom: 1px solid #e8e8e8;
+        background: #fff;
+      }
+
+      .app-startup-content {
+        grid-area: content;
+        margin: 16px;
+        border-radius: 8px;
+        background: #fff;
+        min-width: 0;
+        overflow: hidden;
+      }
+
+      .app-startup-content::before {
+        content: "";
+        display: block;
+        width: min(28%, 200px);
+        height: 16px;
+        margin: 20px;
+        border-radius: 4px;
+        background: #e7ebf0;
+      }
+
+      .app-startup-content::after {
+        content: "";
+        display: block;
+        height: 162px;
+        margin: 24px 20px;
+        background: repeating-linear-gradient(#f3f5f8 0 1px, transparent 1px 40px);
+      }
+
+      .app-startup[data-view="home"] {
+        grid-template: auto / min(90%, 1160px);
+        grid-template-areas: "content";
+        place-content: center;
+        background: linear-gradient(135deg, #f5f7fa, #c3cfe2);
+      }
+
+      .app-startup[data-view="home"] .app-startup-content { margin: 0; background: #ffffffe6; }
+      .app-startup[data-view="home"] .app-startup-sidebar,
+      .app-startup[data-view="home"] .app-startup-header,
+      .app-startup[data-view="login"] .app-startup-header { display: none; }
+
+      .app-startup[data-view="login"] {
+        grid-template: 1fr / minmax(0, 1fr) min(50%, 500px);
+        grid-template-areas: "sidebar content";
+        background: #fff;
+      }
+
+      .app-startup[data-view="login"] .app-startup-sidebar { background: linear-gradient(135deg, #667eea, #764ba2); }
+      .app-startup[data-view="login"] .app-startup-content { align-self: center; margin: 10%; }
+
+      @media (max-width: 1366px) { .app-startup { --startup-header: 56px; } }
+      @media (max-width: 1024px) { .app-startup { --startup-header: 52px; } }
+      @media (max-width: 768px) {
+        .app-startup[data-view="workspace"] {
+          --startup-header: 50px;
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-areas: "header" "content";
+        }
+        .app-startup[data-view="workspace"] .app-startup-sidebar { display: none; }
+        .app-startup[data-view="login"] {
+          grid-template: 1fr 1fr / minmax(0, 1fr);
+          grid-template-areas: "sidebar" "content";
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="app-startup" data-view="home" aria-hidden="true">
+        <div class="app-startup-sidebar"></div>
+        <div class="app-startup-header"></div>
+        <div class="app-startup-content"></div>
+      </div>
+    </div>
+    <script>
+      // 只决定骨架外观，实际页面访问仍由应用的认证和路由处理。
+      const path = location.pathname.replace(/\/+$/, '').toLowerCase()
+      const hasAuthCode = new URLSearchParams(location.search).has('code')
+      let hasSession = false
+      try { hasSession = Boolean(localStorage.getItem('access_token')) } catch {}
+      const standalone = !path || ['/home', '/data-factory', '/ai-generation/assistant'].includes(path)
+        || path.startsWith('/ui-automation/remote/')
+      document.querySelector('.app-startup').dataset.view = path === '/login' || (!hasSession && !hasAuthCode)
+        ? 'login' : standalone ? 'home' : 'workspace'
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

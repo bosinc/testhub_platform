@@ -92,7 +92,7 @@
         </el-form>
       </el-tab-pane>
       <template v-if="draft.request_type !== 'WEBSOCKET'">
-        <el-tab-pane v-for="script in scripts" :key="script.stage" :label="scriptStageLabel(t, script.stage)" :name="script.stage">
+        <el-tab-pane v-for="script in scripts" :key="script.stage" :label="scriptStageLabel(t, script.stage)" :name="script.stage" lazy>
           <template #label><CountedTabLabel :label="scriptStageLabel(t, script.stage)" :count="tabCounts[script.stage]" /></template>
           <ScriptEditor v-model="draft.scripts[script.stage]" :language="draft.script_language" fill-height>
             <template #toolbar>

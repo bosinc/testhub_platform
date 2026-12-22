@@ -17,5 +17,6 @@
 </template>
 
 <script setup>
+import { Plus } from '@element-plus/icons-vue'
 // 测试套件列表组件
 </script>

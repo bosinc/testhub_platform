@@ -164,6 +164,7 @@ import ScriptExecutionDetails from '@/components/api-testing/ScriptExecutionDeta
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElScrollbar } from 'element-plus'
+import 'element-plus/es/components/scrollbar/style/css'
 import { ArrowDown, ArrowUp, BottomLeft, BottomRight, Coin, Connection, Document, Folder, Link, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import ResponseViewer from '@/components/api-testing/ResponseViewer.vue'
 import DatabaseStepDebugResult from '@/components/api-testing/DatabaseStepDebugResult.vue'

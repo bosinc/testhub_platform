@@ -198,10 +198,6 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } 
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
-import 'monaco-editor/esm/vs/basic-languages/python/python.contribution'
-import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution'
-import 'monaco-editor/esm/vs/editor/browser/widget/codeEditor/editor.css'
 import {
   Search, Plus, View, Document, Check, Delete, Operation, Folder, VideoPlay
 } from '@element-plus/icons-vue'
@@ -254,7 +250,7 @@ const rightActiveTab = ref('logs')
 
 // Monaco编辑器实例
 const codeEditor = ref(null)
-let editorInstance = null
+let monaco, editorInstance = null
 let syncingEditor = false
 
 const currentScript = computed(() => projectId.value && scriptContent.value.trim() ? {
@@ -280,7 +276,8 @@ const syncEditorValue = value => {
   updateCursorPosition()
 }
 
-const createCodeEditor = () => {
+const createCodeEditor = async () => {
+  monaco = await import('@/utils/monaco')
   if (!codeEditor.value) return
   editorInstance = monaco.editor.create(codeEditor.value, {
     value: scriptContent.value,
@@ -660,8 +657,7 @@ watch(scriptLanguage, (newLang) => {
 
 // 组件挂载
 onMounted(async () => {
-  createCodeEditor()
-  await loadProjects()
+  await Promise.all([createCodeEditor(), loadProjects()])
 
   if (route.query.scriptId) {
     try {

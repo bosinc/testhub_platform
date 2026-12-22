@@ -95,7 +95,7 @@
 <script setup>
 import { ref, reactive, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import { Delete, Plus, TrendCharts } from '@element-plus/icons-vue'
 import { computeLoadProfilePoints, computeAxisBounds } from './loadProfile.js'
 

@@ -31,9 +31,9 @@
               <el-icon><Document /></el-icon>
               <span>{{ $t('menu.testCases') }}</span>
             </el-menu-item>
-            <el-menu-item index="/ai-generation/versions">
-              <el-icon><Flag /></el-icon>
-              <span>{{ $t('menu.versionManagement') }}</span>
+            <el-menu-item index="/ai-generation/executions">
+              <el-icon><VideoPlay /></el-icon>
+              <span>{{ $t('menu.testPlan') }}</span>
             </el-menu-item>
             <el-sub-menu index="reviews">
               <template #title>
@@ -43,11 +43,11 @@
               <el-menu-item index="/ai-generation/reviews">{{ $t('menu.reviewList') }}</el-menu-item>
               <el-menu-item index="/ai-generation/review-templates">{{ $t('menu.reviewTemplates') }}</el-menu-item>
             </el-sub-menu>
-
-            <el-menu-item index="/ai-generation/executions">
-              <el-icon><VideoPlay /></el-icon>
-              <span>{{ $t('menu.testPlan') }}</span>
+            <el-menu-item index="/ai-generation/versions">
+              <el-icon><Flag /></el-icon>
+              <span>{{ $t('menu.versionManagement') }}</span>
             </el-menu-item>
+
             <el-menu-item index="/ai-generation/reports">
               <el-icon><DataAnalysis /></el-icon>
               <span>{{ $t('menu.testReport') }}</span>

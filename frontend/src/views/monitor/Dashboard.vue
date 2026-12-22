@@ -115,7 +115,7 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import {
   Odometer, Refresh, CircleCheck, CircleClose, Warning, DataAnalysis, Bell
 } from '@element-plus/icons-vue'

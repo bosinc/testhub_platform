@@ -63,6 +63,8 @@
 <script setup>
 import { computed } from 'vue'
 import { ElCollapse, ElCollapseItem } from 'element-plus'
+import 'element-plus/es/components/collapse/style/css'
+import 'element-plus/es/components/collapse-item/style/css'
 import { executionErrorSummary, executionStatusLabel, executionStatusType, scriptStageLabel } from '@/utils/scriptPresentation'
 
 const props = defineProps({

@@ -252,9 +252,6 @@ import {
   getTestCaseTree
 } from '@/api/ui_automation'
 import StructuredStepEditor from '@/components/ui-automation/StructuredStepEditor.vue'
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
-import 'monaco-editor/esm/vs/basic-languages/python/python.contribution'
-import 'monaco-editor/esm/vs/editor/browser/widget/codeEditor/editor.css'
 import RecordingWizard from './RecordingWizard.vue'
 import ScriptReplayDialog from './ScriptReplayDialog.vue'
 import ScriptHistoryDialog from './ScriptHistoryDialog.vue'
@@ -601,9 +598,10 @@ const editScript = async (script) => {
 }
 
 // 创建代码编辑器实例；代码变更只标记为待反解析，不自动覆盖左侧步骤。
-const createMonaco = () => {
-  if (!monacoHost.value || codeEditor) return
-  codeEditor = monaco.editor.create(monacoHost.value, {
+const createMonaco = async () => {
+  const { editor } = await import('@/utils/monaco')
+  if (!showEditDialog.value || !monacoHost.value || codeEditor) return
+  codeEditor = editor.create(monacoHost.value, {
     value: editingScript.value?.content || '', language: 'python', theme: 'vs-dark', automaticLayout: true,
     minimap: { enabled: false }, fontSize: 13, lineHeight: 20, tabSize: 4, wordWrap: 'on', scrollBeyondLastLine: false
   })

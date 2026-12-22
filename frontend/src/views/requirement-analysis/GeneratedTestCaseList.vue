@@ -22,7 +22,7 @@
           <!-- 图标已在 main.js 全局注册，这里用字符串名引用即可 -->
           <el-button
             class="filter-refresh-btn"
-            icon="Refresh"
+            :icon="Refresh"
             :loading="isLoading"
             @click="loadTasks">
             {{ $t('generatedTestCases.refresh') }}
@@ -31,7 +31,7 @@
             v-if="selectedTasks.length > 0"
             class="filter-delete-btn"
             type="danger"
-            icon="Delete"
+            :icon="Delete"
             :loading="isDeleting"
             @click="batchDeleteTasks">
             <span v-if="isDeleting">{{ $t('generatedTestCases.deleting') }}</span>
@@ -384,10 +384,12 @@ import { countTestCases } from '@/utils/testCaseParser'
 import { normalizeSteps, parseStepPairs } from '@/utils/testcaseSteps'
 import TestCaseStepEditor from '@/components/testcases/TestCaseStepEditor.vue'
 import { ElMessage } from 'element-plus'
+import { Delete, Refresh } from '@element-plus/icons-vue'
 
 export default {
   name: 'GeneratedTestCaseList',
   components: { TestCaseStepEditor },
+  setup: () => ({ Delete, Refresh }),
   data() {
     return {
       isLoading: false,

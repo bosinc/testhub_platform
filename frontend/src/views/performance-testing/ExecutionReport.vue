@@ -371,7 +371,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, Refresh, Link, Download, Share, DocumentCopy, CircleCheck, CircleClose, MagicStick, Loading } from '@element-plus/icons-vue'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import { marked } from 'marked'
 
 import MetricCards from './components/MetricCards.vue'

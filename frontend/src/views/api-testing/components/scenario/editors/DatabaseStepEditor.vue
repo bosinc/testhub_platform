@@ -111,13 +111,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Connection, MagicStick, VideoPlay } from '@element-plus/icons-vue'
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
-import 'monaco-editor/esm/vs/editor/browser/widget/codeEditor/editor.css'
-import 'monaco-editor/esm/vs/base/browser/ui/codicons/codiconStyles'
-import 'monaco-editor/esm/vs/editor/contrib/contextmenu/browser/contextmenu'
-import 'monaco-editor/esm/vs/editor/contrib/clipboard/browser/clipboard'
-import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController'
-import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution'
 import EditableStepTitle from './EditableStepTitle.vue'
 import VariableExtractorEditor from '@/components/api-testing/VariableExtractorEditor.vue'
 import VariableFunctionPicker from '@/components/api-testing/VariableFunctionPicker.vue'
@@ -184,9 +177,10 @@ function chooseConnection(value) {
   })
 }
 
-function createEditor() {
+async function createEditor() {
+  const { editor: monacoEditor } = await import('@/utils/monaco')
   if (!editorHost.value || editor) return
-  editor = monaco.editor.create(editorHost.value, {
+  editor = monacoEditor.create(editorHost.value, {
     value: props.node.config?.sql || '',
     language: 'sql',
     automaticLayout: true,
@@ -259,7 +253,7 @@ watch(() => props.node.config?.sql, value => {
 })
 
 onMounted(() => {
-  nextTick(createEditor)
+  return nextTick(createEditor)
 })
 
 onBeforeUnmount(() => {

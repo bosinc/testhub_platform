@@ -28,12 +28,6 @@
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
-import 'monaco-editor/esm/vs/editor/browser/widget/codeEditor/editor.css'
-import 'monaco-editor/esm/vs/basic-languages/python/python.contribution'
-import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution'
-import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController'
-import 'monaco-editor/esm/vs/editor/contrib/placeholderText/browser/placeholderText.contribution'
 import { DEFAULT_SCRIPT_LANGUAGE } from '@/utils/scriptLanguages'
 
 const props = defineProps({
@@ -58,10 +52,12 @@ const snippets = [
   { key: 'unsetVariable', code: 'ctx.variables.unset("variable_name")\n' },
   { key: 'hasVariable', code: 'exists = ctx.variables.has("variable_name")\n' }
 ]
-let editor, completion
+let monaco, editor, completion
 // Highlight registered Monaco languages and display unknown source as plain text.
 const editorLanguage = language => monaco.languages.getLanguages().some(item => item.id === language) ? language : 'plaintext'
-onMounted(() => {
+onMounted(async () => {
+  monaco = await import('@/utils/monaco')
+  if (!host.value) return
   editor = monaco.editor.create(host.value, { value: props.modelValue, language: editorLanguage(props.language),
     readOnly: props.readonly, automaticLayout: true, minimap: { enabled: false }, fontSize: 13,
     scrollBeyondLastLine: false, tabSize: 4, placeholder: t('apiTesting.script.placeholder') })

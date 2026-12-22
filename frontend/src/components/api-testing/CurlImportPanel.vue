@@ -19,7 +19,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { RequestModelParser } from '@/utils/requestModel'
@@ -37,36 +37,58 @@ const { t } = useI18n()
 
 const command = ref(props.modelValue)
 const preview = ref(null)
+const parsing = ref(false)
+let parseVersion = 0
+
+function clearPreview() {
+  if (preview.value) {
+    preview.value = null
+    emit('parsed', null)
+  }
+}
 
 watch(() => props.modelValue, value => {
   if (value !== command.value) command.value = value
 })
-watch(command, value => emit('update:modelValue', value))
+watch(command, value => {
+  parseVersion += 1
+  clearPreview()
+  emit('update:modelValue', value)
+})
+onBeforeUnmount(() => { parseVersion += 1 })
 
 async function parse() {
+  if (parsing.value) return null
   if (!command.value.trim()) {
     ElMessage.warning(t('apiTesting.interface.curlRequired'))
     return null
   }
+  // 首次解析会加载 WASM，忽略输入更新或弹窗关闭后返回的解析结果。
+  const version = ++parseVersion
+  clearPreview()
+  parsing.value = true
   try {
     const model = await RequestModelParser.parseCurl(command.value)
+    if (version !== parseVersion) return null
     preview.value = { model, draft: curlModelToDraft(model) }
     emit('parsed', preview.value)
     return preview.value
   } catch (error) {
-    preview.value = null
+    if (version !== parseVersion) return null
     emit('error', error)
     ElMessage.error(t('apiTesting.interface.curlParseFailed'))
     return null
+  } finally {
+    parsing.value = false
   }
 }
 
 function reset() {
   command.value = ''
-  preview.value = null
+  clearPreview()
 }
 
-defineExpose({ parse, reset, preview })
+defineExpose({ parse, reset, preview, parsing })
 </script>
 
 <style scoped>

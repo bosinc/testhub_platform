@@ -90,7 +90,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Refresh } from '@element-plus/icons-vue'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import dayjs from 'dayjs'
 import { exportDefectReport, getDefectSummary, getDefectTrend } from '@/api/defects'
 import {

@@ -1,5 +1,4 @@
 import { RequestModelParser, type RequestModel } from './requestModel'
-import * as curlconverter from 'curlconverter'
 
 export interface CodeTemplate {
   language: string
@@ -114,6 +113,8 @@ export class CodeGenerator {
     const mappedLanguage = this.languageMap[language] || language
 
     try {
+      // 直接输出 cURL 不需要加载 WASM，转换成其他语言时才加载。
+      const curlconverter = await import('curlconverter')
       switch (mappedLanguage) {
         case 'javascript':
           return curlconverter.toJavaScript(curlCommand)

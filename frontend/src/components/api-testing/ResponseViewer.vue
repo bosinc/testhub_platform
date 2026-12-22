@@ -82,14 +82,6 @@ import CountedTabLabel from './CountedTabLabel.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
-// 按需引入 Monaco 的基础样式、图标字体和折叠贡献模块，确保折叠按钮正常显示。
-import 'monaco-editor/esm/vs/editor/browser/widget/codeEditor/editor.css'
-import 'monaco-editor/esm/vs/base/browser/ui/codicons/codiconStyles'
-import 'monaco-editor/esm/vs/editor/contrib/folding/browser/folding'
-import 'monaco-editor/esm/vs/language/json/monaco.contribution'
-import 'monaco-editor/esm/vs/editor/contrib/contextmenu/browser/contextmenu'
-import 'monaco-editor/esm/vs/editor/contrib/clipboard/browser/clipboard'
 
 const props = defineProps({
   response: { type: Object, default: null },
@@ -270,9 +262,13 @@ async function copyTextToClipboard(text, successMessage = t('apiTesting.interfac
     ElMessage.success(successMessage)
   } catch { ElMessage.error(t('apiTesting.interface.copyFailed')) }
 }
-function createResponseEditor() {
-  if (!responseEditorHost.value || responseEditor || unmounted) return
-  responseEditor = monaco.editor.create(responseEditorHost.value, {
+async function createResponseEditor() {
+  const host = responseEditorHost.value
+  if (!host || responseEditor || unmounted) return
+  const { editor } = await import('@/utils/monaco')
+  // 响应区被切换或销毁时，忽略尚在加载的编辑器。
+  if (unmounted || responseEditorHost.value !== host || responseEditor) return
+  responseEditor = editor.create(host, {
     value: responseBody.value, language: 'json', theme: 'vs', readOnly: true, automaticLayout: true,
     minimap: { enabled: false }, folding: true, showFoldingControls: 'mouseover', lineNumbers: 'on', scrollBeyondLastLine: false,
     wordWrap: 'on', wrappingStrategy: 'advanced', scrollbar: { horizontal: 'hidden', horizontalScrollbarSize: 0 },
@@ -305,8 +301,8 @@ watch([responseBody, responseEditorHost], async () => {
   await nextTick()
   if (unmounted) return
   if (!props.response || !responseEditorHost.value) { disposeResponseEditor(); return }
-  createResponseEditor()
-  if (responseEditor.getValue() !== responseBody.value) responseEditor.setValue(responseBody.value)
+  await createResponseEditor()
+  if (responseEditor && responseEditor.getValue() !== responseBody.value) responseEditor.setValue(responseBody.value)
 }, { immediate: true })
 function formatResponse() {
   try { formattedBody.value = JSON.stringify(JSON.parse(responseBody.value), null, 2); ElMessage.success(t('apiTesting.interface.formatSucceeded')) }
