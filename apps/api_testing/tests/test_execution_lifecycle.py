@@ -176,8 +176,15 @@ class ExecutionRecordTests(TestCase):
         full = self.client.get(url)
         self.assertEqual(full.status_code, 200)
         self.assertEqual(len(full.data['steps']), 2)
+        self.assertNotIn('request_data', full.data['steps'][0])
+        self.assertNotIn('output', full.data['steps'][0])
         self.assertEqual(full.data['conclusion'], 'PASSED')
         self.assertEqual(full.data['summary']['passed_steps'], 2)
+
+        detail = self.client.get(f'{url}{full.data["steps"][0]["sequence"]}/')
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn('request_data', detail.data)
+        self.assertIn('output', detail.data)
 
         incremental = self.client.get(url, {'after_sequence': 1})
         self.assertEqual(len(incremental.data['steps']), 1)

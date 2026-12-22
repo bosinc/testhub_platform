@@ -56,6 +56,7 @@
             :key="viewedExecutionId || 'empty-execution'"
             :execution="execution"
             :steps="resultSteps"
+            :load-step-detail="loadStepDetail"
           />
         </div>
       </div>
@@ -368,7 +369,7 @@ import {
 import {
   cancelExecution, deleteScenarioExecution, executeScenarioCase, getAllApiCollections, getAllApiRequests,
   getAllDatabaseConnections, getApiRequest,
-  getExecutionSteps, getScenarioCaseExecutions, getScenarioCaseDetail,
+  getExecutionStepDetail, getExecutionSteps, getScenarioCaseExecutions, getScenarioCaseDetail,
   getScenarioDefinition, patchScenarioCase, saveScenarioDefinition, saveScenarioStep
 } from '@/api/api-testing'
 import AddStepMenu from './AddStepMenu.vue'
@@ -1469,6 +1470,13 @@ async function loadExecutionDetail(id) {
   } catch (error) {
     ElMessage.error(errorMessage(error))
   }
+}
+
+// 执行树只保留轻量步骤摘要，打开抽屉时按序号读取完整详情。
+async function loadStepDetail(sequence) {
+  if (!viewedExecutionId.value) return null
+  const { data } = await getExecutionStepDetail(viewedExecutionId.value, sequence)
+  return data
 }
 
 function historyStatusType(item) {

@@ -155,6 +155,7 @@
                     v-else-if="scenarioDetails[scenario.id]?.data"
                     :execution="toPanelExecution(scenario, scenarioDetails[scenario.id].data)"
                     :steps="scenarioDetails[scenario.id].data.steps || []"
+                    :load-step-detail="sequence => loadScenarioStepDetail(scenario.id, sequence)"
                     :show-execution-error="false"
                     scroll-with-page
                   />
@@ -178,7 +179,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
-import { getApiSuiteExecution, getExecutionSteps } from '@/api/api-testing'
+import { getApiSuiteExecution, getExecutionStepDetail, getExecutionSteps } from '@/api/api-testing'
 import StepResultPanel from './components/scenario/StepResultPanel.vue'
 
 const { t } = useI18n()
@@ -272,6 +273,12 @@ const loadScenarioDetail = async (scenario) => {
     scenarioDetails.value[scenario.id] = { loading: false, failed: true, data: null }
     console.error('加载场景步骤明细失败:', error)
   }
+}
+
+// 报告首屏只加载步骤摘要，抽屉打开后再读取当前步骤的完整内容。
+const loadScenarioStepDetail = async (executionId, sequence) => {
+  const { data } = await getExecutionStepDetail(executionId, sequence)
+  return data
 }
 
 const handleScenarioExpand = (row, expandedRows) => {

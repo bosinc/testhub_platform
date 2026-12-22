@@ -73,7 +73,12 @@
           <el-descriptions-item :label="$t('apiTesting.scenarioExecutions.scenarioCase')">{{ detailExecution.scenario_case_name || '-' }}</el-descriptions-item>
           <el-descriptions-item :label="$t('apiTesting.common.status')">{{ getStatusText(detailExecution) }}</el-descriptions-item>
         </el-descriptions>
-        <StepResultPanel class="detail-panel" :execution="stepSummary" :steps="steps" />
+        <StepResultPanel
+          class="detail-panel"
+          :execution="stepSummary"
+          :steps="steps"
+          :load-step-detail="loadStepDetail"
+        />
       </div>
     </el-dialog>
   </div>
@@ -83,7 +88,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
-import { getExecutionSteps, getScenarioCaseExecutions } from '@/api/api-testing.js'
+import { getExecutionStepDetail, getExecutionSteps, getScenarioCaseExecutions } from '@/api/api-testing.js'
 import StepResultPanel from './components/scenario/StepResultPanel.vue'
 
 const route = useRoute()
@@ -111,6 +116,13 @@ const stepSummary = computed(() => {
     total: detailExecution.value.total_requests
   }
 })
+
+// 步骤列表使用摘要数据，详情抽屉按当前序号单独读取完整记录。
+const loadStepDetail = async (sequence) => {
+  if (!detailExecution.value?.id) return null
+  const { data } = await getExecutionStepDetail(detailExecution.value.id, sequence)
+  return data
+}
 
 const loadExecutions = async () => {
   loading.value = true

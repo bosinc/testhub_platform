@@ -420,6 +420,14 @@ export function getExecutionSteps(id, params = {}) {
   })
 }
 
+// 按需读取单个步骤的完整请求、响应和执行日志。
+export function getExecutionStepDetail(executionId, sequence) {
+  return request({
+    url: `/api-testing/executions/${executionId}/steps/${sequence}/`,
+    method: 'get'
+  })
+}
+
 // 请求取消执行
 export function cancelExecution(id) {
   return request({

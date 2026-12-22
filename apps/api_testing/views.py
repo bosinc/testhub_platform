@@ -40,7 +40,7 @@ from .serializers import (
     ApiCollectionTreeSerializer, ApiRequestTreeSerializer,
     EnvironmentSerializer, RequestHistorySerializer, ScenarioCaseSerializer,
     ScenarioCaseFolderSerializer, TestExecutionSerializer,
-    StepExecutionSerializer, UserSerializer,
+    StepExecutionSerializer, StepExecutionSummarySerializer, UserSerializer,
     ScheduledTaskSerializer, TaskExecutionLogSerializer,
     NotificationLogSerializer, TaskNotificationSettingSerializer,
     NotificationLogDetailSerializer,
@@ -1280,9 +1280,13 @@ class TestExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewS
 
     @action(detail=True, methods=['get'], url_path='steps')
     def steps(self, request, pk=None):
-        """Incrementally read step results; ``after_sequence`` is the cursor."""
+        """Read lightweight step rows; ``after_sequence`` remains the polling cursor."""
         execution = self.get_object()
-        queryset = execution.step_executions.order_by('sequence')
+        # 列表只读取树结构和状态字段，详情 JSON 在单步接口中按需加载。
+        queryset = execution.step_executions.defer(
+            'request_data', 'response_data', 'assertion_results',
+            'extraction_results', 'logs', 'output',
+        ).order_by('sequence')
         after = request.query_params.get('after_sequence')
         if after not in (None, ''):
             try:
@@ -1301,8 +1305,18 @@ class TestExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewS
             'cancel_requested': execution.cancel_requested,
             # 包含执行前失败原因及脚本等非 HTTP 步骤的计数。
             'summary': execution.results if isinstance(execution.results, dict) else {},
-            'steps': StepExecutionSerializer(queryset, many=True).data,
+            'steps': StepExecutionSummarySerializer(queryset, many=True).data,
         })
+
+    @action(detail=True, methods=['get'], url_path=r'steps/(?P<sequence>[0-9]+)')
+    def step_detail(self, request, pk=None, sequence=None):
+        """Load one complete step record after the user opens its detail drawer."""
+        execution = self.get_object()
+        step = get_object_or_404(
+            execution.step_executions,
+            sequence=int(sequence),
+        )
+        return Response(StepExecutionSerializer(step).data)
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):

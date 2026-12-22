@@ -108,7 +108,14 @@
           </div>
         </template>
         <template v-if="selectedStep">
-          <div class="result-detail-content">
+          <div v-loading="detailLoading" class="result-detail-content">
+            <el-alert
+              v-if="detailError"
+              type="error"
+              :closable="false"
+              :title="detailError"
+              class="result-detail-error"
+            />
             <ResponseViewer
               v-if="selectedStep.type_snapshot === 'http'"
               class="execution-response-viewer"
@@ -167,7 +174,9 @@ const props = defineProps({
   scrollWithPage: Boolean,
   // 报告页通过步骤详情查看失败原因，可隐藏统计栏下方的重复摘要。
   showExecutionError: { type: Boolean, default: true },
-  steps: { type: Array, default: () => [] }
+  steps: { type: Array, default: () => [] },
+  // 大型执行记录只在打开步骤详情时读取完整 JSON。
+  loadStepDetail: { type: Function, default: null }
 })
 const { t } = useI18n()
 const expanded = ref(new Set())
@@ -176,6 +185,22 @@ const expansionInitialized = ref(false)
 const selectedSequence = ref(null)
 const detailVisible = ref(false)
 const activeFilter = ref('all')
+const stepDetails = ref(new Map())
+const detailLoading = ref(false)
+const detailError = ref('')
+let detailRequestToken = 0
+
+// 同一个面板切换到另一条执行记录时，不能复用上一条记录的详情缓存。
+watch(() => props.steps[0]?.execution, executionId => {
+  if (executionId == null) return
+  const cachedExecutionId = stepDetails.value.get('__execution__')
+  if (cachedExecutionId != null && String(cachedExecutionId) !== String(executionId)) {
+    stepDetails.value = new Map()
+  }
+  const next = new Map(stepDetails.value)
+  next.set('__execution__', executionId)
+  stepDetails.value = next
+}, { immediate: true })
 
 const resultFilters = computed(() => {
   const rows = props.steps
@@ -308,7 +333,12 @@ function childIterationPaths(node, parentPath) {
   })
 }
 
-const selectedStep = computed(() => props.steps.find(step => step.sequence === selectedSequence.value) || null)
+const selectedStep = computed(() => {
+  const step = props.steps.find(item => item.sequence === selectedSequence.value) || null
+  if (!step) return null
+  const detail = stepDetails.value.get(step.sequence)
+  return detail ? { ...step, ...detail } : step
+})
 const drawerTitle = computed(() => selectedStep.value
   ? displayName(selectedStep.value)
   : t('apiTesting.scenarioEditor.resultTitle'))
@@ -392,14 +422,44 @@ function canExpand(item) {
     && (item.node.children.length || item.node.instances.length > 1)
 }
 
-function selectResult(row) {
-  selectedSequence.value = row.sequence
-  detailVisible.value = true
+function hasStepDetails(row) {
+  return Boolean(row && Object.hasOwn(row, 'request_data') && Object.hasOwn(row, 'output'))
 }
 
-function navigateResult(offset) {
+async function ensureStepDetail(row) {
+  if (!row || hasStepDetails(row) || !props.loadStepDetail || stepDetails.value.has(row.sequence)) return
+  const requestToken = ++detailRequestToken
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const detail = await props.loadStepDetail(row.sequence)
+    if (detail) {
+      const next = new Map(stepDetails.value)
+      next.set(row.sequence, detail)
+      stepDetails.value = next
+    }
+  } catch (error) {
+    if (requestToken === detailRequestToken) {
+      detailError.value = error?.response?.data?.detail || '加载步骤详情失败'
+    }
+  } finally {
+    if (requestToken === detailRequestToken) detailLoading.value = false
+  }
+}
+
+async function selectResult(row) {
+  detailRequestToken += 1
+  selectedSequence.value = row.sequence
+  detailVisible.value = true
+  detailError.value = ''
+  await ensureStepDetail(row)
+}
+
+async function navigateResult(offset) {
   const target = detailRows.value[detailIndex.value + offset]
-  if (target) selectedSequence.value = target.row.sequence
+  if (!target) return
+  selectedSequence.value = target.row.sequence
+  await ensureStepDetail(target.row)
 }
 
 function iconFor(row) {
@@ -451,11 +511,14 @@ function iterationLabelFromPath(path) {
 }
 
 function rowSummary(row) {
-  const output = row.output || {}
+  const summary = row.summary || {}
+  const output = row.output || summary
+  const requestData = row.request_data || {}
+  const responseData = row.response_data || {}
   if (row.type_snapshot === 'http') {
-    const method = row.request_data?.method || ''
-    const url = row.request_data?.url || ''
-    const statusCode = row.response_data?.status_code
+    const method = requestData.method || summary.method || ''
+    const url = requestData.url || summary.url || ''
+    const statusCode = responseData.status_code ?? summary.status_code
     return [method, url, statusCode ? `${statusCode}` : ''].filter(Boolean).join(' ')
   }
   if (row.type_snapshot === 'condition') return conditionSummary(output)
@@ -466,9 +529,9 @@ function rowSummary(row) {
   if (row.type_snapshot === 'for') return String(output.count ?? '')
   if (row.type_snapshot === 'wait') return `${output.duration_ms ?? 0} ms`
   if (row.type_snapshot === 'database') {
-    const connection = row.request_data?.connection?.name || ''
-    const sql = String(row.request_data?.sql || '').split('\n')[0]
-    const result = row.response_data || {}
+    const connection = requestData.connection?.name || summary.connection_name || ''
+    const sql = String(requestData.sql || summary.sql || '').split('\n')[0]
+    const result = responseData
     const total = result.total_row_count ?? (result.truncated ? null : output.row_count)
     let counts = ''
     if (result.columns?.length) {
@@ -481,8 +544,8 @@ function rowSummary(row) {
     return [connection, sql, counts].filter(Boolean).join(' · ')
   }
   if (row.type_snapshot === 'script') {
-    const language = row.request_data?.language || ''
-    const firstLine = String(row.request_data?.code || '').split('\n').find(line => line.trim()) || ''
+    const language = requestData.language || summary.language || ''
+    const firstLine = String(requestData.code || summary.code_preview || '').split('\n').find(line => line.trim()) || ''
     return [language, firstLine.trim()].filter(Boolean).join(' · ')
   }
   if (row.type_snapshot === 'group') return ''

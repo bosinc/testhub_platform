@@ -573,6 +573,19 @@ class StepExecutionSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class StepExecutionSummarySerializer(serializers.ModelSerializer):
+    """Lightweight step row used by execution trees before a detail is opened."""
+
+    class Meta:
+        model = StepExecution
+        fields = [
+            'id', 'execution', 'step_id_snapshot', 'name_snapshot', 'type_snapshot',
+            'invocation_id', 'parent_invocation_id', 'iteration_path', 'sequence',
+            'status', 'started_at', 'finished_at', 'error',
+        ]
+        read_only_fields = fields
+
+
 class ScheduledTaskSerializer(serializers.ModelSerializer):
     """定时任务序列化器"""
     created_by = UserSerializer(read_only=True)
