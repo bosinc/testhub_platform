@@ -151,6 +151,8 @@ venv\Scripts\activate
 source venv/bin/activate
 
 pip install -r requirements.txt
+# 按需启用 AI 智能模式、AI 评测师和智能评分器
+pip install -r requirements-optional.txt
 ```
 
 3. **配置环境变量**
@@ -219,6 +221,9 @@ npm run build      # 生产构建
 `SECRET_KEY`、`DB_PASSWORD`，并按实际访问地址配置允许的主机和来源。
 Docker 镜像会在同一个容器内运行 Nginx、Daphne、Django-Q2、调度器、MySQL 和
 Redis：
+
+默认不安装 AI、Allure 和 OCR 可选依赖。需要启用对应功能时，在 `.env` 设置
+`OPTIONAL_FEATURES=ai,allure,ocr`，按需保留其中的功能名即可。
 
 ```bash
 docker compose --env-file .env -f docker/docker-compose.yml up -d --build

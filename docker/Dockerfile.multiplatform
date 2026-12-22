@@ -1,12 +1,17 @@
 # syntax=docker/dockerfile:1
 # 一个最终镜像 / 一个容器：MySQL 8.4、Redis、Nginx、Daphne、Django-Q2、调度器。
 # Node 阶段只编译前端，不输出独立前端镜像。
+ARG OPTIONAL_FEATURES=
 FROM node:22-alpine AS frontend-builder
+ARG OPTIONAL_FEATURES
 WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+RUN optional_features="$(printf '%s' "$OPTIONAL_FEATURES" | tr -d '[:space:]')" \
+    && vite_install_ai=false \
+    && if printf ',%s,' "$optional_features" | grep -q ',ai,'; then vite_install_ai=true; fi \
+    && VITE_INSTALL_AI="$vite_install_ai" npm run build
 
 # The worker filesystem starts from a clean Python image, before app files and dependencies.
 FROM python:3.12-slim-bookworm AS script-base
@@ -15,8 +20,8 @@ FROM script-base
 ARG TARGETARCH
 ARG MYSQL_VERSION=8.4.9
 # EasyOCR/torch 保留可选安装；Airtest 图像识别仍可用。
-# 需要文字识别时 --build-arg INSTALL_OCR=true，实际内存取决于模型和输入。
-ARG INSTALL_OCR=false
+# 可选功能使用逗号分隔，例如 OPTIONAL_FEATURES=ai,allure,ocr。
+ARG OPTIONAL_FEATURES=
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -55,14 +60,23 @@ RUN case "$TARGETARCH" in \
     && rm /tmp/mysql.tar.xz \
     && /opt/mysql/bin/mysqld --version
 
-COPY requirements.txt ./
+COPY requirements.txt requirements-optional.txt ./
 # Airtest 元数据包含 Windows 依赖，Linux 单独安装所需依赖。
 # OpenCV 统一使用 requirements 中的 headless；EasyOCR 同样依赖此发行包。
 RUN sed -e '/^airtest==/d' -e '/^easyocr==/d' requirements.txt > /tmp/requirements-linux.txt \
     && pip install -r /tmp/requirements-linux.txt \
        'Jinja2>=2.8' 'mss==6.1.0' 'facebook-wda==1.5.0' filelock ffmpeg-python tidevice \
     && pip install --no-deps airtest==1.4.3 \
-    && if [ "$INSTALL_OCR" = "true" ]; then \
+    && optional_features="$(printf '%s' "$OPTIONAL_FEATURES" | tr -d '[:space:]')" \
+    && if printf ',%s,' "$optional_features" | grep -q ',ai,'; then \
+         grep -v -E '^allure-' requirements-optional.txt > /tmp/requirements-ai.txt \
+         && pip install -r /tmp/requirements-ai.txt ; \
+       fi \
+    && if printf ',%s,' "$optional_features" | grep -q ',allure,'; then \
+         grep -E '^allure-' requirements-optional.txt > /tmp/requirements-allure.txt \
+         && pip install -r /tmp/requirements-allure.txt ; \
+       fi \
+    && if printf ',%s,' "$optional_features" | grep -q ',ocr,'; then \
          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchvision==0.21.0 \
          && pip install easyocr==1.7.2 ; \
        fi \
@@ -73,7 +87,9 @@ RUN python -c "from importlib.metadata import distributions; variants = {d.metad
 
 COPY . .
 COPY --from=script-base / /opt/testhub-script-root/
-RUN mkdir /opt/testhub-script-root/worker \
+RUN optional_features="$(printf '%s' "$OPTIONAL_FEATURES" | tr -d '[:space:]')" \
+    && if ! printf ',%s,' "$optional_features" | grep -q ',allure,'; then rm -rf /app/allure; fi \
+    && mkdir /opt/testhub-script-root/worker \
     && cp /app/apps/api_testing/scripts/worker.py /app/apps/api_testing/scripts/context.py \
        /app/apps/api_testing/scripts/contract.py /opt/testhub-script-root/worker/ \
     && cc -Wall -Wextra -Werror -O2 -shared -fPIC /app/docker/script-seccomp.c \
@@ -84,8 +100,10 @@ COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY docker/mysql-lowmem.cnf /etc/mysql/testhub-lowmem.cnf
 RUN mkdir -p /app/logs /app/media /app/static_files /app/perf_workspace /var/lib/mysql /var/lib/redis /run/mysqld \
     && chown -R mysql:mysql /var/lib/mysql /run/mysqld \
-    && sed -i 's/\r$//' /app/allure/bin/allure \
-    && chmod +x /app/allure/bin/allure
+    && if [ -f /app/allure/bin/allure ]; then \
+         sed -i 's/\r$//' /app/allure/bin/allure \
+         && chmod +x /app/allure/bin/allure ; \
+       fi
 
 # 在目标架构的 MySQL 8.4 中验证参数，配置错误应在构建时暴露。
 RUN /opt/mysql/bin/mysqld --defaults-file=/etc/mysql/testhub-lowmem.cnf --validate-config --user=mysql --datadir=/var/lib/mysql

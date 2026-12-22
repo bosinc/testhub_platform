@@ -94,24 +94,6 @@
           <p>{{ $t('home.uiAutomationDesc') }}</p>
         </div>
 
-        <!-- Bug缺陷管理 -->
-        <div class="nav-card" @click="handleNavigate('defects')" role="button" tabindex="0">
-          <div class="card-icon defects-icon">
-            <el-icon><Tickets /></el-icon>
-          </div>
-          <h3>{{ $t('home.defectManagement') }}</h3>
-          <p>{{ $t('home.defectManagementDesc') }}</p>
-        </div>
-
-        <!-- 数据工厂 -->
-        <div class="nav-card" @click="handleNavigate('data')" role="button" tabindex="0">
-          <div class="card-icon data-icon">
-            <el-icon><DataLine /></el-icon>
-          </div>
-          <h3>{{ $t('home.dataFactory') }}</h3>
-          <p>{{ $t('home.dataFactoryDesc') }}</p>
-        </div>
-
         <!-- APP自动化测试 -->
         <div class="nav-card" @click="handleNavigate('app')" role="button" tabindex="0">
           <div class="card-icon app-icon">
@@ -119,40 +101,6 @@
           </div>
           <h3>{{ $t('home.appAutomation') }}</h3>
           <p>{{ $t('home.appAutomationDesc') }}</p>
-        </div>
-
-        <!-- AI 智能模式 -->
-        <div class="nav-card" @click="handleNavigate('ai-intelligent')" role="button" tabindex="0">
-          <div class="card-icon ai-intelligent-icon">
-            <el-icon><Cpu /></el-icon>
-          </div>
-          <h3>{{ $t('home.aiIntelligentMode') }}</h3>
-          <p>{{ $t('home.aiIntelligentModeDesc') }}</p>
-        </div>
-        <!-- AI评测师 -->
-        <div class="nav-card" @click="handleNavigate('assistant')" role="button" tabindex="0">
-          <div class="card-icon assistant-icon">
-            <el-icon><ChatDotRound /></el-icon>
-          </div>
-          <h3>{{ $t('home.aiEvaluator') }}</h3>
-          <p>{{ $t('home.aiEvaluatorDesc') }}</p>
-        </div>
-        <!-- 配置中心 -->
-        <div class="nav-card" @click="handleNavigate('config')" role="button" tabindex="0">
-          <div class="card-icon config-icon">
-            <el-icon><Setting /></el-icon>
-          </div>
-          <h3>{{ $t('home.configCenter') }}</h3>
-          <p>{{ $t('home.configCenterDesc') }}</p>
-        </div>
-
-        <!-- 智能评分器 -->
-        <div class="nav-card" @click="handleNavigate('judge')" role="button" tabindex="0">
-          <div class="card-icon judge-icon">
-            <el-icon><Select /></el-icon>
-          </div>
-          <h3>{{ $t('llmJudge.title') }}</h3>
-          <p>{{ $t('llmJudge.subtitle') }}</p>
         </div>
 
         <!-- 性能测试 -->
@@ -171,6 +119,61 @@
           </div>
           <h3>{{ $t('home.monitorCenter') }}</h3>
           <p>{{ $t('home.monitorCenterDesc') }}</p>
+        </div>
+
+        <!-- Bug缺陷管理 -->
+        <div class="nav-card" @click="handleNavigate('defects')" role="button" tabindex="0">
+          <div class="card-icon defects-icon">
+            <el-icon><Tickets /></el-icon>
+          </div>
+          <h3>{{ $t('home.defectManagement') }}</h3>
+          <p>{{ $t('home.defectManagementDesc') }}</p>
+        </div>
+
+        <!-- 数据工厂 -->
+        <div class="nav-card" @click="handleNavigate('data')" role="button" tabindex="0">
+          <div class="card-icon data-icon">
+            <el-icon><DataLine /></el-icon>
+          </div>
+          <h3>{{ $t('home.dataFactory') }}</h3>
+          <p>{{ $t('home.dataFactoryDesc') }}</p>
+        </div>
+
+        <!-- AI 可选模块只在 OPTIONAL_FEATURES 包含 ai 时展示。 -->
+        <template v-if="aiModulesEnabled">
+          <!-- AI 智能模式 -->
+          <div class="nav-card" @click="handleNavigate('ai-intelligent')" role="button" tabindex="0">
+            <div class="card-icon ai-intelligent-icon">
+              <el-icon><Cpu /></el-icon>
+            </div>
+            <h3>{{ $t('home.aiIntelligentMode') }}</h3>
+            <p>{{ $t('home.aiIntelligentModeDesc') }}</p>
+          </div>
+          <!-- AI评测师 -->
+          <div class="nav-card" @click="handleNavigate('assistant')" role="button" tabindex="0">
+            <div class="card-icon assistant-icon">
+              <el-icon><ChatDotRound /></el-icon>
+            </div>
+            <h3>{{ $t('home.aiEvaluator') }}</h3>
+            <p>{{ $t('home.aiEvaluatorDesc') }}</p>
+          </div>
+          <!-- 智能评分器 -->
+          <div class="nav-card" @click="handleNavigate('judge')" role="button" tabindex="0">
+            <div class="card-icon judge-icon">
+              <el-icon><Select /></el-icon>
+            </div>
+            <h3>{{ $t('llmJudge.title') }}</h3>
+            <p>{{ $t('llmJudge.subtitle') }}</p>
+          </div>
+        </template>
+
+        <!-- 配置中心 -->
+        <div class="nav-card" @click="handleNavigate('config')" role="button" tabindex="0">
+          <div class="card-icon config-icon">
+            <el-icon><Setting /></el-icon>
+          </div>
+          <h3>{{ $t('home.configCenter') }}</h3>
+          <p>{{ $t('home.configCenterDesc') }}</p>
         </div>
 
         <!-- MCP 管理端 -->
@@ -238,6 +241,8 @@ const isMobile = ref(false)
 const mobileTipDismissed = ref(false)
 const MOBILE_BREAKPOINT = 768
 const MOBILE_TIP_STORAGE_KEY = 'testhub_home_mobile_tip_seen'
+// Vite 在构建时根据 OPTIONAL_FEATURES 注入标志，基础镜像默认不显示三个 AI 可选模块。
+const aiModulesEnabled = import.meta.env.VITE_INSTALL_AI === 'true'
 
 const dismissMobileTip = () => {
   mobileTipDismissed.value = true
@@ -491,7 +496,6 @@ const handleNavigate = (type) => {
 .subtitle {
   font-size: 1.5rem;
   color: #5e6d82;
-  margin-bottom: 4rem;
 }
 
 .cards-container {

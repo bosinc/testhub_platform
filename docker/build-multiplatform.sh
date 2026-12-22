@@ -4,6 +4,7 @@
 # 本机：bash docker/build-multiplatform.sh --load && docker compose --env-file .env -f docker/docker-compose.yml up -d --no-build
 # 发布：DOCKER_NAMESPACE=your-name IMAGE_VERSION=1.0.0 bash docker/build-multiplatform.sh --push
 # PowerShell：docker compose --env-file .env -f docker/docker-compose.yml up -d --build
+# 按需启用功能：OPTIONAL_FEATURES=ai,allure,ocr bash docker/build-multiplatform.sh --load
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
@@ -38,6 +39,7 @@ else
 fi
 
 docker buildx build --platform "$platforms" \
+    --build-arg "OPTIONAL_FEATURES=${OPTIONAL_FEATURES:-}" \
     --file docker/Dockerfile.multiplatform \
     --tag "$image" "$mode" .
 

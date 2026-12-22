@@ -150,6 +150,8 @@ testhub_platform/
    source venv/bin/activate
 
    pip install -r requirements.txt
+   # Install the optional AI intelligent mode, evaluator, and judge dependencies when needed.
+   pip install -r requirements-optional.txt
    ```
 
 3. Configure environment variables:
@@ -218,6 +220,9 @@ From the repository root, copy `.env.example` to `.env` and set at least
 `SECRET_KEY`, `DB_PASSWORD`, and the allowed hosts/origins for the address where
 the application will be accessed. The Docker image runs Nginx, Daphne, Django-Q2,
 the scheduler, MySQL, and Redis in one container:
+
+AI, Allure, and OCR optional dependencies are disabled by default. Set
+`OPTIONAL_FEATURES=ai,allure,ocr` in `.env` to enable the required features.
 
 ```bash
 docker compose --env-file .env -f docker/docker-compose.yml up -d --build

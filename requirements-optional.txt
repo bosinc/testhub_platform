@@ -1,0 +1,81 @@
+# 可选 AI 与 Allure 报告依赖。基础部署无需安装此文件。
+
+# Allure 报告依赖包
+allure-pytest==2.15.0
+allure-python-commons==2.15.0
+
+# AI 智能模式核心依赖包
+browser-use==0.10.1
+cdp-use==1.4.4
+langchain-core==1.2.6
+langchain-openai==1.1.6
+langsmith==0.6.0
+
+# AI 模型提供商依赖包
+anthropic==0.75.0
+google-genai==1.56.0
+groq==1.0.0
+ollama==0.6.1
+openai==2.14.0
+
+# Browser Use 异步运行时依赖包
+aiofiles==25.1.0
+aiohappyeyeballs==2.6.1
+aiohttp==3.12.15
+aiosignal==1.4.0
+bubus==1.5.6
+frozenlist==1.8.0
+multidict==6.7.0
+propcache==0.4.1
+websockets==15.0.1
+yarl==1.22.0
+
+# AI SDK 网络与认证依赖包
+Authlib==1.6.6
+google-api-core==2.28.1
+google-api-python-client==2.187.0
+google-auth==2.45.0
+google-auth-httplib2==0.3.0
+google-auth-oauthlib==1.2.2
+googleapis-common-protos==1.72.0
+httplib2==0.31.0
+oauthlib==3.3.1
+requests-oauthlib==2.0.0
+requests-toolbelt==1.0.0
+
+# AI SDK 数据处理与交互依赖包
+backoff==2.2.1
+beautifulsoup4==4.14.3
+cachetools==6.2.4
+cloudpickle==3.1.2
+distro==1.9.0
+docstring_parser==0.17.0
+inquirerpy==0.3.4
+jiter==0.12.0
+jsonpatch==1.33
+jsonpointer==3.0.0
+markdown-it-py==4.0.0
+markdownify==1.2.2
+mdurl==0.1.2
+orjson==3.11.5
+pfzy==0.3.4
+posthog==7.4.2
+prompt_toolkit==3.0.51
+pyasn1==0.6.1
+pyasn1_modules==0.4.2
+regex==2025.11.3
+rich==14.2.0
+rsa==4.9.1
+screeninfo==0.8.1
+soupsieve==2.8.1
+tenacity==9.1.2
+tiktoken==0.12.0
+tqdm==4.67.1
+zstandard==0.25.0
+
+# AI SDK 基础工具依赖包
+proto-plus==1.27.0
+protobuf==6.33.2
+uuid7==0.1.0
+uuid_utils==0.12.0
+wcwidth==0.2.13
