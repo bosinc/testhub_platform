@@ -1,10 +1,11 @@
 """定时用例和套件必须保存任务关联，筛选与删除不能破坏执行历史。"""
 import io
 from datetime import timedelta
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -19,6 +20,8 @@ from apps.ui_automation.test_executor import TestExecutor
 
 class ScheduledTaskExecutionTests(TestCase):
     def setUp(self):
+        lock_dir = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(UI_SCHEDULED_LOCK_DIR=lock_dir))
         self.user = get_user_model().objects.create_user(username='scheduled-owner')
         self.project = UiProject.objects.create(name='UI', owner=self.user)
         self.cases = [UiTestCase.objects.create(
@@ -58,6 +61,7 @@ class ScheduledTaskExecutionTests(TestCase):
             response = self.client.post(
                 f'/api/ui-automation/scheduled-tasks/{(task or self.task).id}/run_now/')
         self.assertEqual(response.status_code, 200, response.data)
+        self.addCleanup(launch.call_args.args[4].close)
         return launch.call_args.args
 
     def case_result(self, case, **kwargs):
@@ -69,7 +73,7 @@ class ScheduledTaskExecutionTests(TestCase):
         }
 
     def test_manual_task_precreates_records_and_preserves_order(self):
-        task_id, suite_id, execution_ids, config = self.start()
+        task_id, suite_id, execution_ids, config, reservation = self.start()
         self.assertIsNone(suite_id)
         records = [TestCaseExecution.objects.get(pk=pk) for pk in execution_ids]
         self.assertEqual([record.test_case_id for record in records], [case.id for case in reversed(self.cases)])
@@ -79,7 +83,7 @@ class ScheduledTaskExecutionTests(TestCase):
         self.assertEqual(TestSuite.objects.count(), 1)
         with patch('apps.ui_automation.test_executor._run_case_playwright',
                    side_effect=lambda executor, case: self.case_result(case)):
-            scheduled_tasks._run_task(task_id, suite_id, execution_ids, config)
+            scheduled_tasks._run_task(task_id, suite_id, execution_ids, config, reservation)
         records = TestCaseExecution.objects.filter(pk__in=execution_ids)
         self.assertEqual(records.filter(status='passed').count(), 2)
         self.assertTrue(all(record.finished_at and record.execution_logs and record.screenshots for record in records))
@@ -94,11 +98,39 @@ class ScheduledTaskExecutionTests(TestCase):
             self.assertEqual(command.schedule_ui_tasks(), 2)
             self.assertEqual(command.schedule_ui_tasks(), 0)
         self.assertEqual(launch.call_count, 2)
+        for call in launch.call_args_list:
+            self.addCleanup(call.args[4].close)
         self.assertEqual({call.args[0] for call in launch.call_args_list}, {self.task.id, suite_task.id})
         self.assertEqual(TestExecution.objects.filter(scheduled_task=suite_task).count(), 1)
         self.assertEqual(TestCaseExecution.objects.filter(scheduled_task=self.task).count(), 2)
         self.assertEqual(TestSuite.objects.count(), 1)
         self.assertIsNone(scheduled_tasks.start_scheduled_task(self.task.id, automatic=True))
+
+    def test_manual_and_automatic_share_only_the_same_task_lock(self):
+        other_task = self.make_task('TEST_SUITE')
+        self.start()
+        # 让仍在执行的任务再次到期，调度器应跳过它并领取另一个任务。
+        due_at = timezone.now() - timedelta(seconds=1)
+        UiScheduledTask.objects.filter(pk=self.task.pk).update(next_run_time=due_at)
+        command = Command(stdout=io.StringIO())
+        with patch.object(scheduled_tasks, '_launch_task') as launch, self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(command.schedule_ui_tasks(), 1)
+        self.addCleanup(launch.call_args.args[4].close)
+        self.assertEqual(launch.call_args.args[0], other_task.pk)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.next_run_time, due_at)
+        self.assertEqual(self.task.total_runs, 1)
+        self.assertTrue(TestExecution.objects.filter(scheduled_task=other_task, status='PENDING').exists())
+        for task in (self.task, other_task):
+            response = self.client.post(f'/api/ui-automation/scheduled-tasks/{task.id}/run_now/')
+            self.assertEqual(response.status_code, 409)
+            self.assertIn('仍在执行', response.data['error'])
+
+    def test_task_lock_is_released_after_execution_failure(self):
+        args = self.start()
+        with patch.object(scheduled_tasks, 'run_single_case', side_effect=RuntimeError('浏览器异常')):
+            scheduled_tasks._run_task(*args)
+        self.start()
 
     def test_case_exception_continues_batch_and_counts_failure(self):
         args = self.start()
@@ -218,6 +250,40 @@ class ScheduledTaskExecutionTests(TestCase):
         self.assertEqual(parent.status, 'FAILED')
         self.assertEqual(task.last_result['suite_execution_id'], parent.id)
 
+    def test_suite_page_blocks_active_scheduled_execution_and_can_abort_it(self):
+        task = self.make_task('TEST_SUITE')
+        args = self.start(task)
+        execution = TestExecution.objects.get(pk=args[1])
+        run_url = f'/api/ui-automation/test-suites/{self.suite.pk}/run_suite/'
+        abort_url = f'/api/ui-automation/test-executions/{execution.pk}/abort/'
+
+        with patch('threading.Thread') as thread:
+            for active_status in ('PENDING', 'RUNNING'):
+                with self.subTest(status=active_status):
+                    TestExecution.objects.filter(pk=execution.pk).update(status=active_status)
+                    # 列表通过 active_execution_id 显示同一个定时执行的停止按钮。
+                    rows = self.client.get('/api/ui-automation/test-suites/').data['results']
+                    self.assertEqual(rows[0]['active_execution_id'], execution.pk)
+                    blocked = self.client.post(run_url, {'headless': True})
+                    self.assertEqual(blocked.status_code, 409)
+            thread.assert_not_called()
+            self.assertEqual(TestExecution.objects.filter(test_suite=self.suite).count(), 1)
+
+            stopped = self.client.post(abort_url)
+            self.assertEqual(stopped.status_code, 200)
+            self.assertEqual(stopped.data['status'], 'ABORTED')
+            with patch('apps.ui_automation.suite_worker.SupervisedSuiteSession') as session:
+                # 已停止的执行即使在线程启动后才读取到状态，也不会再启动浏览器。
+                scheduled_tasks._run_task(*args)
+            session.assert_not_called()
+            execution.refresh_from_db()
+            self.assertEqual(execution.status, 'ABORTED')
+            task.refresh_from_db()
+            self.assertIsNotNone(task.next_run_time)
+            self.assertEqual(task.status, 'ACTIVE')
+            self.assertEqual(self.client.post(run_url, {'headless': True}).status_code, 200)
+            thread.return_value.start.assert_called_once()
+
     def test_suite_children_inherit_task_in_both_engines(self):
         task = self.make_task('TEST_SUITE')
         for engine in ('playwright', 'selenium'):
@@ -273,16 +339,24 @@ class ScheduledTaskExecutionTests(TestCase):
         child = TestCaseExecution.objects.create(
             project=self.project, test_case=self.cases[0], test_suite=self.suite,
             suite_execution=parent, scheduled_task=task, created_by=self.user)
+        standalone = TestCaseExecution.objects.create(
+            project=self.project, test_case=self.cases[0], scheduled_task=self.task, created_by=self.user)
         unrelated = TestExecution.objects.create(project=self.project, test_suite=self.suite)
-        for endpoint, record in [('test-executions', parent), ('test-case-executions', child)]:
+        # 套件子用例只通过明细接口读取，单用例列表使用独立定时用例记录验证筛选。
+        case_url = '/api/ui-automation/test-case-executions/'
+        self.assertEqual(self.client.get(case_url, {'scheduled_task': task.id}).data['results'], [])
+        self.assertEqual(self.client.get(f'{case_url}{child.id}/').data['scheduled_task'], task.id)
+        for endpoint, record, scheduled_task in [
+            ('test-executions', parent, task), ('test-case-executions', standalone, self.task),
+        ]:
             url = f'/api/ui-automation/{endpoint}/'
-            response = self.client.get(url, {'scheduled_task': task.id})
+            response = self.client.get(url, {'scheduled_task': scheduled_task.id})
             self.assertEqual(response.status_code, 200)
             self.assertEqual([row['id'] for row in response.data['results']], [record.id])
-            self.assertEqual(response.data['results'][0]['scheduled_task_name'], task.name)
-            self.assertEqual(self.client.get(f'{url}{record.id}/').data['scheduled_task'], task.id)
+            self.assertEqual(response.data['results'][0]['scheduled_task_name'], scheduled_task.name)
+            self.assertEqual(self.client.get(f'{url}{record.id}/').data['scheduled_task'], scheduled_task.id)
             self.client.force_authenticate(get_user_model().objects.create_user(username=f'other-{endpoint}'))
-            self.assertEqual(self.client.get(url, {'scheduled_task': task.id}).data['results'], [])
+            self.assertEqual(self.client.get(url, {'scheduled_task': scheduled_task.id}).data['results'], [])
             self.assertEqual(self.client.get(f'{url}{record.id}/').status_code, 404)
             self.client.force_authenticate(self.user)
         self.assertTrue(TestExecution.objects.filter(pk=unrelated.id).exists())

@@ -154,6 +154,7 @@ export default {
     running: '执行中',
     passed: '通过',
     failed: '失败',
+    skipped: '跳过',
     error: '错误',
     stopped: '已停止',
     aborted: '已中止',
@@ -381,6 +382,7 @@ export default {
     headedMode: '有头模式',
     headlessMode: '无头模式',
     startExecution: '开始执行',
+    stopExecution: '停止',
     rules: {
       nameRequired: '请输入套件名称'
     },
@@ -399,6 +401,9 @@ export default {
       noCases: '该测试套件未包含任何测试用例，无法执行',
       startSuccess: '测试套件开始执行',
       executeFailed: '执行测试套件失败',
+      stopConfirm: '确定停止套件「{name}」的本次执行吗？',
+      stopSuccess: '已发送停止请求',
+      stopFailed: '停止测试套件失败',
       caseAdded: '该用例已添加',
       executionComplete: '测试套件执行完成',
       allPassed: '全部通过',

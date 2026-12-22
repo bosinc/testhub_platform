@@ -77,11 +77,15 @@ class BrowserCleanupTests(SimpleTestCase):
         driver = Mock()
         executor.create_selenium_driver = Mock(return_value=driver)
         execution = Mock()
-        # 驱动按需启动，模拟浏览器运行完后保存结果及补写失败记录都不可用。
+        # 驱动按需启动，模拟浏览器运行完后保存结果失败。
         executor.project = Mock(base_url='')
         executor.execute_test_case_selenium_no_db = Mock(return_value={'status': 'passed', 'steps': []})
-        execution.save.side_effect = [None, RuntimeError('database unavailable'), RuntimeError('database unavailable')]
-        with patch.object(test_executor.TestCaseExecution.objects, 'create', return_value=execution):
+        execution.save.side_effect = [None, RuntimeError('database unavailable')]
+        with (
+            patch.object(test_executor.TestCaseExecution.objects, 'create', return_value=execution),
+            patch.object(test_executor.transaction, 'atomic'),
+            patch.object(executor, '_lock_active_suite'),
+        ):
             with self.assertRaisesRegex(RuntimeError, 'database unavailable'):
                 executor.run_with_selenium()
         driver.quit.assert_called_once()

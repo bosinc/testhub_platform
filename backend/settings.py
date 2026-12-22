@@ -378,6 +378,11 @@ CHANNEL_LAYERS = {
     },
 }
 
+# 本地使用项目日志下的子目录；Docker 可指定 Web 和调度器共用的挂载目录。
+UI_SCHEDULED_LOCK_DIR = os.environ.get(
+    'UI_SCHEDULED_LOCK_DIR', str(BASE_DIR / 'logs' / '.ui-scheduled-locks'),
+)
+
 # 只有显式开启且使用有头模式时才分配远程桌面；本地/无头执行不受影响。
 UI_REMOTE_ENABLED = config('UI_REMOTE_ENABLED', default=False, cast=bool)
 UI_REMOTE_MAX_SESSIONS = config('UI_REMOTE_MAX_SESSIONS', default=4, cast=int)

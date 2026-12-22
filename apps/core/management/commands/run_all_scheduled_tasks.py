@@ -48,14 +48,16 @@ class Command(BaseCommand):
                 now = timezone.localtime(timezone.now())
                 self.stdout.write(f"\n[{now.strftime('%Y-%m-%d %H:%M:%S')}] 开始检查任务...")
 
+                # 收敛 Worker 异常退出后永久停留在 RUNNING 的场景执行记录
+                self.sweep_api_executions()
+                self.sweep_ui_suite_executions()
+
                 # 单次模式等待 API 执行线程退出，避免已领取的任务随进程结束而中断。
                 api_count = self.schedule_api_tasks(daemon=not run_once)
 
-                # 收敛 Worker 异常退出后永久停留在 RUNNING 的场景执行记录
-                self.sweep_api_executions()
-
                 # 调度 UI 自动化模块的定时任务
-                ui_count = self.schedule_ui_tasks()
+                # 单次模式同步跑完 UI 执行，避免主进程先退出而中断浏览器回收。
+                ui_count = self.schedule_ui_tasks(background=not run_once)
 
                 # 调度 APP 自动化模块的定时任务
                 app_count = self.schedule_app_tasks()
@@ -109,6 +111,17 @@ class Command(BaseCommand):
             logger.error(f"收敛失联执行记录失败: {e}", exc_info=True)
             self.stdout.write(self.style.ERROR(f"  [API] 收敛失联执行记录失败: {e}"))
             return 0
+
+    def sweep_ui_suite_executions(self):
+        """收尾异常退出后仍显示运行中的 UI 套件。"""
+        try:
+            from apps.ui_automation.scheduled_tasks import sweep_stale_suite_executions
+
+            count = sweep_stale_suite_executions()
+            if count:
+                self.stdout.write(self.style.WARNING(f"  [UI] 已结束失联的套件执行记录 {count} 条"))
+        except Exception:
+            logger.exception("收尾失联的 UI 套件执行记录失败")
 
     def flush_expired_tokens(self, today):
         """清理已过期的 JWT 记录，每天（及调度器启动时）执行一次。
@@ -200,17 +213,17 @@ class Command(BaseCommand):
             self.stdout.write(self.style.ERROR(f"[API] 调度失败: {e}"))
             return 0
 
-    def schedule_ui_tasks(self):
+    def schedule_ui_tasks(self, *, background=True):
         """自动触发与页面立即运行共用入口，避免临时套件级联删除执行记录。"""
         from apps.ui_automation.models import UiScheduledTask
         from apps.ui_automation.scheduled_tasks import start_scheduled_task
 
         executed_count = 0
         due_tasks = UiScheduledTask.objects.filter(
-            status='ACTIVE', next_run_time__lte=timezone.now())
+            status='ACTIVE', next_run_time__lte=timezone.now()).order_by('next_run_time', 'pk')
         for task in due_tasks:
             try:
-                result = start_scheduled_task(task.id, automatic=True)
+                result = start_scheduled_task(task.id, automatic=True, background=background)
                 if result:
                     executed_count += 1
                     self.stdout.write(self.style.SUCCESS(f"  [UI] 任务 {task.name} 已启动"))

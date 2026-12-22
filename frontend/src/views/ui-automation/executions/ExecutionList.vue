@@ -60,7 +60,7 @@
             </el-link>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('uiAutomation.scheduledTask.relatedTask')" min-width="140" show-overflow-tooltip>
+        <el-table-column :label="$t('uiAutomation.scheduledTask.relatedTask')" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ row.scheduled_task_name || '-' }}</template>
         </el-table-column>
         <el-table-column prop="status" :label="$t('uiAutomation.execution.statusFilter')" width="100" align="center">
@@ -74,12 +74,12 @@
             {{ formatDuration(row.execution_time) }}
           </template>
         </el-table-column>
-        <el-table-column prop="started_at" :label="$t('uiAutomation.execution.startTime')" width="160" align="center">
+        <el-table-column prop="started_at" :label="$t('uiAutomation.execution.startTime')" width="165" align="center">
           <template #default="{ row }">
             {{ formatDateTime(row.started_at) }}
           </template>
         </el-table-column>
-        <el-table-column prop="finished_at" :label="$t('uiAutomation.execution.endTime')" width="160" align="center">
+        <el-table-column prop="finished_at" :label="$t('uiAutomation.execution.endTime')" width="165" align="center">
           <template #default="{ row }">
             {{ formatDateTime(row.finished_at) }}
           </template>

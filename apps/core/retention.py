@@ -124,13 +124,13 @@ def remove_ui_execution_artifacts(executions):
 
 
 def _remove_stale_ui_screenshot_files(cutoff, *, dry_run=False):
-    """清理执行器工作目录中按相对路径写入的步骤截图。"""
-    screenshot_root = (Path(settings.BASE_DIR) / 'screenshots').resolve()
-    if not screenshot_root.is_dir():
-        return 0
+    """清理按相对路径写入的步骤截图，以及无执行记录关联的失败截图。"""
+    from apps.ui_automation.case_screenshots import SCREENSHOT_DIR
 
+    roots = (Path(settings.BASE_DIR) / 'screenshots',
+             Path(settings.MEDIA_ROOT) / SCREENSHOT_DIR / 'untracked')
     removed = 0
-    for path in screenshot_root.rglob('*'):
+    for path in (path for root in roots for path in root.rglob('*')):
         if not path.is_file() or path.suffix.lower() not in UI_SCREENSHOT_SUFFIXES:
             continue
         try:

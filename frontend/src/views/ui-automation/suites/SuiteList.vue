@@ -71,7 +71,18 @@
                 <el-icon><Edit /></el-icon>
                 {{ $t('uiAutomation.common.edit') }}
               </el-button>
-              <el-button size="small" text type="success" @click="runSuite(row)">
+              <el-button
+                v-if="row.active_execution_id"
+                size="small"
+                text
+                type="danger"
+                :loading="stoppingSuiteIds.has(row.id)"
+                @click="stopSuite(row)"
+              >
+                <el-icon><CircleClose /></el-icon>
+                {{ $t('uiAutomation.suite.stopExecution') }}
+              </el-button>
+              <el-button v-else size="small" text type="success" @click="runSuite(row)">
                 <el-icon><VideoPlay /></el-icon>
                 {{ $t('uiAutomation.common.run') }}
               </el-button>
@@ -197,7 +208,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Edit, Delete, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Search, Edit, Delete, VideoPlay, CircleClose } from '@element-plus/icons-vue'
 import TestCaseSelector from '@/components/ui-automation/TestCaseSelector.vue'
 import {
   getUiProjects,
@@ -209,6 +220,7 @@ import {
   getTestSuiteTestCases,
   syncTestCasesToTestSuite,
   runTestSuite,
+  abortTestExecution,
   getStorageStates
 } from '@/api/ui_automation'
 import { useI18n } from 'vue-i18n'
@@ -225,6 +237,8 @@ const projectId = ref('')
 useRememberedProject(projectId, projects)
 const suites = ref([])
 const loading = ref(true)
+let suiteListRequestId = 0
+let suiteListRefreshTimer
 const searchText = ref('')
 const total = ref(0)
 const pagination = reactive({
@@ -239,6 +253,8 @@ const isEditing = ref(false)
 const currentSuiteId = ref(null)
 const saving = ref(false)
 const running = ref(false)
+const stoppingSuiteIds = reactive(new Set())
+const suiteStatusPolls = new Map()
 const remoteSessionId = ref(null)
 const openRemoteDesktop = (id, target = null) => openUiRemoteSession(router, id, target)
 const onRemoteFinished = event => {
@@ -295,7 +311,9 @@ const loadProjects = async () => {
 }
 
 // 加载测试套件列表
-const loadSuites = async () => {
+const loadSuites = async ({ silent = false } = {}) => {
+  if (silent && loading.value) return
+  const requestId = ++suiteListRequestId
   if (!projectId.value) {
     suites.value = []
     total.value = 0
@@ -303,7 +321,7 @@ const loadSuites = async () => {
     return
   }
 
-  loading.value = true
+  if (!silent) loading.value = true
   try {
     const response = await getTestSuites({
       project: projectId.value,
@@ -311,6 +329,7 @@ const loadSuites = async () => {
       page_size: pagination.pageSize,
       search: searchText.value
     })
+    if (requestId !== suiteListRequestId) return
 
     if (response.data.results) {
       suites.value = response.data.results
@@ -320,10 +339,11 @@ const loadSuites = async () => {
       total.value = response.data.length
     }
   } catch (error) {
+    if (requestId !== suiteListRequestId) return
     console.error('获取测试套件列表失败:', error)
-    ElMessage.error(t('uiAutomation.suite.messages.loadFailed'))
+    if (!silent) ElMessage.error(t('uiAutomation.suite.messages.loadFailed'))
   } finally {
-    loading.value = false
+    if (requestId === suiteListRequestId) loading.value = false
   }
 }
 
@@ -535,24 +555,58 @@ const confirmRunSuite = async () => {
   }
 }
 
-// 轮询检查套件执行状态
+const stopSuite = async (suite) => {
+  // 确认期间列表可能刷新，停止的是点击时对应的执行记录。
+  const executionId = suite.active_execution_id
+  if (!executionId || stoppingSuiteIds.has(suite.id)) return
+  stoppingSuiteIds.add(suite.id)
+  try {
+    await ElMessageBox.confirm(
+      t('uiAutomation.suite.messages.stopConfirm', { name: suite.name }),
+      t('uiAutomation.messages.confirm.tip'),
+      { type: 'warning' }
+    )
+    try {
+      await abortTestExecution(executionId)
+      clearSuiteStatusPoll(suite.id)
+      ElMessage.success(t('uiAutomation.suite.messages.stopSuccess'))
+    } catch (error) {
+      ElMessage.error(error.response?.data?.error || t('uiAutomation.suite.messages.stopFailed'))
+    }
+    await loadSuites()
+  } catch (action) {
+    // 关闭确认框时不向服务器提交停止请求。
+    if (action !== 'cancel' && action !== 'close') console.error(action)
+  } finally {
+    stoppingSuiteIds.delete(suite.id)
+  }
+}
+
+const clearSuiteStatusPoll = (suiteId) => {
+  clearInterval(suiteStatusPolls.get(suiteId))
+  suiteStatusPolls.delete(suiteId)
+}
+
+// 轮询检查手动运行的套件，并显示完成消息。
 const pollSuiteStatus = (suiteId) => {
+  clearSuiteStatusPoll(suiteId)
   let pollCount = 0
-  const maxPolls = 120 // 最多轮询2分钟（每秒一次）
+  const maxPolls = 120
 
   const pollInterval = setInterval(async () => {
     pollCount++
 
     try {
       // 重新加载套件列表
-      await loadSuites()
+      await loadSuites({ silent: true })
+      if (suiteStatusPolls.get(suiteId) !== pollInterval) return
 
       // 查找当前套件的状态
       const currentSuite = suites.value.find(s => s.id === suiteId)
 
       if (currentSuite && currentSuite.execution_status !== 'running') {
         // 执行完成，停止轮询
-        clearInterval(pollInterval)
+        clearSuiteStatusPoll(suiteId)
 
         // 根据状态显示消息
         if (currentSuite.execution_status === 'passed') {
@@ -560,19 +614,21 @@ const pollSuiteStatus = (suiteId) => {
         } else if (currentSuite.execution_status === 'failed') {
           ElMessage.warning(`${t('uiAutomation.suite.messages.executionComplete')}: ${t('uiAutomation.suite.messages.partialFailed')} (${t('uiAutomation.suite.messages.passed')}: ${currentSuite.passed_count}, ${t('uiAutomation.status.failed')}: ${currentSuite.failed_count})`)
         }
+        return
       }
 
       // 超过最大轮询次数，停止轮询
       if (pollCount >= maxPolls) {
-        clearInterval(pollInterval)
+        clearSuiteStatusPoll(suiteId)
         ElMessage.info(t('uiAutomation.suite.messages.longExecution'))
       }
     } catch (error) {
       console.error('轮询套件状态失败:', error)
       // 发生错误时停止轮询
-      clearInterval(pollInterval)
+      clearSuiteStatusPoll(suiteId)
     }
   }, 3000) // 每3秒轮询一次
+  suiteStatusPolls.set(suiteId, pollInterval)
 }
 
 // 重置表单
@@ -622,11 +678,21 @@ const getExecutionStatusText = (status) => {
 onMounted(async () => {
   // 登录后预加载可选远程能力，不阻塞套件列表。
   void loadUiRemoteCapabilities()
+  // 同步定时任务、MCP 和其他页面触发的执行，后台刷新不遮挡操作按钮。
+  suiteListRefreshTimer = setInterval(() => {
+    if (!document.hidden && !suiteStatusPolls.size) void loadSuites({ silent: true })
+  }, 5000)
   await loadProjects()
   if (projects.value.length > 0) {
     projectId.value = getPreferredProjectId(projects.value, projects.value[0].id)
   }
   await loadSuites()
+})
+
+onBeforeUnmount(() => {
+  suiteListRequestId += 1
+  clearInterval(suiteListRefreshTimer)
+  for (const suiteId of suiteStatusPolls.keys()) clearSuiteStatusPoll(suiteId)
 })
 
 const handleNewSuite = async () => {

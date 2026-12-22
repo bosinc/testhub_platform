@@ -490,13 +490,22 @@ class TestSuiteListSerializer(serializers.ModelSerializer):
     """套件列表只返回摘要与用例数，不展开项目、脚本或用例关联。"""
     project_name = serializers.CharField(source='project.name', read_only=True)
     test_case_count = serializers.IntegerField(read_only=True)
+    active_execution_id = serializers.IntegerField(read_only=True, allow_null=True)
+    execution_status = serializers.SerializerMethodField()
 
     class Meta:
         model = TestSuite
         fields = (
             'id', 'project', 'project_name', 'name', 'description', 'execution_status',
-            'passed_count', 'failed_count', 'test_case_count', 'created_at', 'updated_at',
+            'active_execution_id', 'passed_count', 'failed_count', 'test_case_count',
+            'created_at', 'updated_at',
         )
+
+    def get_execution_status(self, obj):
+        # 同一套件可有多个执行，摘要状态不能掩盖仍可停止的执行记录。
+        if obj.active_execution_id is not None:
+            return 'running'
+        return 'failed' if obj.execution_status == 'running' else obj.execution_status
 
 
 class TestSuiteCreateSerializer(serializers.ModelSerializer):

@@ -1,13 +1,18 @@
 """有序引用的写入保护、快照与实际步骤循环。"""
 import json
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
+from django.conf import settings
+from django.core.files.storage import default_storage
 from django.db import close_old_connections, connection
-from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.test.utils import CaptureQueriesContext
+from PIL import Image
 from rest_framework.test import APIClient
 
 from apps.ui_automation.case_plans import build_case_plan, build_case_plans
@@ -174,6 +179,10 @@ class PrerequisiteExecutionTests(CaseFixture, TestCase):
         self.assertEqual(self.main.steps.get().step_number, 1)
 
     def test_failure_breaks_at_four_and_screenshot_and_error_use_plan(self):
+        media_root = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media_root))
+        png = BytesIO()
+        Image.new('RGB', (1920, 1080), '#eeeeee').save(png, format='PNG')
         self.link(self.main, self.login, self.order)
         for case in (self.login, self.main):
             TestCaseStep.objects.create(test_case=case, step_number=2, action_type='wait', wait_time=0)
@@ -184,7 +193,7 @@ class PrerequisiteExecutionTests(CaseFixture, TestCase):
         TestCaseStep.objects.create(test_case=self.order, step_number=3, action_type='wait', wait_time=0)
         for engine in ('playwright', 'selenium'):
             driver = Mock()
-            driver.screenshot.return_value = driver.get_screenshot_as_png.return_value = b'png' * 100
+            driver.screenshot.return_value = driver.get_screenshot_as_png.return_value = png.getvalue()
 
             def run(executor, plan):
                 # 运行时编辑不会改变错误定位或本次实际执行内容。
@@ -206,6 +215,19 @@ class PrerequisiteExecutionTests(CaseFixture, TestCase):
                 self.assertNotIn('is_prerequisite', response.data['screenshots'][0])
                 self.assertEqual(response.data['errors'][0]['element'], element.name)
                 self.assertIn('4/7', response.data['errors'][0]['message'])
+                execution = TestCaseExecution.objects.get(test_case=self.main)
+                url = execution.screenshots[0]['url']
+                self.assertEqual(url, response.data['screenshots'][0]['url'])
+                self.assertTrue(url.startswith(settings.MEDIA_URL))
+                name = url.removeprefix(settings.MEDIA_URL)
+                self.assertLess(default_storage.size(name), len(png.getvalue()))
+                with default_storage.open(name) as file, Image.open(file) as screenshot:
+                    self.assertEqual(screenshot.format, 'WEBP')
+                    self.assertEqual(screenshot.size, (1920, 1080))
+                with self.captureOnCommitCallbacks(execute=True):
+                    execution.delete()
+                    self.assertTrue(default_storage.exists(name))
+                self.assertFalse(default_storage.exists(name))
 
     def test_variable_propagation_overwrite_and_reset_on_both_engines(self):
         self.link(self.main, self.login, self.order)

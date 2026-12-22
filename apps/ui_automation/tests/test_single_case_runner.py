@@ -100,7 +100,7 @@ class RunSingleCaseTest(SingleCaseFixture):
             'test_case_id': self.case.id, 'test_case_name': self.case.name,
             'status': 'failed', 'steps': [{'step_number': 1, 'success': False,
                                           'error': '元素超时'}],
-            'error': '元素超时', 'screenshots': [{'url': 'data:image/png;base64,x'}],
+            'error': '元素超时', 'screenshots': [{'url': '/media/ui-case-screenshots/1/example.webp'}],
         }
         with patch('apps.ui_automation.test_executor._run_case_playwright',
                    return_value=case_result):
@@ -113,7 +113,7 @@ class RunSingleCaseTest(SingleCaseFixture):
         self.assertEqual(execution.status, 'failed')
         self.assertEqual(execution.error_message, '元素超时')
         self.assertEqual(json.loads(execution.execution_logs)[0]['error'], '元素超时')
-        self.assertEqual(execution.screenshots[0]['url'], 'data:image/png;base64,x')
+        self.assertEqual(execution.screenshots[0]['url'], '/media/ui-case-screenshots/1/example.webp')
         self.assertIsNotNone(execution.finished_at)
         self.assertIsNotNone(execution.execution_time)
 

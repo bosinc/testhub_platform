@@ -154,6 +154,7 @@ export default {
     running: 'Running',
     passed: 'Passed',
     failed: 'Failed',
+    skipped: 'Skipped',
     error: 'Error',
     stopped: 'Stopped',
     aborted: 'Aborted',
@@ -381,6 +382,7 @@ export default {
     headedMode: 'Headed Mode',
     headlessMode: 'Headless Mode',
     startExecution: 'Start Execution',
+    stopExecution: 'Stop',
     rules: {
       nameRequired: 'Please enter suite name'
     },
@@ -399,6 +401,9 @@ export default {
       noCases: 'This test suite has no test cases and cannot be executed',
       startSuccess: 'Test suite execution started',
       executeFailed: 'Failed to execute test suite',
+      stopConfirm: 'Stop the current execution of “{name}”?',
+      stopSuccess: 'Stop requested',
+      stopFailed: 'Failed to stop the test suite',
       caseAdded: 'This case has already been added',
       executionComplete: 'Test suite execution completed',
       allPassed: 'All passed',

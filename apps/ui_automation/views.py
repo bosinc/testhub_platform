@@ -1430,12 +1430,19 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
             case_counts = TestSuiteTestCase.objects.filter(
                 test_suite_id=models.OuterRef('pk')
             ).order_by().values('test_suite_id').annotate(total=models.Count('pk')).values('total')
+            active_executions = TestExecution.objects.filter(
+                test_suite_id=models.OuterRef('pk'), project_id=models.OuterRef('project_id'),
+                status__in=['PENDING', 'RUNNING'],
+            ).order_by('-created_at', '-pk')
             return queryset.select_related('project').only(
                 'id', 'project_id', 'project__name', 'name', 'description', 'execution_status',
                 'passed_count', 'failed_count', 'created_at', 'updated_at',
-            ).annotate(test_case_count=models.functions.Coalesce(
-                models.Subquery(case_counts, output_field=models.IntegerField()), models.Value(0)
-            ))
+            ).annotate(
+                test_case_count=models.functions.Coalesce(
+                    models.Subquery(case_counts, output_field=models.IntegerField()), models.Value(0),
+                ),
+                active_execution_id=models.Subquery(active_executions.values('pk')[:1]),
+            )
         return queryset
 
     def perform_create(self, serializer):
@@ -1652,27 +1659,35 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
                     'message': 'Playwright 浏览器未就绪，请先安装后再执行测试套件'
                 }, status=status.HTTP_400_BAD_REQUEST)
 
-        # 普通/无头执行保持原路径；仅远程有头执行预建记录并分配桌面。
-        remote_session = None
-        remote_execution = None
-        if remote.enabled(headless):
-            remote_execution = TestExecution.objects.create(
+        with transaction.atomic():
+            # 与定时任务按同一套件行串行登记，等正在登记的定时执行提交后再检查。
+            get_object_or_404(TestSuite.objects.select_for_update().only('pk'), pk=test_suite.pk)
+            if TestExecution.objects.filter(
+                test_suite=test_suite, scheduled_task__isnull=False, status__in=['PENDING', 'RUNNING'],
+            ).exists():
+                return Response(
+                    {'error': '该套件的定时任务正在执行，请等待结束后再运行'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            # 在线程启动前登记执行，列表可立即停止这次套件运行。
+            execution = TestExecution.objects.create(
                 project=test_suite.project, test_suite=test_suite, status='PENDING',
                 engine=engine, browser=browser, headless=headless, executed_by=request.user,
                 run_config={'storage_state_id': storage_state_id},
             )
+        remote_session = None
+        if remote.enabled(headless):
             try:
-                remote_session = remote.create_session(remote_execution, request.user)
+                remote_session = remote.create_session(execution, request.user)
             except Exception as exc:
-                remote_execution.status = 'FAILED'
-                remote_execution.error_message = str(exc)
-                remote_execution.finished_at = timezone.now()
-                remote_execution.save()
+                TestExecution.objects.filter(pk=execution.pk, status='PENDING').update(
+                    status='FAILED', error_message=str(exc), finished_at=timezone.now(),
+                )
                 raise
 
         # 更新套件执行状态为运行中
         test_suite.execution_status = 'running'
-        test_suite.save()
+        test_suite.save(update_fields=['execution_status', 'updated_at'])
 
         # 记录运行操作
         log_operation('run', 'suite', test_suite.id, test_suite.name, request.user)
@@ -1693,13 +1708,8 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
                     executor = TestExecutor(
                         test_suite=test_suite, engine=engine, browser=browser,
                         headless=headless, executed_by=request.user,
-                        storage_state_id=storage_state_id,
-                        **({'execution': remote_execution, 'desktop': desktop} if desktop else {}),
+                        storage_state_id=storage_state_id, execution=execution, desktop=desktop,
                     )
-                    if remote_execution:
-                        remote_execution.status = 'RUNNING'
-                        remote_execution.started_at = timezone.now()
-                        remote_execution.save(update_fields=['status', 'started_at'])
                     executor.run()
 
                 print(f"[测试套件] 执行完成: {test_suite.name}")
@@ -1708,21 +1718,26 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
                 print(f"[测试套件] 错误: {str(e)}")
                 traceback.print_exc()
 
-                # 更新套件状态为失败
-                try:
-                    test_suite.execution_status = 'failed'
-                    test_suite.save()
-                    print(f"[测试套件] 已更新状态为失败")
-                except Exception as save_error:
-                    print(f"[测试套件] 更新状态失败: {save_error}")
+                mark_start_failed(e)
+
+        def mark_start_failed(error):
+            # 仅结束仍活跃的记录，保留期间已收到的终止请求。
+            if TestExecution.objects.filter(pk=execution.pk, status__in=['PENDING', 'RUNNING']).update(
+                status='FAILED', error_message=str(error), finished_at=timezone.now(),
+            ):
+                TestSuite.objects.filter(pk=test_suite.pk).update(execution_status='failed')
 
         # 启动后台线程执行测试
         thread = threading.Thread(target=run_test, daemon=False)
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            mark_start_failed(exc)
+            raise
 
         return Response({
             **remote.payload(remote_session),
-            **({'execution_id': remote_execution.id} if remote_execution else {}),
+            'execution_id': execution.id,
             'message': '测试套件开始执行',
             'suite_id': test_suite.id,
             'test_case_count': test_case_count,
@@ -1801,14 +1816,25 @@ class TestExecutionViewSet(viewsets.ModelViewSet):
         from .models import UiRemoteSession
         remote_session = (UiRemoteSession.objects.filter(execution=execution).first()
                          if remote.enabled(execution.headless) else None)
-        if remote_session:
-            if remote_session.owner_id != request.user.id:
-                return Response({'error': '只能停止自己的调试会话'}, status=status.HTTP_403_FORBIDDEN)
-            UiRemoteSession.objects.filter(pk=remote_session.pk).update(stop_requested=True)
-        execution.status = 'ABORTED'
-        execution.finished_at = timezone.now()
-        execution.error_message = '用户手动终止执行'
-        execution.save(update_fields=['status', 'finished_at', 'error_message'])
+        if remote_session and remote_session.owner_id != request.user.id:
+            return Response({'error': '只能停止自己的调试会话'}, status=status.HTTP_403_FORBIDDEN)
+        with transaction.atomic():
+            # 与执行完成并发时，只允许停止仍在等待或运行的记录。
+            changed = TestExecution.objects.filter(pk=execution.pk, status__in=['PENDING', 'RUNNING']).update(
+                status='ABORTED', finished_at=timezone.now(), error_message='用户手动终止执行',
+            )
+            if not changed:
+                return Response({'error': '当前执行已结束'}, status=status.HTTP_400_BAD_REQUEST)
+            if remote_session:
+                UiRemoteSession.objects.filter(pk=remote_session.pk).update(stop_requested=True)
+            if execution.test_suite_id:
+                active = TestExecution.objects.filter(
+                    test_suite_id=execution.test_suite_id, status__in=['PENDING', 'RUNNING'],
+                )
+                TestSuite.objects.filter(pk=execution.test_suite_id, execution_status='running').filter(
+                    ~models.Exists(active),
+                ).update(execution_status='failed')
+        execution.refresh_from_db()
         if not remote_session and execution.execution_type == 'recorded_script':
             # 先落库，其他应用进程中的回放轮询也能接收取消。
             stop_script_execution(execution.id)
@@ -2813,11 +2839,13 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def run_now(self, request, pk=None):
         """立即运行与自动调度共用记录创建和执行逻辑。"""
-        from .scheduled_tasks import start_scheduled_task
+        from .scheduled_tasks import ScheduledTaskBusy, start_scheduled_task
 
         task = self.get_object()
         try:
             result = start_scheduled_task(task.id)
+        except ScheduledTaskBusy as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:

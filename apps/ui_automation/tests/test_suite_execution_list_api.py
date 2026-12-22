@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -83,8 +84,10 @@ class SuiteExecutionListApiTests(TestCase):
         row = response.data['results'][0]
         self.assertEqual(set(row), {
             'id', 'project', 'project_name', 'name', 'description', 'test_case_count',
-            'execution_status', 'passed_count', 'failed_count', 'created_at', 'updated_at',
+            'execution_status', 'active_execution_id', 'passed_count', 'failed_count',
+            'created_at', 'updated_at',
         })
+        self.assertIsNone(row['active_execution_id'])
         self.assertEqual(row['project'], self.project.pk)
         self.assertEqual(row['project_name'], self.project.name)
         self.assertEqual(row['test_case_count'], 3)
@@ -93,6 +96,40 @@ class SuiteExecutionListApiTests(TestCase):
         for query in queries:
             for table in ('ui_test_scripts', 'ui_test_cases', 'ui_test_suite_scripts', 'users_user'):
                 self.assertNotIn(table, query['sql'])
+
+    def test_suite_list_exposes_latest_active_execution_until_all_are_stopped(self):
+        running = TestExecution.objects.create(project=self.project, test_suite=self.suite, status='RUNNING')
+        pending = TestExecution.objects.create(project=self.project, test_suite=self.suite, status='PENDING')
+        for execution, next_id in ((pending, running.pk), (running, None)):
+            row = self.client.get(self.suite_url, self.params).data['results'][0]
+            self.assertEqual(row['active_execution_id'], execution.pk)
+            self.assertEqual(row['execution_status'], 'running')
+            response = self.client.post(f'{self.execution_url}{execution.pk}/abort/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data['status'], 'ABORTED')
+            row = self.client.get(self.suite_url, self.params).data['results'][0]
+            self.assertEqual(row['active_execution_id'], next_id)
+            self.assertEqual(row['execution_status'], 'running' if next_id else 'failed')
+
+    def test_headless_suite_can_be_stopped_before_its_worker_starts(self):
+        with (
+            patch('apps.ui_automation.playwright_engine.PlaywrightTestEngine.check_execution_environment_sync',
+                  return_value=(True, '')),
+            patch('threading.Thread') as thread,
+        ):
+            response = self.client.post(reverse('testsuite-run-suite', args=[self.suite.pk]), {'headless': True})
+        self.assertEqual(response.status_code, 200, response.data)
+        execution_id = response.data['execution_id']
+        row = self.client.get(self.suite_url, self.params).data['results'][0]
+        self.assertEqual(row['active_execution_id'], execution_id)
+        self.assertEqual(self.client.post(f'{self.execution_url}{execution_id}/abort/').status_code, 200)
+        # 执行一个已排队的启动回调，确认它不会复活已停止的记录或打开浏览器。
+        with patch('apps.ui_automation.test_executor.TestExecutor.run_with_playwright') as run:
+            thread.call_args.kwargs['target']()
+        run.assert_not_called()
+        execution = TestExecution.objects.get(pk=execution_id)
+        self.assertEqual(execution.status, 'ABORTED')
+        self.assertIsNone(execution.started_at)
 
     def test_suite_query_count_stays_fixed_and_empty_suite_counts_zero(self):
         with CaptureQueriesContext(connection) as before:

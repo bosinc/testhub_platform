@@ -12,9 +12,10 @@ from asyncio import get_running_loop
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from django.utils import timezone
-from django.db import close_old_connections, connection, connections
+from django.db import close_old_connections, connection, connections, transaction
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from selenium import webdriver
+from selenium.common.exceptions import TimeoutException as SeleniumTimeoutError
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
@@ -22,12 +23,14 @@ from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.safari.options import Options as SafariOptions
 from selenium.webdriver.edge.options import Options as EdgeOptions
+from urllib3.exceptions import TimeoutError as HttpTimeoutError
 
 from .models import (
     TestSuite, TestExecution, TestCase, TestCaseStep,
     TestCaseExecution, Element
 )
 from .case_plans import build_case_plans
+from .case_screenshots import capture_failure_screenshot
 from .variable_context import UiVariableContext, as_text
 from .playwright_engine import build_playwright_locator, click_position
 from .browser_processes import owned_processes, process_tree, terminate_processes
@@ -56,12 +59,22 @@ class BrowserStartupError(RuntimeError):
     """整个执行环境不可用，不能继续启动后续用例。"""
 
 
+def is_execution_timeout(error):
+    """识别引擎超时，包括保留原始异常的浏览器启动或导航错误。"""
+    while error is not None:
+        if isinstance(error, (TimeoutError, PlaywrightTimeoutError, SeleniumTimeoutError, HttpTimeoutError)):
+            return True
+        error = error.__cause__
+    return False
+
+
 class TestExecutor:
     """测试执行器基类"""
 
     def __init__(self, test_suite=None, engine='playwright', browser='chrome', headless=False, executed_by=None,
                  storage_state_id=None, execution=None, project=None, desktop=None, scheduled_task_id=None):
         self.desktop = desktop
+        self.remote_desktop = desktop is not None
         self.browser_env = desktop.env if desktop else None
         self.test_suite = test_suite
         # 单用例执行没有套件，直接由调用方传入项目；套件执行时从套件取。
@@ -80,6 +93,7 @@ class TestExecutor:
         # 共享字典仅存活于这次套件运行；单用例和其他执行器各自创建上下文。
         self.run_variables = {}
         self.variables = UiVariableContext()
+        self._step_progress = None
 
     @staticmethod
     def _goto_with_load_fallback(page, url, timeout=30000):
@@ -136,20 +150,18 @@ class TestExecutor:
             'status', 'passed_cases', 'failed_cases', 'skipped_cases', 'total_cases',
             'duration', 'finished_at', 'error_message',
         ]
-        # 原子条件更新，取消与完成并发时保留已经落库的 ABORTED。
-        updated = TestExecution.objects.filter(pk=self.execution.pk).exclude(status='ABORTED').update(
+        # 取消或失联清理先结束执行时，迟到的结果不能覆盖终态。
+        updated = TestExecution.objects.filter(pk=self.execution.pk, status__in=['PENDING', 'RUNNING']).update(
             **{field: getattr(self.execution, field) for field in fields})
         if not updated:
             self.execution.refresh_from_db()
-            self.test_suite.execution_status = 'failed'
-            self.test_suite.save(update_fields=['execution_status'])
             return
 
         # 更新套件统计
         self.test_suite.passed_count = passed
         self.test_suite.failed_count = failed
         self.test_suite.execution_status = 'passed' if failed == 0 and passed > 0 else 'failed'
-        self.test_suite.save()
+        self.test_suite.save(update_fields=['passed_count', 'failed_count', 'execution_status', 'updated_at'])
 
     def get_test_cases(self):
         """获取测试套件中的所有测试用例"""
@@ -169,6 +181,8 @@ class TestExecutor:
     def run(self):
         """执行测试套件"""
         print(f"[TestExecutor] 初始化执行器...")
+        from .suite_worker import SupervisedSuiteSession
+
         monitor_done = Event()
         self._cancelled = Event()
         marker = uuid.uuid4().hex
@@ -185,7 +199,19 @@ class TestExecutor:
             # 创建执行记录
             print(f"[TestExecutor] 创建执行记录...")
             self.create_execution_record()
-            self._check_suite_cancelled()
+            if self.execution.status == 'PENDING':
+                # 已排队的执行可能在线程启动前被停止，不能把 ABORTED 改回 RUNNING。
+                started_at = timezone.now()
+                if not TestExecution.objects.filter(pk=self.execution.pk, status='PENDING').update(
+                    status='RUNNING', started_at=started_at, heartbeat_at=started_at,
+                ):
+                    return
+                self.execution.status = 'RUNNING'
+                self.execution.started_at = started_at
+            elif not TestExecution.objects.filter(
+                pk=self.execution.pk, status='RUNNING', heartbeat_at__isnull=True,
+            ).update(heartbeat_at=timezone.now()):
+                return
             monitor = Thread(target=self._watch_suite_cancel, args=(monitor_done, marker), daemon=True)
             monitor.start()
             print(f"[TestExecutor] 执行记录已创建: ID={self.execution.id}")
@@ -195,14 +221,9 @@ class TestExecutor:
             self.get_test_cases()
             print(f"[TestExecutor] 获取到 {len(self.test_cases)} 个测试用例")
 
-            # 根据引擎选择执行方式
-            print(f"[TestExecutor] 使用引擎: {self.engine}")
-            if self.engine == 'playwright':
-                print(f"[TestExecutor] 启动 Playwright 执行...")
-                self.run_with_playwright()
-            else:
-                print(f"[TestExecutor] 启动 Selenium 执行...")
-                self.run_with_selenium()
+            # 独立进程持有浏览器，监督端可以打断没有响应的引擎调用。
+            with SupervisedSuiteSession(self) as session:
+                self._run_suite_cases(self._build_suite_plans(), session)
 
             if self.desktop:
                 self.desktop.check()
@@ -240,23 +261,36 @@ class TestExecutor:
     def _check_suite_cancelled(self):
         if getattr(self, '_cancelled', None) is not None and self._cancelled.is_set():
             raise RuntimeError('用户手动终止执行')
-        if self.suite_execution_ref and TestExecution.objects.filter(
-                pk=self.execution.pk, status='ABORTED').exists():
-            raise RuntimeError('用户手动终止执行')
+        if self.suite_execution_ref:
+            status = TestExecution.objects.values_list('status', flat=True).get(pk=self.execution.pk)
+            if status == 'ABORTED':
+                raise RuntimeError('用户手动终止执行')
+            if status == 'FAILED':
+                raise RuntimeError('套件执行已结束')
 
     def _watch_suite_cancel(self, done, marker):
-        """在浏览器操作阻塞时也能接收跨进程取消，并只终止本次运行。"""
+        """报告监督端仍然存活，同时接收跨进程取消。"""
+        next_heartbeat = time.monotonic() + 10
         try:
-            while not done.wait(0.5):
-                close_old_connections()
-                if TestExecution.objects.filter(pk=self.execution.pk, status='ABORTED').exists():
-                    self._cancelled.set()
-                    terminate_processes(owned_processes(environment=('TESTHUB_UI_RUN', marker)))
-                    return
-        except Exception:
-            logger.warning('套件取消状态检查失败', exc_info=True)
+            while not done.wait(2):
+                try:
+                    close_old_connections()
+                    status = TestExecution.objects.filter(pk=self.execution.pk).values_list('status', flat=True).first()
+                    if status == 'ABORTED':
+                        self._cancelled.set()
+                        terminate_processes(owned_processes(environment=('TESTHUB_UI_RUN', marker)))
+                        return
+                    if status != 'RUNNING':
+                        return
+                    if time.monotonic() >= next_heartbeat:
+                        TestExecution.objects.filter(pk=self.execution.pk, status='RUNNING').update(
+                            heartbeat_at=timezone.now(),
+                        )
+                        next_heartbeat = time.monotonic() + 10
+                except Exception:
+                    logger.warning('套件状态或心跳更新失败', exc_info=True)
         finally:
-            close_old_connections()
+            connections.close_all()
 
     def run_with_playwright(self):
         plans = self._build_suite_plans()
@@ -281,10 +315,11 @@ class TestExecutor:
         ) for plan in plans]
         environment_error = ''
         for index, (plan, record) in enumerate(zip(plans, records)):
-            self._check_suite_cancelled()
-            record.started_at = timezone.now()
-            record.status = 'running'
-            record.save()
+            with transaction.atomic():
+                self._lock_active_suite()
+                record.started_at = timezone.now()
+                record.status = 'running'
+                record.save(update_fields=['started_at', 'status'])
             try:
                 if plan['validation_error']:
                     failed += 1
@@ -292,33 +327,56 @@ class TestExecutor:
                     continue
                 if self.desktop:
                     self.desktop.check()
-                result = session.run_case(self, plan)
-                record.status = result['status']
-                record.finished_at = timezone.now()
-                record.execution_time = (record.finished_at - record.started_at).total_seconds()
-                record.execution_logs = json.dumps(result['steps'], ensure_ascii=False)
-                record.error_message = result.get('error') or ''
-                record.screenshots = result.get('screenshots') or []
-                record.save()
-                if record.status == 'passed':
-                    passed += 1
-                elif record.status == 'failed':
-                    failed += 1
-                else:
-                    skipped += 1
-            except BrowserStartupError as exc:
-                environment_error = f'浏览器启动失败: {exc}'
-                failed += len(records) - index
-                TestCaseExecution.objects.filter(pk__in=[item.pk for item in records[index:]]).update(
-                    status='failed', finished_at=timezone.now(), execution_time=0, error_message=environment_error)
-                break
+                result = session.run_case(self, {**plan, 'case_execution_id': record.pk})
             except Exception as exc:
-                failed += 1
-                self._save_case_failure(record, f'用例执行异常: {exc}')
+                if is_execution_timeout(exc):
+                    result = {'status': 'failed', 'error': str(exc), 'steps': [], 'timed_out': True}
+                elif isinstance(exc, BrowserStartupError):
+                    environment_error = f'浏览器启动失败: {exc}'
+                    failed += len(records) - index
+                    TestCaseExecution.objects.filter(pk__in=[item.pk for item in records[index:]]).update(
+                        status='failed', finished_at=timezone.now(), execution_time=0, error_message=environment_error)
+                    break
+                else:
+                    self._check_suite_cancelled()
+                    failed += 1
+                    self._save_case_failure(record, f'用例执行异常: {exc}')
+                    continue
             finally:
                 self.variables.clear_temporary()
+
+            record.status = result['status']
+            record.finished_at = timezone.now()
+            record.execution_time = (record.finished_at - record.started_at).total_seconds()
+            record.execution_logs = json.dumps(result['steps'], ensure_ascii=False)
+            record.error_message = result.get('error') or ''
+            record.screenshots = result.get('screenshots') or []
+            with transaction.atomic():
+                self._lock_active_suite()
+                record.save()
+                passed += record.status == 'passed'
+                failed += record.status == 'failed'
+                skipped += record.status == 'skipped'
+                if record.status == 'failed' and result.get('watchdog_timeout'):
+                    # 失败用例、剩余用例与父记录一起收尾，取消接口与失联清理共用父记录锁。
+                    error = f"用例 {plan['name']} (ID={plan['id']}) 监控超时，已终止套件执行\n{record.error_message}"
+                    skipped += self.execution.case_executions.filter(status='pending').update(
+                        status='skipped', finished_at=record.finished_at, execution_time=0,
+                        error_message='前序用例失去响应，未执行',
+                    )
+                    self.update_execution_result('FAILED', passed, failed, skipped, time.time() - started, error)
+                    logger.warning('[UiSuite] 套件因用例失去响应终止 execution_id=%s case_id=%s skipped=%s',
+                                   self.execution.pk, plan['id'], skipped)
+                    return
         self.update_execution_result('FAILED' if failed else 'SUCCESS', passed, failed, skipped,
                                      time.time() - started, error_msg=environment_error)
+
+    def _lock_active_suite(self):
+        status = TestExecution.objects.select_for_update().values_list('status', flat=True).get(pk=self.execution.pk)
+        if status == 'ABORTED':
+            raise RuntimeError('用户手动终止执行')
+        if status not in ('PENDING', 'RUNNING'):
+            raise RuntimeError('套件执行已结束')
 
     def _save_case_failure(self, case_execution, error_message):
         """持久化提前退出的用例，让报表和逐用例详情都能看到失败。"""
@@ -326,7 +384,23 @@ class TestExecutor:
         case_execution.finished_at = timezone.now()
         case_execution.execution_time = (case_execution.finished_at - case_execution.started_at).total_seconds()
         case_execution.error_message = error_message
-        case_execution.save(update_fields=['status', 'finished_at', 'execution_time', 'error_message'])
+        TestCaseExecution.objects.filter(pk=case_execution.pk, status='running').update(
+            status=case_execution.status, finished_at=case_execution.finished_at,
+            execution_time=case_execution.execution_time, error_message=error_message,
+        )
+
+    def _report_step_start(self, step):
+        if self._step_progress:
+            self._step_progress('step_start', {
+                key: step[key] for key in ('step_number', 'action_type', 'description', 'is_prerequisite')
+                if key in step
+            })
+
+    def _report_step_finish(self, result):
+        if self._step_progress:
+            # 页面句柄只在浏览器线程内使用，不进入执行日志或跨进程传输。
+            self._step_progress('step_finish', {key: value for key, value in result.items()
+                                                if key != 'switched_page'})
 
     def execute_test_case_playwright_no_db(self, case_data):
         """使用 Playwright 执行单个测试用例（不访问数据库）
@@ -359,8 +433,10 @@ class TestExecutor:
                 logger.info('[UiCase] 步骤开始 case_id=%s step=%s action=%s wait_time=%s',
                             case_data['id'], step_data['step_number'],
                             step_data['action_type'], step_data.get('wait_time'))
+                self._report_step_start(step_data)
                 step_result = self.execute_step_playwright(step_data)
                 result['steps'].append(step_result)
+                self._report_step_finish(step_result)
                 logger.info('[UiCase] 步骤结束 case_id=%s step=%s success=%s',
                             case_data['id'], step_data['step_number'], step_result['success'])
 
@@ -387,92 +463,29 @@ class TestExecutor:
                 # 如果步骤失败，捕获失败截图
                 if not step_result['success']:
                     result['status'] = 'failed'
+                    result['timed_out'] = bool(step_result.get('timed_out'))
                     # 使用step的error信息作为case的error
                     result['error'] = step_result.get('error', f"步骤 {step_data['step_number']} 执行失败")
 
-                    # 捕获失败截图（改进版）
-                    try:
-                        import base64
-                        # 增加超时设置，避免截图等待时间过长
-                        print(f"🔍 开始捕获失败截图 (步骤 {step_data['step_number']})...")
-                        print(f"   当前page对象URL: {self.current_page.url}")
-                        print(f"   当前page对象标题: {self.current_page.title()}")
-                        screenshot_bytes = self.current_page.screenshot(timeout=5000)  # 5秒超时
-                        print(f"   截图字节大小: {len(screenshot_bytes)} bytes")
-
-                        screenshot_base64 = base64.b64encode(screenshot_bytes).decode('utf-8')
-                        print(f"   Base64 编码大小: {len(screenshot_base64)} characters")
-
-                        # 验证 base64 编码是否有效
-                        if len(screenshot_base64) < 100:
-                            raise Exception(f"Base64 编码异常短 ({len(screenshot_base64)} chars)，可能截图失败")
-
-                        screenshot_url = f'data:image/png;base64,{screenshot_base64}'
-                        result['screenshots'].append({
-                            'url': screenshot_url,
-                            'description': f'步骤 {step_data["step_number"]} 失败截图: {step_data.get("description", "")}',
-                            'step_number': step_data['step_number'],
-                            'timestamp': datetime.now().isoformat()
-                        })
-                        print(f"✓ 失败截图已捕获 (步骤 {step_data['step_number']})")
-                        print(f"   截图 URL 长度: {len(screenshot_url)} characters")
-                    except Exception as screenshot_error:
-                        error_msg = f"捕获失败截图失败: {str(screenshot_error)}"
-                        print(f"⚠️  {error_msg}")
-                        import traceback
-                        print(f"   详细错误:\n{traceback.format_exc()}")
-                        # 记录截图失败的详细信息到结果中
-                        result['screenshots'].append({
-                            'url': None,
-                            'description': f'步骤 {step_data["step_number"]} 截图失败: {str(screenshot_error)}',
-                            'step_number': step_data['step_number'],
-                            'timestamp': datetime.now().isoformat(),
-                            'error': str(screenshot_error)
-                        })
+                    # 截图失败也保留用例的原始失败信息。
+                    result['screenshots'].append(capture_failure_screenshot(
+                        lambda: self.current_page.screenshot(timeout=5000),
+                        case_data.get('case_execution_id'),
+                        f'步骤 {step_data["step_number"]} 失败截图: {step_data.get("description", "")}',
+                        step_number=step_data['step_number'],
+                    ))
 
                     break
 
         except Exception as e:
             result['status'] = 'failed'
             result['error'] = str(e)
+            result['timed_out'] = is_execution_timeout(e)
 
-            # 捕获异常截图（改进版）
-            try:
-                import base64
-                # 增加超时设置，避免截图等待时间过长
-                print(f"🔍 开始捕获异常截图...")
-                screenshot_bytes = self.current_page.screenshot(timeout=5000)  # 5秒超时
-                print(f"   截图字节大小: {len(screenshot_bytes)} bytes")
-
-                screenshot_base64 = base64.b64encode(screenshot_bytes).decode('utf-8')
-                print(f"   Base64 编码大小: {len(screenshot_base64)} characters")
-
-                # 验证 base64 编码是否有效
-                if len(screenshot_base64) < 100:
-                    raise Exception(f"Base64 编码异常短 ({len(screenshot_base64)} chars)，可能截图失败")
-
-                screenshot_url = f'data:image/png;base64,{screenshot_base64}'
-                result['screenshots'].append({
-                    'url': screenshot_url,
-                    'description': f'异常截图: {str(e)}',
-                    'step_number': None,
-                    'timestamp': datetime.now().isoformat()
-                })
-                print(f"✓ 异常截图已捕获")
-                print(f"   截图 URL 长度: {len(screenshot_url)} characters")
-            except Exception as screenshot_error:
-                error_msg = f"捕获异常截图失败: {str(screenshot_error)}"
-                print(f"⚠️  {error_msg}")
-                import traceback
-                print(f"   详细错误:\n{traceback.format_exc()}")
-                # 记录截图失败的详细信息到结果中
-                result['screenshots'].append({
-                    'url': None,
-                    'description': f'异常截图失败: {str(screenshot_error)}',
-                    'step_number': None,
-                    'timestamp': datetime.now().isoformat(),
-                    'error': str(screenshot_error)
-                })
+            result['screenshots'].append(capture_failure_screenshot(
+                lambda: self.current_page.screenshot(timeout=5000),
+                case_data.get('case_execution_id'), f'异常截图: {e}',
+            ))
 
         result['end_time'] = datetime.now().isoformat()
         self.variables.clear_temporary()
@@ -621,6 +634,7 @@ class TestExecutor:
                 step_result['success'] = bool(expected_url and expected_url in actual_url)
                 if not step_result['success']:
                     step_result['error'] = f"✗ 断言失败: URL不包含 '{expected_url}'\n  - 实际URL: '{actual_url}'"
+                    step_result['timed_out'] = bool(expected_url)
             # 获取元素定位器
             elif step_data['element']:
                 element = step_data['element']
@@ -854,10 +868,12 @@ class TestExecutor:
                                         error_msg += f", 最后一次错误: {str(last_error)}"
                                     step_result['error'] = error_msg
                                     step_result['success'] = False
+                                    step_result['timed_out'] = is_execution_timeout(last_error)
 
                             except Exception as e:
                                 step_result['error'] = f"下拉框选项处理异常: {str(e)}"
                                 step_result['success'] = False
+                                step_result['timed_out'] = is_execution_timeout(e)
 
                             # 检查并关闭多选下拉框（如果还在显示）
                             if step_result['success']:
@@ -1003,12 +1019,12 @@ class TestExecutor:
                             step_result['error'] = log
                     elif step_data['assert_type'] == 'isNotVisible':
                         # 隐藏和已移除都满足不可见断言，等待异步页面状态变化。
-                        from playwright.sync_api import TimeoutError as PlaywrightTimeout
                         try:
                             target_locator.wait_for(state='hidden', timeout=timeout_ms)
                             step_result['success'] = True
-                        except PlaywrightTimeout:
+                        except PlaywrightTimeoutError:
                             step_result['error'] = f"✗ 断言失败: 元素 '{element_name}' 仍然可见"
+                            step_result['timed_out'] = True
                     elif step_data['assert_type'] == 'isVisible':
                         is_visible = target_locator.is_visible()
                         if (step_data.get('action_params') or {}).get('negate'):
@@ -1133,7 +1149,7 @@ class TestExecutor:
                                 target_page = pages[-1]
                                 final_target_index = len(pages) - 1
                             else:
-                                raise Exception(
+                                raise TimeoutError(
                                     f"切换标签页失败: 在 {timeout} 秒内未检测到新标签页打开 (当前页面数: {len(pages)})")
                     else:
                         target_page = pages[target_index]
@@ -1258,7 +1274,7 @@ class TestExecutor:
                                 target_page = pages[-1]
                                 final_target_index = len(pages) - 1
                             else:
-                                raise Exception(
+                                raise TimeoutError(
                                     f"切换标签页失败: 在 {timeout} 秒内未检测到新标签页打开 (当前页面数: {len(pages)})")
                     else:
                         target_page = pages[target_index]
@@ -1321,7 +1337,8 @@ class TestExecutor:
                 error_str = f"{error_type}: {error_str}"
 
             # 判断是否是超时错误
-            if 'Timeout' in error_str or 'timeout' in error_str:
+            if is_execution_timeout(e):
+                step_result['timed_out'] = True
                 element_name = step_data['element'].get('name', '未知元素') if step_data.get('element') else '页面'
                 locator_info = f"{step_data['element']['locator_strategy']}={step_data['element']['locator_value']}" if step_data.get(
                     'element') else '无'
@@ -1545,7 +1562,7 @@ class TestExecutor:
             # 需要先启用：sudo safaridriver --enable
             # 并在 Safari 设置 -> 开发菜单中启用"允许远程自动化"
             try:
-                if getattr(self, 'desktop', None):
+                if self.remote_desktop:
                     raise ValueError('远程桌面不支持 Selenium Safari，请使用 Chromium/Firefox/Edge')
                 driver = webdriver.Safari()
                 driver.set_window_size(1920, 1080)
@@ -1610,7 +1627,7 @@ class TestExecutor:
 
         try:
             self._check_suite_cancelled()
-            if self.desktop:
+            if self.remote_desktop:
                 driver.maximize_window()
         except Exception:
             # 驱动尚未交给调用方，初始化或取消检查失败由这里负责关闭。
@@ -1639,8 +1656,10 @@ class TestExecutor:
             # Selenium 与 Playwright 共用严格解析规则，渲染结果只用于当前步骤。
             # 遍历预先准备好的步骤数据
             for step_data in case_data['steps']:
+                self._report_step_start(step_data)
                 step_result = self.execute_step_selenium(driver, step_data)
                 result['steps'].append(step_result)
+                self._report_step_finish(step_result)
 
                 # 步骤执行完后添加短暂延迟，确保页面状态稳定
                 # 特别是点击操作后，可能触发动画、下拉框展开等
@@ -1654,42 +1673,26 @@ class TestExecutor:
                 # 如果步骤失败,捕获失败截图
                 if not step_result['success']:
                     result['status'] = 'failed'
+                    result['timed_out'] = bool(step_result.get('timed_out'))
                     # 使用step的error信息作为case的error
                     result['error'] = step_result.get('error', f"步骤 {step_data['step_number']} 执行失败")
 
-                    # 捕获失败截图
-                    try:
-                        import base64
-                        screenshot_bytes = driver.get_screenshot_as_png()
-                        screenshot_base64 = base64.b64encode(screenshot_bytes).decode()
-                        result['screenshots'].append({
-                            'url': f'data:image/png;base64,{screenshot_base64}',
-                            'description': f'步骤 {step_data["step_number"]} 失败截图: {step_data.get("description", "")}',
-                            'step_number': step_data['step_number'],
-                            'timestamp': datetime.now().isoformat()
-                        })
-                    except Exception as screenshot_error:
-                        print(f"捕获失败截图失败: {str(screenshot_error)}")
+                    result['screenshots'].append(capture_failure_screenshot(
+                        driver.get_screenshot_as_png, case_data.get('case_execution_id'),
+                        f'步骤 {step_data["step_number"]} 失败截图: {step_data.get("description", "")}',
+                        step_number=step_data['step_number'],
+                    ))
 
                     break
 
         except Exception as e:
             result['status'] = 'failed'
             result['error'] = str(e)
+            result['timed_out'] = is_execution_timeout(e)
 
-            # 捕获异常截图
-            try:
-                import base64
-                screenshot_bytes = driver.get_screenshot_as_png()
-                screenshot_base64 = base64.b64encode(screenshot_bytes).decode()
-                result['screenshots'].append({
-                    'url': f'data:image/png;base64,{screenshot_base64}',
-                    'description': f'异常截图: {str(e)}',
-                    'step_number': None,
-                    'timestamp': datetime.now().isoformat()
-                })
-            except Exception as screenshot_error:
-                print(f"捕获异常截图失败: {str(screenshot_error)}")
+            result['screenshots'].append(capture_failure_screenshot(
+                driver.get_screenshot_as_png, case_data.get('case_execution_id'), f'异常截图: {e}',
+            ))
 
         result['end_time'] = datetime.now().isoformat()
         self.variables.clear_temporary()
@@ -2143,6 +2146,7 @@ class TestExecutor:
                         step_result['success'] = True
                     except TimeoutException:
                         step_result['error'] = f"✗ 断言失败: 元素 '{element_name}' 仍然可见"
+                        step_result['timed_out'] = True
 
                 elif step_data['action_type'] == 'assert':
                     # 先定位元素
@@ -2227,8 +2231,10 @@ class TestExecutor:
                     except Exception as e:
                         step_result['error'] = f"切换标签页失败: {str(e)}"
                         step_result['success'] = False
+                        step_result['timed_out'] = is_execution_timeout(e)
 
         except TimeoutException as e:
+            step_result['timed_out'] = True
             # 格式化为详细的错误信息，与selenium_engine.py保持一致
             execution_time = round(time.time() - start_time, 2)
             element_name = step_data['element'].get('name', '未知元素') if step_data.get('element') else '页面'
@@ -2320,6 +2326,8 @@ class TestExecutor:
 
         except Exception as e:
             # 格式化为详细的错误信息，与selenium_engine.py保持一致
+            if is_execution_timeout(e):
+                step_result['timed_out'] = True
             execution_time = round(time.time() - start_time, 2)
             element_name = step_data['element'].get('name', '未知元素') if step_data.get('element') else '页面'
             locator_info = f"{step_data['element']['locator_strategy']}={step_data['element']['locator_value']}" if step_data.get(
@@ -2747,6 +2755,8 @@ def run_single_case(case, *, engine='playwright', browser='chrome', headless=Fal
         case_data = case_data or executor._build_case_data(case)
         if case_data['validation_error']:
             raise ValueError(case_data['validation_error'])
+        if execution is not None:
+            case_data = {**case_data, 'case_execution_id': execution.pk}
         executor.variables = UiVariableContext(case.project.variables, run=executor.run_variables)
         if engine == 'selenium':
             case_result = _run_case_selenium(executor, case_data)

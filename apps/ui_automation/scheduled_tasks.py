@@ -1,10 +1,15 @@
 """UI 定时任务共用入口：先保存执行记录，再交给后台线程运行。"""
 import logging
 import threading
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
+from datetime import timedelta
+from pathlib import Path
 
-from django.db import close_old_connections, transaction
-from django.db.models import F
+import portalocker
+from django.conf import settings
+from django.db import close_old_connections, connections, transaction
+from django.db.models import Count, Exists, F, Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from .models import (
@@ -16,12 +21,82 @@ from .test_executor import PlaywrightSession, TestExecutor, run_single_case
 logger = logging.getLogger(__name__)
 
 
-def start_scheduled_task(task_id, *, automatic=False):
-    """领取一次运行；锁定到期时间，避免多个调度器重复领取同一个触发点。"""
-    with transaction.atomic():
+class ScheduledTaskBusy(Exception):
+    """同一个定时任务已有执行在进行。"""
+
+
+def _try_lock(locks, path):
+    """文件描述符持有锁，关闭或进程退出时释放；锁文件不能删除。"""
+    handle = path.open('a+b')
+    try:
+        portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+    except portalocker.exceptions.AlreadyLocked:
+        handle.close()
+        return False
+    except BaseException:
+        handle.close()
+        raise
+    locks.enter_context(handle)
+    return True
+
+
+def sweep_stale_suite_executions():
+    """结束失联套件，保留已完成的结果并跳过尚未开始的用例。"""
+    now = timezone.now()
+    stale = TestExecution.objects.filter(
+        test_suite__isnull=False, execution_type='legacy', status__in=['PENDING', 'RUNNING'],
+    ).alias(active_since=Coalesce('started_at', 'created_at')).filter(
+        Q(heartbeat_at__lt=now - timedelta(minutes=2))
+        # 旧版执行与尚未启动的执行没有心跳，使用更长的失联窗口。
+        | Q(heartbeat_at__isnull=True, active_since__lt=now - timedelta(minutes=30))
+    )
+    count = 0
+    for execution_id in stale.values_list('pk', flat=True).iterator():
+        with transaction.atomic():
+            # 拿锁后重新检查心跳和状态，避免结束刚续约或已完成的执行。
+            execution = stale.select_for_update().filter(pk=execution_id).first()
+            if execution is None:
+                continue
+            error = '套件执行进程失联，已终止执行'
+            cases = execution.case_executions.all()
+            cases.filter(status='running').update(status='failed', finished_at=now, error_message=error)
+            cases.filter(status='pending').update(
+                status='skipped', finished_at=now, execution_time=0, error_message='套件执行进程失联，未执行',
+            )
+            counts = cases.aggregate(
+                passed=Count('pk', filter=Q(status='passed')),
+                failed=Count('pk', filter=Q(status__in=['failed', 'error'])),
+                skipped=Count('pk', filter=Q(status='skipped')),
+            )
+            TestExecution.objects.filter(pk=execution.pk).update(
+                status='FAILED', finished_at=now, error_message=error,
+                duration=(now - execution.started_at).total_seconds() if execution.started_at else 0,
+                total_cases=sum(counts.values()), passed_cases=counts['passed'],
+                failed_cases=counts['failed'], skipped_cases=counts['skipped'],
+            )
+            active = TestExecution.objects.filter(
+                test_suite_id=execution.test_suite_id, status__in=['PENDING', 'RUNNING'],
+            )
+            TestSuite.objects.filter(pk=execution.test_suite_id, execution_status='running').filter(
+                ~Exists(active),
+            ).update(execution_status='failed')
+            count += 1
+    return count
+
+
+def start_scheduled_task(task_id, *, automatic=False, background=True):
+    """领取一次运行，把该任务的锁交给执行线程。"""
+    with ExitStack() as locks, transaction.atomic():
         task = UiScheduledTask.objects.select_for_update().get(pk=task_id)
         if automatic and not task.should_run_now():
             return None
+
+        lock_dir = Path(settings.UI_SCHEDULED_LOCK_DIR)
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        if not _try_lock(locks, lock_dir / f'task-{task.id}.lock'):
+            if automatic:
+                return None
+            raise ScheduledTaskBusy('该定时任务仍在执行')
 
         if task.task_type == 'TEST_SUITE':
             if not task.test_suite_id or task.test_suite.project_id != task.project_id:
@@ -60,6 +135,8 @@ def start_scheduled_task(task_id, *, automatic=False):
         suite_execution_id = None
         case_execution_ids = []
         if task.task_type == 'TEST_SUITE':
+            # 先锁定套件行，再登记执行，与套件页面的启动接口保持相同顺序。
+            TestSuite.objects.filter(pk=task.test_suite_id).update(execution_status='running')
             execution = TestExecution.objects.create(
                 project_id=task.project_id, test_suite_id=task.test_suite_id,
                 scheduled_task=task, executed_by=task.created_by, status='PENDING',
@@ -67,7 +144,6 @@ def start_scheduled_task(task_id, *, automatic=False):
                 run_config={'storage_state_id': task.storage_state_id},
             )
             suite_execution_id = execution.id
-            TestSuite.objects.filter(pk=task.test_suite_id).update(execution_status='running')
         else:
             # 预建本批全部记录；启动线程失败时也能留下明确的失败结果。
             for case in cases:
@@ -81,11 +157,12 @@ def start_scheduled_task(task_id, *, automatic=False):
 
         task.last_run_time = timezone.now()
         task.total_runs = F('total_runs') + 1
-        # 领取时推进下次时间，长任务不会被每一轮扫描重复触发。
+        # 只有已领取才推进时间；上一轮仍在运行的到期任务留到下轮扫描。
         task.next_run_time = task.calculate_next_run()
         task.save(update_fields=['last_run_time', 'total_runs', 'next_run_time', 'updated_at'])
+        reservation = locks.pop_all()
         transaction.on_commit(lambda: _launch_task(
-            task.id, suite_execution_id, case_execution_ids, config))
+            task.id, suite_execution_id, case_execution_ids, config, reservation, background=background))
 
         return {
             'message': '测试任务开始执行', 'task_id': task.id, 'task_name': task.name,
@@ -126,21 +203,34 @@ def _complete_task(task_id, result):
             logger.exception('UI 定时任务通知失败 task_id=%s', task_id)
 
 
-def _launch_task(task_id, suite_execution_id, case_execution_ids, config):
+def _launch_task(task_id, suite_execution_id, case_execution_ids, config, reservation, *, background=True):
     """显式传入本次记录 ID 和配置，避免调度循环变量串到其他任务。"""
+    if not background:
+        _run_task(task_id, suite_execution_id, case_execution_ids, config, reservation)
+        return
     try:
         threading.Thread(
-            target=_run_task, args=(task_id, suite_execution_id, case_execution_ids, config),
+            target=_run_task, args=(task_id, suite_execution_id, case_execution_ids, config, reservation),
             daemon=True,
         ).start()
     except Exception as exc:
         logger.exception('UI 定时任务线程启动失败 task_id=%s', task_id)
-        _fail_unfinished(suite_execution_id, case_execution_ids, str(exc))
-        _complete_task(task_id, {'status': 'failed', 'error': str(exc)})
+        with reservation:
+            _fail_unfinished(suite_execution_id, case_execution_ids, str(exc))
+            _complete_task(task_id, {'status': 'failed', 'error': str(exc)})
 
 
-def _run_task(task_id, suite_execution_id, case_execution_ids, config):
+def _run_task(task_id, suite_execution_id, case_execution_ids, config, reservation=None):
     """自动触发与立即运行共用执行体，记录不依赖任务之后的配置修改。"""
+    with reservation or nullcontext():
+        try:
+            _execute_task(task_id, suite_execution_id, case_execution_ids, config)
+        finally:
+            # 长驻调度器不复用每次执行线程的数据库连接。
+            connections.close_all()
+
+
+def _execute_task(task_id, suite_execution_id, case_execution_ids, config):
     close_old_connections()
     result = {
         'status': 'failed', 'suite_execution_id': suite_execution_id,
@@ -150,9 +240,6 @@ def _run_task(task_id, suite_execution_id, case_execution_ids, config):
         if suite_execution_id:
             execution = TestExecution.objects.select_related('test_suite', 'executed_by').get(
                 pk=suite_execution_id)
-            execution.status = 'RUNNING'
-            execution.started_at = timezone.now()
-            execution.save(update_fields=['status', 'started_at'])
             executor = TestExecutor(
                 test_suite=execution.test_suite, executed_by=execution.executed_by,
                 execution=execution, **config)
@@ -165,6 +252,7 @@ def _run_task(task_id, suite_execution_id, case_execution_ids, config):
             result.update(
                 status='success' if success else 'failed',
                 success_count=execution.passed_cases, failed_count=execution.failed_cases,
+                skipped_count=execution.skipped_cases,
                 test_case_count=execution.total_cases,
                 error=execution.error_message or ('' if success else '套件执行失败'),
             )
@@ -188,7 +276,7 @@ def _run_task(task_id, suite_execution_id, case_execution_ids, config):
                         run_single_case(
                             execution.test_case, executed_by=execution.created_by,
                             execution=execution, playwright_session=session, **config)
-                        execution.refresh_from_db()
+                        execution.refresh_from_db(fields=['status'])
                         # 保存失败不能只凭返回值计成功，防止记录一直停留在 running。
                         if execution.status in ('pending', 'running'):
                             raise RuntimeError('用例执行结果未保存')
@@ -207,7 +295,4 @@ def _run_task(task_id, suite_execution_id, case_execution_ids, config):
         result.update(status='failed', error=str(exc))
         _fail_unfinished(suite_execution_id, case_execution_ids, str(exc))
     finally:
-        try:
-            _complete_task(task_id, result)
-        finally:
-            close_old_connections()
+        _complete_task(task_id, result)

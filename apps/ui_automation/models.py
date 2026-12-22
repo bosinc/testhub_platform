@@ -590,6 +590,7 @@ class TestExecution(models.Model):
     started_at = models.DateTimeField(null=True, blank=True, verbose_name='开始时间')
     finished_at = models.DateTimeField(null=True, blank=True, verbose_name='结束时间')
     duration = models.FloatField(default=0, verbose_name='执行时长(秒)')
+    heartbeat_at = models.DateTimeField(null=True, blank=True, verbose_name='套件执行心跳')
 
     # 执行人员和配置
     executed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='ui_test_executions', verbose_name='执行人员')
@@ -833,6 +834,7 @@ class TestCaseExecution(models.Model):
         ('running', '执行中'),
         ('passed', '通过'),
         ('failed', '失败'),
+        ('skipped', '跳过'),
         ('error', '错误'),
     ]
 

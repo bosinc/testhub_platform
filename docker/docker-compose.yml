@@ -43,6 +43,8 @@ services:
       UI_REMOTE_TIMEOUT: ${UI_REMOTE_TIMEOUT:-900}
       UI_REMOTE_CONNECT_WAIT: ${UI_REMOTE_CONNECT_WAIT:-15}
       UI_REMOTE_NODE: ${UI_REMOTE_NODE:-local}
+      # 在共享 logs 卷上保留锁文件，与 UiRemote 的临时桌面目录独立。
+      UI_SCHEDULED_LOCK_DIR: ${UI_SCHEDULED_LOCK_DIR:-/app/logs/.ui-scheduled-locks}
       # 脚本执行默认可用；容器内使用镜像自带的只读运行环境，本地无需配置。
       SCRIPT_ISOLATED_ROOT: /opt/testhub-script-root
       SCRIPT_CONCURRENCY: ${SCRIPT_CONCURRENCY:-2}
