@@ -608,15 +608,6 @@ export function getElementTree(params) {
   })
 }
 
-// 进入页面后按项目一次加载主定位器，调用方负责当前页面的数据生命周期。
-export function getProjectElementLocators(project) {
-  return request({
-    url: '/ui-automation/elements/locators/',
-    method: 'get',
-    params: { project }
-  })
-}
-
 // 以节点 key 和相对位置移动页面或元素，由服务端同步归属和顺序。
 export function moveElementTreeNode(data) {
   return request({

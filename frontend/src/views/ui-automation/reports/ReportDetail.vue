@@ -295,7 +295,17 @@ const currentCase = ref(null)
 const caseDetailLoading = ref(false)
 const caseDetailFailed = ref(false)
 const activeTab = ref('logs')
-const caseStatusTypes = { running: 'warning', passed: 'success', failed: 'danger', error: 'danger' }
+
+// 跳过和待执行共用报告的待执行标签样式。
+const pendingCaseStatusType = getReportStatusType('PENDING')
+const caseStatusTypes = {
+  pending: pendingCaseStatusType,
+  running: 'warning',
+  passed: 'success',
+  failed: 'danger',
+  error: 'danger',
+  skipped: pendingCaseStatusType
+}
 
 // 失败截图放大预览
 const showScreenshotPreview = ref(false)
@@ -332,11 +342,11 @@ const stats = computed(() => {
   }
 })
 
-// 分布条分段：通过 / 失败 / 跳过，颜色与执行详情页同源（EP 语义色）
+// 分布条复用用例状态文案，颜色与执行详情页同源（EP 语义色）
 const METRIC_SEGMENTS = [
-  { key: 'passed', class: 'seg--passed', legendClass: 'legend--passed', labelKey: 'uiAutomation.report.passedCases' },
-  { key: 'failed', class: 'seg--failed', legendClass: 'legend--failed', labelKey: 'uiAutomation.report.failedCases' },
-  { key: 'skipped', class: 'seg--skipped', legendClass: 'legend--skipped', labelKey: 'uiAutomation.report.skippedCases' }
+  { key: 'passed', class: 'seg--passed', legendClass: 'legend--passed', labelKey: 'uiAutomation.status.passed' },
+  { key: 'failed', class: 'seg--failed', legendClass: 'legend--failed', labelKey: 'uiAutomation.status.failed' },
+  { key: 'skipped', class: 'seg--skipped', legendClass: 'legend--skipped', labelKey: 'uiAutomation.status.skipped' }
 ]
 
 const withValues = () => METRIC_SEGMENTS.map((segment) => ({ ...segment, value: stats.value[segment.key] || 0 }))
@@ -608,7 +618,7 @@ watch(reportId, () => {
 
 .report-metrics__segment.seg--passed { background: var(--el-color-success); }
 .report-metrics__segment.seg--failed { background: var(--el-color-danger); }
-.report-metrics__segment.seg--skipped { background: var(--el-color-warning); }
+.report-metrics__segment.seg--skipped { background: var(--el-text-color-disabled); }
 
 .report-metrics__legend {
   display: flex;
@@ -635,7 +645,7 @@ watch(reportId, () => {
 
 .legend--passed::before { background: var(--el-color-success); }
 .legend--failed::before { background: var(--el-color-danger); }
-.legend--skipped::before { background: var(--el-color-warning); }
+.legend--skipped::before { background: var(--el-text-color-disabled); }
 
 // 统一的错误信息样式
 .errors-container {

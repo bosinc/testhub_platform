@@ -85,42 +85,20 @@ class ElementTreeApiTests(TestCase):
         for name in ('locator_strategies', 'locator_value', 'locator_options'):
             self.assertNotIn(name, element_sql)
 
-    def test_project_locators_are_flat_and_follow_project_permissions(self):
-        url = reverse('element-locators')
-        params = {'project': self.project.pk}
-        # 批量接口只查询定位器，并与树使用同一个元素 ID 关联。
-        with self.assertNumQueries(1):
-            response = self.client.get(url, params)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data, [{
-            'id': self.element.pk, 'locator_strategy': 'role', 'locator_strategy_id': self.strategy.pk,
-            'locator_value': 'button', 'locator_options': {'name': 'Submit', 'exact': True},
-            'locator_version': self.element.updated_at.isoformat(),
-        }])
-        self.assertEqual(self.client.get(url).status_code, 400)
-        self.client.force_authenticate(self.other_user)
-        self.assertEqual(self.client.get(url, params).data, [])
-        self.project.members.add(self.other_user)
-        self.assertEqual(self.client.get(url, params).data, response.data)
-        self.project.is_deleted = True
-        self.project.save(update_fields=['is_deleted'])
-        self.assertEqual(self.client.get(url, params).data, [])
-
-    def test_detail_only_omits_locator_fields_for_matching_version(self):
+    def test_detail_always_returns_locator_fields(self):
         url = reverse('element-detail', args=[self.element.pk])
-        params = {'locator_version': self.element.updated_at.isoformat()}
-        detail = self.client.get(url, params).data
+        detail = self.client.get(url).data
         self.assertEqual(detail['name'], 'Submit')
         self.assertEqual(detail['usage_count'], 2)
-        for field in ('locator_strategy', 'locator_strategy_id', 'locator_value', 'locator_options', 'all_locators'):
-            self.assertNotIn(field, detail)
+        self.assertEqual(detail['locator_strategy']['name'], 'role')
+        self.assertEqual(detail['locator_strategy_id'], self.strategy.pk)
+        self.assertEqual(detail['locator_value'], 'button')
+        self.assertEqual(detail['locator_options'], {'name': 'Submit', 'exact': True})
 
-        # 进入页面后另一用户可能修改定位器，详情在同次请求中补齐最新字段。
         self.element.locator_value = 'link'
         self.element.save(update_fields=['locator_value', 'updated_at'])
-        detail = self.client.get(url, params).data
+        detail = self.client.get(url).data
         self.assertEqual(detail['locator_value'], 'link')
-        self.assertEqual(detail['locator_options'], {'name': 'Submit', 'exact': True})
 
     def test_tree_is_not_paginated_and_query_count_does_not_grow(self):
         Element.objects.bulk_create([
@@ -227,8 +205,8 @@ class ElementTreeApiTests(TestCase):
         element = nodes[f'element:{self.element.pk}']
         self.assertEqual(nodes[f'group:{target.pk}']['children'], [element])
         self.assertEqual(element['name'], 'Renamed')
-        locators = self.client.get(reverse('element-locators'), {'project': self.project.pk}).data
-        self.assertEqual(locators[0]['locator_options'], {'name': 'Renamed', 'exact': True})
+        detail = self.client.get(reverse('element-detail', args=[self.element.pk])).data
+        self.assertEqual(detail['locator_options'], {'name': 'Renamed', 'exact': True})
         self.assertEqual(self.client.delete(reverse('elementgroup-detail', args=[target.pk])).status_code, 204)
         nodes = self.nodes(self.client.get(self.url, {'project': self.project.pk}).data)
         self.assertNotIn(f'group:{target.pk}', nodes)
@@ -289,6 +267,60 @@ class ElementTreeApiTests(TestCase):
         self.assertEqual(self.client.get(url).data['results'], [])
         self.client.force_authenticate(user=None)
         self.assertEqual(self.client.get(url).status_code, 401)
+
+    def test_list_returns_all_elements_in_group_with_pagination_disabled(self):
+        url = reverse('element-list')
+        # 超过普通列表的分页上限，同时保留同名页面用于验证只按分组 ID 取元素。
+        elements = Element.objects.bulk_create([
+            Element(
+                project=self.project, group=self.group, name=f'Extra {index:04}', page='Product',
+                locator_strategy=self.strategy, locator_value='button', order=index + 3,
+            )
+            for index in range(1001)
+        ])
+        other_group = ElementGroup.objects.create(project=self.project, name='Product')
+        Element.objects.create(
+            project=self.project, group=other_group, name='Other', page='Product',
+            locator_strategy=self.strategy, locator_value='button',
+        )
+        params = {'project': self.project.pk, 'group': self.group.pk}
+        paginated = self.client.get(url, params)
+        self.assertEqual(paginated.data['count'], 1002)
+        self.assertEqual(len(paginated.data['results']), 20)
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(url, {**params, 'paginate': 'false'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['id'] for item in response.data],
+                         [self.element.pk, *(element.pk for element in elements)])
+        self.assertEqual(response.data[0]['locator_options'], {'name': 'Submit', 'exact': True})
+        self.assertTrue(all('COUNT(' not in query['sql'].upper() for query in queries))
+
+    def test_unpaginated_list_supports_legacy_page_name_and_preserves_permissions(self):
+        url = reverse('element-list')
+        legacy = Element.objects.create(
+            project=self.project, name='Legacy element', page='Legacy page',
+            locator_strategy=self.strategy, locator_value='button',
+        )
+        params = {'project': self.project.pk, 'page_name': 'Legacy page', 'paginate': 'false'}
+        self.assertEqual(self.client.get(url, params).data[0]['id'], legacy.pk)
+        for invalid in (
+            {'page_name': 'Legacy page'},
+            {'project': self.project.pk},
+            {'project': self.project.pk, 'group': '9' * 30},
+        ):
+            with self.subTest(params=invalid):
+                self.assertEqual(self.client.get(url, {**invalid, 'paginate': 'false'}).status_code, 400)
+
+        self.client.force_authenticate(user=self.other_user)
+        self.assertEqual(self.client.get(url, params).data, [])
+        self.project.members.add(self.other_user)
+        self.assertEqual(self.client.get(url, params).data[0]['id'], legacy.pk)
+        self.project.is_deleted = True
+        self.project.save(update_fields=['is_deleted'])
+        self.assertEqual(self.client.get(url, params).status_code, 400)
+        self.client.force_authenticate(user=None)
+        self.assertEqual(self.client.get(url, params).status_code, 401)
 
     def test_detail_keeps_full_fields_and_real_case_reference_count(self):
         response = self.client.get(reverse('element-detail', args=[self.element.pk]))

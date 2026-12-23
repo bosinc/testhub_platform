@@ -61,13 +61,11 @@
               class="element-selector"
               size="default"
               filterable
-              :remote="!elementsReady"
               fit-input-width
               popper-class="element-selector-popper"
               clearable
               :loading="elementsLoading"
               :placeholder="t('uiAutomation.testCase.selectElement')"
-              :remote-method="keyword => emit('search-elements', { step: element, keyword })"
               @visible-change="visible => onElementSelectorVisible(element, visible)"
               @change="id => onElementChange(element, id)"
             >
@@ -157,12 +155,11 @@ const props = defineProps({
   pages: { type: Array, default: () => [] },
   storageStates: { type: Array, default: () => [] },
   elementsLoading: { type: Boolean, default: false },
-  elementsReady: { type: Boolean, default: false },
   title: { type: String, default: '' },
   helperActions: { type: Boolean, default: false },
   showToolbar: { type: Boolean, default: true }
 })
-const emit = defineEmits(['update:modelValue', 'update:prerequisites', 'change', 'helper', 'variable', 'search-elements', 'open-element-selector'])
+const emit = defineEmits(['update:modelValue', 'update:prerequisites', 'change', 'helper', 'variable', 'page-change', 'open-element-selector'])
 // 与后端 LocatorStrategy 名称保持一致，保证步骤编辑和代码生成使用同一套值。
 const strategies = ['role', 'label', 'placeholder', 'text', 'test-id', 'title', 'alt-text', 'css', 'xpath']
 const { t } = useI18n()
@@ -210,26 +207,32 @@ const elementsByPage = computed(() => {
 })
 // 按 ID 从实际候选项中查找已选元素，标签由 el-select 匹配 el-option 后生成。
 const selectedElement = step => elementsById.value.get(String(step.element_id))
-// 步骤详情可能先于元素树返回，始终从最新的元素记录回显所属页面。
-const getStepPageId = step => getElementPageId(selectedElement(step) || step.target_element, step.element_group_id)
+// 优先回显元素所属页面，旧元素未分组时使用用户为步骤选定的页面。
+const getStepPageId = step => getElementPageId(selectedElement(step) || step.target_element) ?? step.element_group_id ?? null
 const getElementsForStep = step => {
   const selected = selectedElement(step)
   if (activeElementStep.value !== getStepKey(step)) return selected ? [selected] : []
   const pageId = getStepPageId(step)
-  const elements = pageId == null ? props.elements : elementsByPage.value.get(String(pageId)) || []
+  const elements = pageId == null
+    ? props.elements.filter(item => !step.element_page || item.page === step.element_page)
+    : elementsByPage.value.get(String(pageId)) || []
   return selected && !elements.includes(selected) ? [selected, ...elements] : elements
 }
 const onElementSelectorVisible = (step, visible) => {
   if (visible) {
     activeElementStep.value = getStepKey(step)
-    emit('open-element-selector', step)
+    // 已保存的步骤已有页面，首次展开候选时也需要加载该页。
+    emit('open-element-selector', step, getStepPageId(step))
   } else if (activeElementStep.value === getStepKey(step)) {
     activeElementStep.value = null
   }
 }
 const elementOptionLabel = item => {
   const strategy = item.locator_strategy?.name || item.locator_strategy || ''
-  return `${item.name} (${strategy ? `${strategy}=` : ''}${item.locator_value})`
+  const locator = strategy && item.locator_value
+    ? `${strategy}=${item.locator_value}`
+    : item.locator_value || strategy
+  return locator ? `${item.name} (${locator})` : item.name
 }
 const clearElement = step => {
   step.element_id = ''
@@ -244,10 +247,19 @@ const clearElement = step => {
 }
 const onPageChange = (step, id, name) => {
   const currentPageId = getStepPageId(step)
-  if (hasElement(step) && (currentPageId == null ? null : String(currentPageId)) !== (id == null ? null : String(id))) clearElement(step)
+  const selected = selectedElement(step) || step.target_element
+  // 代码解析可能保留了定位信息，却没有匹配到元素库记录。页面选择用于补充分组，保留这条步骤的元素和定位信息。
+  // 元素树节点可能带有 group_id=null，字段存在不能代表元素已经关联页面。
+  const selectedGroupId = selected
+    ? getElementPageId(selected)
+    : getElementPageId(step.target_element, step.element_group_id)
+  const unmatchedElement = hasElement(step) && selectedGroupId == null
+  const pageChanged = (currentPageId == null ? null : String(currentPageId)) !== (id == null ? null : String(id))
+  if (hasElement(step) && pageChanged && !unmatchedElement) clearElement(step)
   step.element_group_id = id
   step.element_page = name
   emitSteps()
+  emit('page-change', { step, refresh: !unmatchedElement })
 }
 const onActionChange = step => {
   if (!['fill', 'press', 'select', 'navigate', 'switchTab', 'setVariable'].includes(step.action_type)) step.input_value = ''

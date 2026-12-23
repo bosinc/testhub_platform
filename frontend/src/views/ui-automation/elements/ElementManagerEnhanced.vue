@@ -325,7 +325,6 @@ import {
   updateElement,
   deleteElement,
   getElementTree,
-  getProjectElementLocators,
   moveElementTreeNode,
   getElementGroupDetail,
   createElementGroup,
@@ -356,7 +355,6 @@ const detailLoading = ref(false)
 let elementTreeRequestId = 0
 let elementDetailRequestId = 0
 let treeProjectGeneration = 0
-let elementLocators = new Map()
 onBeforeUnmount(() => {
   treeProjectGeneration++
   elementTreeRequestId++
@@ -666,8 +664,6 @@ const loadElementTree = async () => {
 // 项目切换
 const onProjectChange = async () => {
   const generation = ++treeProjectGeneration
-  const project = selectedProject.value
-  elementLocators = new Map()
   elementDetailRequestId++
   detailLoading.value = false
   treeMoveLoading.value = false
@@ -696,13 +692,6 @@ const onProjectChange = async () => {
 
   // 项目切换时强制刷新树
   treeKey.value += 1
-  // 左侧树可先操作，项目定位器返回后供右侧详情复用。
-  if (project) {
-    void getProjectElementLocators(project).then(({ data }) => {
-      if (generation !== treeProjectGeneration) return
-      elementLocators = new Map(data.map(locator => [locator.id, locator]))
-    }).catch(error => console.error('获取项目元素定位器失败:', error))
-  }
 }
 
 // 创建空元素
@@ -809,12 +798,7 @@ const setElementDetail = data => {
   formKey.value += 1
 }
 
-const fetchElementDetail = async id => {
-  const locator = elementLocators.get(id)
-  const { data } = await getElementDetail(id, locator ? { locator_version: locator.locator_version } : undefined)
-  // 详情在定位器版本变化时自带最新字段，优先使用服务端这次返回的内容。
-  return { ...locator, ...data }
-}
+const fetchElementDetail = async id => (await getElementDetail(id)).data
 
 // 节点点击
 const onNodeClick = async (data) => {

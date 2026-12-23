@@ -1,6 +1,8 @@
 // UI 自动化前端公共方法集中在本文件：动作文案、元素树/用例树读取、用例变量校验、远程画面窗口。
 // 远程画面依赖接口层和 Pinia store，改为调用时按需加载，使本文件可被 Node 直接导入做单元测试。
 import { canDropCaseTreeNode } from './uiCaseTree.mjs'
+import { getUiRemoteCapabilities } from '@/api/ui_automation'
+import { useUserStore } from '@/stores/user'
 
 /* ------------------------------ 用例变量 ------------------------------ */
 
@@ -113,9 +115,9 @@ export const getElementLibraryNodes = (tree, type) => {
   return nodes
 }
 
-// 下拉树只保留真实页面，路径用于搜索和悬停提示，选中时只显示原页面名。
+// 分组树节点没有 type，元素树只保留真实页面。路径用于搜索和悬停提示。
 export function buildElementPageOptions(nodes, parentPath = '') {
-  return nodes.filter(node => node.type === 'page' && !node.synthetic).map(node => {
+  return nodes.filter(node => !node.synthetic && (node.type === undefined || node.type === 'page')).map(node => {
     const path = parentPath ? `${parentPath}/${node.name}` : node.name
     return { id: node.id, label: node.name, path, children: buildElementPageOptions(node.children || [], path) }
   })
@@ -143,15 +145,18 @@ export function filterElementTree(tree, keyword) {
   })
 }
 
-// 先补齐步骤已关联的元素选项，再更新步骤的 ID，避免列表分页遗漏导致选择器匹配失败。
+// 补齐步骤已关联的元素选项，并用步骤详情覆盖树中的轻量节点，避免定位信息缺失或列表分页导致选择器回显失败。
 export const mergeStepElementOptions = (elements, steps) => {
   const byId = new Map(elements.map(element => [String(element.id), element]))
   steps.forEach(step => {
     const element = step.target_element
     const selectedId = step.element_id || element?.id
-    if (element?.id && String(element.id) === String(selectedId) && !byId.has(String(element.id))) {
-      byId.set(String(element.id), element)
-    }
+    if (!element?.id || String(element.id) !== String(selectedId)) return
+
+    // 元素树只提供结构字段，步骤详情中的元素对象才包含定位策略和定位值。
+    // 合并时保留树节点的 key/type 等结构字段，并用详情字段覆盖同 ID 的轻量节点。
+    const key = String(element.id)
+    byId.set(key, { ...(byId.get(key) || {}), ...element })
   })
   return [...byId.values()]
 }
@@ -222,22 +227,21 @@ export const loadUiRemoteCapabilities = () => {
   if (capabilityRequest) return capabilityRequest
   if (capabilityLoaded) return Promise.resolve(remoteDesktopEnabled)
 
-  // Explicitly preload after authentication; importing this module must not send requests.
+  // 在认证后预加载能力信息，并让并发调用共用请求。
   const generation = capabilityGeneration
-  capabilityRequest = Promise.all([import('@/api/ui_automation'), import('@/stores/user')])
-    .then(([{ getUiRemoteCapabilities }, { useUserStore }]) => {
+  capabilityRequest = Promise.resolve()
+    .then(async () => {
       const userStore = useUserStore()
       if (generation !== capabilityGeneration) return false
       if (!userStore.isAuthenticated) {
         resetUiRemoteCapabilities()
         return false
       }
-      return getUiRemoteCapabilities().then(response => {
-        if (generation !== capabilityGeneration || !userStore.isAuthenticated) return false
-        remoteDesktopEnabled = Boolean(response.data.enabled)
-        capabilityLoaded = true
-        return remoteDesktopEnabled
-      })
+      const { data } = await getUiRemoteCapabilities()
+      if (generation !== capabilityGeneration || !userStore.isAuthenticated) return false
+      remoteDesktopEnabled = Boolean(data.enabled)
+      capabilityLoaded = true
+      return remoteDesktopEnabled
     })
     // Optional capability failures disable the popup and can be retried on the next visit.
     .catch(() => false)

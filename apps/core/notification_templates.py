@@ -149,7 +149,7 @@ TEXTS = {
     'common.status.success': '成功',
     'common.status.failed': '失败',
 
-    # 定时测试报告执行状态：有执行结果为已完成，没有结果为执行异常
+    # 定时测试报告执行状态由各模块根据任务结果确定。
     'scheduled_test_report.run_status.completed': '已完成',
     'scheduled_test_report.run_status.error': '执行异常',
 

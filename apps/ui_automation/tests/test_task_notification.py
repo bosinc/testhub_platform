@@ -178,16 +178,17 @@ class TaskNotificationRenderTests(TestCase):
     def render_suite_task(self, statuses, error=''):
         task = self.make_task('TEST_SUITE')
         passed = statuses.count('passed')
-        failed = len(statuses) - passed
+        failed = statuses.count('failed') + statuses.count('error')
+        skipped = statuses.count('skipped')
         execution = TestExecution.objects.create(
             project=self.project, test_suite=self.suite, scheduled_task=task,
             status='FAILED' if failed else 'SUCCESS', error_message=error,
-            total_cases=len(statuses), passed_cases=passed, failed_cases=failed,
+            total_cases=len(statuses), passed_cases=passed, failed_cases=failed, skipped_cases=skipped,
         )
         self.make_case_executions(task, statuses, suite_execution=execution)
         task.last_result = {
             'status': 'failed' if failed else 'success', 'suite_execution_id': execution.id,
-            'case_execution_ids': [], 'success_count': passed, 'failed_count': failed,
+            'case_execution_ids': [], 'success_count': passed, 'failed_count': failed, 'skipped_count': skipped,
             'test_case_count': len(statuses),
         }
         task.error_message = error or ('套件执行失败' if failed else '')
@@ -265,10 +266,22 @@ class TaskNotificationRenderTests(TestCase):
     def test_suite_error_is_shown_with_results(self):
         """套件自身的错误（如浏览器环境异常）要展示，用例失败的汇总文案不展示"""
         _, _, with_error = self.render_suite_task(['failed', 'failed'], error='浏览器启动失败')
+        self.assertIn('执行状态: **执行异常**', with_error.lines)
         self.assertIn('错误信息: 浏览器启动失败', with_error.lines)
         self.assertIn('错误信息: 浏览器启动失败', with_error.email_lines)
         _, _, without_error = self.render_suite_task(['passed', 'failed'])
         self.assertNotIn('错误信息', without_error.body())
+
+    def test_watchdog_timeout_reports_run_error_with_partial_results(self):
+        case_label = '用例 Followed shops list and details page (ID=112)'
+        reason = '步骤 3 (click) 监控超时（30 秒内未返回）'
+        error = f'{case_label} {reason}，已终止套件执行'
+        _, _, notification = self.render_suite_task(['passed', 'failed', 'skipped'], error=error)
+        for lines in (notification.lines, notification.email_lines):
+            self.assertIn('执行状态: **执行异常**', lines)
+            self.assertIn('通过率: 33.3%（1/3）· 失败 1 条', lines)
+            self.assertIn('失败用例:\n• Case 1', lines)
+            self.assertIn(f'错误信息: {error}', lines)
 
     def test_broken_task_shows_error_instead_of_pass_rate(self):
         notification = self.render_broken_task('登录态不存在')

@@ -11,7 +11,7 @@ from django.db import transaction
 from PIL import Image
 
 logger = logging.getLogger(__name__)
-SCREENSHOT_DIR = 'ui-case-screenshots'
+SCREENSHOT_DIR = 'ui-automation/screenshots'
 
 
 def capture_failure_screenshot(capture_png, execution_id, description, *, step_number=None):
@@ -45,17 +45,20 @@ def capture_failure_screenshot(capture_png, execution_id, description, *, step_n
 
 def remove_case_screenshots(sender, instance, using, **kwargs):
     """执行记录提交删除后清理文件，也覆盖级联删除和历史清理。"""
-    directory = f'{SCREENSHOT_DIR}/{instance.pk}'
+    execution_id = instance.pk
 
     def remove():
-        try:
-            _, files = default_storage.listdir(directory)
-            for name in files:
-                default_storage.delete(f'{directory}/{name}')
-            default_storage.delete(directory)
-        except FileNotFoundError:
-            pass
-        except Exception:
-            logger.warning('UI 用例截图清理失败 directory=%s', directory, exc_info=True)
+        # 历史报告仍引用旧目录，删除执行记录时也要清理其中的截图。
+        for root in (SCREENSHOT_DIR, 'ui-case-screenshots'):
+            directory = f'{root}/{execution_id}'
+            try:
+                _, files = default_storage.listdir(directory)
+                for name in files:
+                    default_storage.delete(f'{directory}/{name}')
+                default_storage.delete(directory)
+            except FileNotFoundError:
+                pass
+            except Exception:
+                logger.warning('UI 用例截图清理失败 directory=%s', directory, exc_info=True)
 
     transaction.on_commit(remove, using=using)

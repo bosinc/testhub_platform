@@ -209,6 +209,10 @@ class SuiteWatchdogTests(TransactionTestCase):
         self.assertEqual([(step['step_number'], step['success']) for step in steps], [(1, True), (2, False)])
         self.assertTrue(steps[-1]['watchdog_timeout'])
         self.assertIn('步骤 2 (click) 监控超时', current.error_message)
+        self.assertEqual(
+            self.execution.error_message,
+            f'用例 case 1 (ID={self.cases[1].pk}) 步骤 2 (click) 监控超时（0.5 秒内未返回），已终止套件执行',
+        )
 
     def test_blocked_case_setup_stops_worker(self):
         self._run_with_worker('case')
@@ -241,7 +245,8 @@ class SuiteWatchdogTests(TransactionTestCase):
     def _assert_stopped_suite(self):
         self.execution.refresh_from_db()
         self.assertEqual(self.execution.status, 'FAILED')
-        self.assertIn('监控超时，已终止套件执行', self.execution.error_message)
+        self.assertIn('监控超时', self.execution.error_message)
+        self.assertTrue(self.execution.error_message.endswith('，已终止套件执行'))
         self.assertEqual((self.execution.passed_cases, self.execution.failed_cases, self.execution.skipped_cases),
                          (1, 1, 1))
         skipped = self.execution.case_executions.get(test_case=self.cases[2])

@@ -673,13 +673,6 @@ class ElementGroupSerializer(serializers.ModelSerializer):
         return self.__class__(children, many=True, context=self.context).data
 
 
-class ElementGroupTreeSerializer(ElementGroupSerializer):
-    """页面树只返回展示和编辑所需的分组字段。"""
-
-    class Meta(ElementGroupSerializer.Meta):
-        fields = ('id', 'name', 'description', 'parent_group', 'order', 'children')
-
-
 class ElementGroupCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = ElementGroup
@@ -708,16 +701,6 @@ class ElementEnhancedSerializer(serializers.ModelSerializer):
         model = Element
         fields = '__all__'
         read_only_fields = ('created_at', 'updated_at', 'created_by', 'usage_count', 'last_validated')
-
-    def get_fields(self):
-        fields = super().get_fields()
-        request = self.context.get('request')
-        if (request and request.method == 'GET' and isinstance(self.instance, Element)
-                and request.query_params.get('locator_version') == self.instance.updated_at.isoformat()):
-            # 页面已批量加载这一版本的主定位器。版本不同则由详情直接返回最新值。
-            for name in ('locator_strategy', 'locator_strategy_id', 'locator_value', 'locator_options', 'all_locators'):
-                fields.pop(name)
-        return fields
 
     def get_parent_element(self, obj):
         """获取父元素信息"""
@@ -963,6 +946,7 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
     # 除元素主键外，同时返回定位信息，供步骤编辑器直接回显。
     element_name = serializers.CharField(source='element.name', read_only=True)
     element_page = serializers.CharField(source='element.page', read_only=True)
+    element_group_id = serializers.IntegerField(source='element.group_id', read_only=True)
     element_locator = serializers.CharField(source='element.locator_value', read_only=True)
     element_locator_strategy = serializers.SerializerMethodField()
     element_locator_options = serializers.SerializerMethodField()
@@ -970,7 +954,7 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
     class Meta:
         model = TestCaseStep
         fields = [
-            'id', 'test_case', 'step_number', 'action_type', 'element', 'element_name', 'element_page', 'element_locator',
+            'id', 'test_case', 'step_number', 'action_type', 'element', 'element_name', 'element_page', 'element_group_id', 'element_locator',
             'element_locator_strategy', 'element_locator_options',
             'input_value', 'action_params', 'wait_time', 'assert_type', 'assert_value', 'description', 'created_at'
         ]

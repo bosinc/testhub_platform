@@ -53,9 +53,9 @@
       <el-table :data="executions" v-loading="loading" style="width: 100%" @selection-change="handleSelectionChange">
         <el-table-column type="selection" width="40" align="center" />
         <el-table-column prop="id" label="ID" width="60" align="center" />
-        <el-table-column prop="test_case_name" :label="$t('uiAutomation.execution.caseName')" min-width="200">
+        <el-table-column prop="test_case_name" :label="$t('uiAutomation.execution.caseName')" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">
-            <el-link @click="viewExecutionDetail(row)" type="primary">
+            <el-link type="primary" :disabled="!row.test_case" @click="viewTestCase(row)">
               {{ row.test_case_name }}
             </el-link>
           </template>
@@ -554,6 +554,12 @@ const handleBatchDelete = () => {
       ElMessage.error(t('uiAutomation.execution.messages.batchDeleteFailed'))
     }
   })
+}
+
+// 与报告结果列表一致，由用例页面按 test_case_id 定位并选中用例。
+const viewTestCase = (execution) => {
+  if (!execution.test_case) return
+  router.push({ name: 'UiTestCases', query: { test_case_id: execution.test_case } })
 }
 
 // 查看执行详情

@@ -85,6 +85,19 @@ class ElementGroupApiPerformanceTests(TestCase):
         self.assertEqual(before.data['results'][0]['project']['name'], 'Group API project')
         self.assertEqual(after.data['results'][0]['project']['name'], 'Renamed project')
 
+    def test_tree_keeps_pages_with_invalid_parent_links(self):
+        root, groups = self._create_groups(3)
+        foreign_project = UiProject.objects.create(name='Other project', owner=self.other_user)
+        foreign_parent = ElementGroup.objects.create(project=foreign_project, name='Other page')
+        # 页面下拉应和元素树一样保留历史环形关系及跨项目父级下的页面。
+        ElementGroup.objects.filter(pk=root.pk).update(parent_group=groups[1])
+        ElementGroup.objects.filter(pk=groups[2].pk).update(parent_group=foreign_parent)
+
+        response, _ = self._get_with_query_count(self.tree_url)
+        self.assertEqual([node['id'] for node in response.data], [root.pk, groups[2].pk])
+        self.assertEqual(response.data[0]['children'][0]['id'], groups[1].pk)
+        self.assertIsNone(response.data[1]['parent_group'])
+
     def test_filters_do_not_truncate_descendants(self):
         root, groups = self._create_groups(3)
         grandchild = ElementGroup.objects.create(

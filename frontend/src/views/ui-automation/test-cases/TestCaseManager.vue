@@ -296,13 +296,11 @@
                 :pages="pages"
                 :storage-states="storageStates"
                 :elements-loading="elementsLoading"
-                :elements-ready="elementLibraryLoaded"
                 :helper-actions="true"
                 :show-toolbar="false"
                 @helper="({ step, field }) => openDataFactorySelector(step, field)"
                 @variable="({ step, field }) => openVariableHelper(step, field)"
-                @open-element-selector="loadElementsForStep"
-                @search-elements="searchElementsForStep"
+                @page-change="loadElementsAfterPageChange"
                 @change="onStepsReorder"
               />
             </div>
@@ -638,7 +636,7 @@ import StructuredStepEditor from '@/components/ui-automation/StructuredStepEdito
 import VariableEditor from '@/components/ui-automation/VariableEditor.vue'
 import ExecutionStepHeader from '@/components/ui-automation/ExecutionStepHeader.vue'
 import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
-import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, buildElementPageOptions, getElementLibraryNodes, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
+import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, buildElementPageOptions, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -661,7 +659,6 @@ import {
   invalidateUiProjectOptions,
   getUiProjectDetail,
   updateUiProject,
-  getElements,
   createTestCase,
   updateTestCase,
   deleteTestCase as deleteTestCaseApi,
@@ -675,7 +672,7 @@ import {
   copyTestCase as copyTestCaseApi,
   getLocatorStrategies,
   getElementTree,
-  getProjectElementLocators,
+  getElements,
   getStorageStates, createStorageState, createStorageStateFromContent, updateStorageState, deleteStorageState, downloadStorageState, updateStorageStateContent, linkFunctionalTestCase
 } from '@/api/ui_automation'
 import { getVariableFunctions } from '@/api/data-factory'
@@ -765,13 +762,11 @@ const showVariablesDialog = ref(false)
 const variableDraft = ref([])
 const savingVariables = ref(false)
 const availableElements = ref([])
-const elementLibraryLoading = ref(false)
-const elementLibraryLoaded = ref(false)
 let elementLibraryRequestId = 0
+const elementLibraryLoading = ref(false)
 const elementSearchCache = new Set()
 const elementSearchInFlight = reactive(new Set())
 const elementsLoading = computed(() => elementLibraryLoading.value || elementSearchInFlight.size > 0)
-const elementSearchTimers = new Map()
 const pages = ref([])
 const searchKeyword = ref('')
 const showCaseFilters = ref(false)
@@ -1202,42 +1197,13 @@ const moveTestCaseToFolder = async () => {
   }
 }
 
-const resetElementLibrary = project => {
+const resetElementLibrary = () => {
   availableElements.value = []
   pages.value = []
-  elementLibraryLoading.value = Boolean(project)
-  elementLibraryLoaded.value = false
   elementSearchCache.clear()
   elementSearchInFlight.clear()
-  elementSearchTimers.forEach(timer => clearTimeout(timer))
-  elementSearchTimers.clear()
+  elementLibraryLoading.value = false
   return ++elementLibraryRequestId
-}
-
-const loadElements = async (project, requestId) => {
-  const isCurrent = () => requestId === elementLibraryRequestId && String(projectId.value) === project
-  // 页面选项可先回显，元素候选只有在拿到对应的定位器后才进入选择器。
-  const treeRequest = getElementTree({ project }).then(({ data }) => {
-    if (isCurrent()) pages.value = buildElementPageOptions(data)
-    return getElementLibraryNodes(data, 'element')
-  })
-  try {
-    const [elements, { data }] = await Promise.all([treeRequest, getProjectElementLocators(project)])
-    if (!isCurrent()) return
-    const locatorsById = new Map(data.map(locator => [locator.id, locator]))
-    const completeElements = []
-    for (const element of elements) {
-      const locator = locatorsById.get(element.id)
-      if (locator) completeElements.push({ ...element, ...locator })
-    }
-    mergeAvailableElements(completeElements)
-    // 两次请求之间新增的元素可能缺少定位器，保留分页搜索作为回退。
-    elementLibraryLoaded.value = completeElements.length === elements.length
-  } catch (error) {
-    if (isCurrent()) console.error('获取元素库失败:', error)
-  } finally {
-    if (isCurrent()) elementLibraryLoading.value = false
-  }
 }
 
 const mergeAvailableElements = (elements = []) => {
@@ -1246,36 +1212,47 @@ const mergeAvailableElements = (elements = []) => {
   availableElements.value = [...byId.values()]
 }
 
-const elementSearchKey = (step, keyword = '') => `${step.element_group_id ?? ''}\u0000${step.element_page || ''}\u0000${String(keyword).trim().toLowerCase()}`
+const elementSearchKey = step => `${step.element_group_id ?? ''}\u0000${step.element_page || ''}`
 
-const fetchElementsForStep = async (step, keyword = '') => {
+const fetchElementsForStep = async step => {
   if (!projectId.value) return
-  // 批量请求进行中或已有完整候选时，打开选择器不再发起请求。
-  if (elementLibraryLoading.value || elementLibraryLoaded.value) return
   const project = projectId.value
   const requestId = elementLibraryRequestId
-  const normalizedKeyword = String(keyword || '').trim()
-  const cacheKey = elementSearchKey(step, normalizedKeyword)
+  const pageId = step.element_group_id ?? null
+  const pageName = pageId == null ? String(step.element_page || '').trim() : ''
+  if (pageId == null && !pageName) return
+  const cacheKey = elementSearchKey(step)
   if (elementSearchCache.has(cacheKey) || elementSearchInFlight.has(cacheKey)) return
 
   elementSearchInFlight.add(cacheKey)
   try {
     const response = await getElements({
       project,
-      group: step.element_group_id ?? undefined,
-      page_name: step.element_group_id ? undefined : step.element_page || undefined,
-      search: normalizedKeyword || undefined,
-      page_size: 50
+      group: pageId ?? undefined,
+      page_name: pageName || undefined
     })
-    // 项目变化后，旧的兜底搜索不能覆盖当前元素库。
-    if (requestId !== elementLibraryRequestId || project !== projectId.value || elementLibraryLoaded.value) return
+    if (requestId !== elementLibraryRequestId || project !== projectId.value) return
     mergeAvailableElements(response.data.results || response.data)
     elementSearchCache.add(cacheKey)
   } catch (error) {
     if (requestId !== elementLibraryRequestId) return
-    console.error('按需获取元素失败:', error)
+    console.error('按页面获取元素失败:', error)
   } finally {
     if (requestId === elementLibraryRequestId) elementSearchInFlight.delete(cacheKey)
+  }
+}
+
+const loadElementPages = async (project, generation) => {
+  elementLibraryLoading.value = true
+  try {
+    // 元素树只用于后台准备页面选项，不阻塞用例首屏渲染。
+    const { data } = await getElementTree({ project })
+    if (generation !== treeProjectGeneration || String(projectId.value) !== String(project)) return
+    pages.value = buildElementPageOptions(data)
+  } catch (error) {
+    if (generation === treeProjectGeneration) console.error('获取元素页面失败:', error)
+  } finally {
+    if (generation === treeProjectGeneration) elementLibraryLoading.value = false
   }
 }
 
@@ -1284,17 +1261,9 @@ const getStepElementId = step => {
   return value && typeof value === 'object' ? value.id : value
 }
 
-const loadElementsForStep = step => fetchElementsForStep(step)
-
-const searchElementsForStep = ({ step, keyword }) => {
-  const timerKey = String(step.id ?? step._clientKey)
-  const oldTimer = elementSearchTimers.get(timerKey)
-  if (oldTimer) clearTimeout(oldTimer)
-  const timer = setTimeout(() => {
-    elementSearchTimers.delete(timerKey)
-    fetchElementsForStep(step, keyword)
-  }, 180)
-  elementSearchTimers.set(timerKey, timer)
+const loadElementsAfterPageChange = payload => {
+  if (payload?.refresh === false) return
+  fetchElementsForStep(payload?.step || payload)
 }
 
 const onProjectChange = async (prefetchedTree = null) => {
@@ -1305,7 +1274,7 @@ const onProjectChange = async (prefetchedTree = null) => {
   selectedTestCase.value = null
   currentSteps.value = []
   const requestedProjectId = String(projectId.value || '')
-  const elementRequestId = resetElementLibrary(requestedProjectId)
+  resetElementLibrary()
   const variablesRequestId = ++projectVariablesRequestId
   projectVariablesLoading.value = Boolean(requestedProjectId)
   testCaseTreeData.value = []
@@ -1315,6 +1284,7 @@ const onProjectChange = async (prefetchedTree = null) => {
   executionResult.value = null
 
   const treeRequest = loadTestCaseTree(requestedProjectId, prefetchedTree)
+  if (requestedProjectId) void loadElementPages(requestedProjectId, treeProjectGeneration)
 
   if (requestedProjectId) {
     getUiProjectDetail(requestedProjectId)
@@ -1347,10 +1317,6 @@ const onProjectChange = async (prefetchedTree = null) => {
   }
   void loadStorageStates()
   await treeRequest
-  // 首屏用例树先完成，再后台加载步骤编辑器的页面与定位器。
-  if (requestedProjectId && elementRequestId === elementLibraryRequestId) {
-    void loadElements(requestedProjectId, elementRequestId)
-  }
 }
 
 const loadStorageStates = async () => {
@@ -1464,7 +1430,7 @@ const hydrateTestCaseSteps = (steps = []) => steps.map(step => {
     ...step,
     element_id: elementId || '',
     element_group_id: element?.group_id ?? element?.group?.id ?? step.element_group_id ?? null,
-    // 优先使用元素库数据，详情接口字段作为元素列表尚未加载时的回退。
+    // 优先使用已查询的元素库数据，步骤详情字段作为候选尚未查询时的回退。
     element_page: element?.page || step.element_page || '',
     locator_strategy: strategy.toLowerCase(),
     locator_value: element?.locator_value || step.element_locator || '',
@@ -1498,7 +1464,7 @@ const selectTestCase = async (testCase) => {
   } finally {
     if (requestId === testCaseDetailRequestId) testCaseDetailLoading.value = false
   }
-  // 详情自带关联元素信息，直接回显；全量元素选项仍在后台加载。
+  // 详情自带关联元素信息，直接回显；元素候选在打开选择器时按需加载。
   if (requestId !== testCaseDetailRequestId || project !== projectId.value) return
   selectedTestCase.value = selected
   // 确保步骤数据格式正确，添加前端需要的字段

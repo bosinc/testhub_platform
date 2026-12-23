@@ -41,7 +41,6 @@ from .serializers import (
     TestExecutionSerializer, TestExecutionListSerializer, TestExecutionReportSerializer, TestExecutionCreateSerializer,
     ScreenshotSerializer,
     ElementGroupSerializer, ElementGroupCreateSerializer,
-    ElementGroupTreeSerializer,
     PageObjectSerializer, PageObjectCreateSerializer, PageObjectElementSerializer,
     ScriptStepSerializer, ScriptElementUsageSerializer,
     ScriptAnalysisSerializer, ElementValidationSerializer, CodeGenerationSerializer,
@@ -421,6 +420,28 @@ def _tree_move_project(request):
     ).distinct(), pk=project_id)
 
 
+def _link_element_group_nodes(group_nodes):
+    # 断开历史数据中的父级环和跨项目父级，两种树都保留受影响的页面。
+    resolved = set()
+    for group_id in group_nodes:
+        path = set()
+        current_id = group_id
+        while current_id in group_nodes and current_id not in resolved:
+            node = group_nodes[current_id]
+            if current_id in path or node['parent_group'] not in group_nodes:
+                node['parent_group'] = None
+                break
+            path.add(current_id)
+            current_id = node['parent_group']
+        resolved.update(path)
+
+    roots = []
+    for node in group_nodes.values():
+        parent = group_nodes.get(node['parent_group'])
+        (parent['children'] if parent else roots).append(node)
+    return roots
+
+
 class ElementViewSet(viewsets.ModelViewSet):
     queryset = Element.objects.all()
     permission_classes = [IsAuthenticated]
@@ -447,7 +468,7 @@ class ElementViewSet(viewsets.ModelViewSet):
         ).distinct()
         queryset = Element.objects.filter(project__in=accessible_projects).order_by('page', 'order', 'name', 'id')
         if self.action in ('tree', 'move_tree_node'):
-            # 树的渲染与拖拽仅依赖节点字段，定位器在单独的请求中批量读取。
+            # 树只返回展示和拖拽所需字段，定位信息由元素详情或按页面列表接口提供。
             return queryset.only('id', 'name', 'element_type', 'page', 'group_id', 'order')
         if self.action == 'list':
             # 轻量响应只读取标量字段及定位策略，分页计数也无需关联步骤表聚合。
@@ -472,6 +493,22 @@ class ElementViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(page=page_name)
 
         return queryset
+
+    def list(self, request, *args, **kwargs):
+        params = request.query_params
+        if params.get('paginate') != 'false':
+            return super().list(request, *args, **kwargs)
+
+        # 关闭分页仅用于读取指定项目的一页元素，复用列表的权限和筛选。
+        group = params.get('group', '').strip()
+        if not params.get('project', '').strip() or not (group or params.get('page_name', '').strip()):
+            raise ValidationError({'paginate': '关闭分页时需要指定项目和页面分组 ID 或页面名称'})
+
+        elements = self.filter_queryset(self.get_queryset())
+        if group:
+            # 历史数据中的跨项目分组关联不能混入页面候选。
+            elements = elements.filter(group__project_id=models.F('project_id'))
+        return Response(self.get_serializer(elements, many=True).data)
 
     def perform_create(self, serializer):
         # 创建元素时自动设置创建人
@@ -514,31 +551,13 @@ class ElementViewSet(viewsets.ModelViewSet):
         serializer = ScriptElementUsageSerializer(usages, many=True)
         return Response(serializer.data)
 
-    def _get_tree_project_id(self, request):
-        project_id = request.query_params.get('project', '')
-        if not re.fullmatch(r'[0-9]{1,19}', project_id) or not 0 < int(project_id) <= 9223372036854775807:
-            raise ValidationError({'project': '需要指定有效的项目ID'})
-        return int(project_id)
-
     @action(detail=False, methods=['get'])
     def tree(self, request):
         """获取元素树形结构"""
-        project_id = self._get_tree_project_id(request)
-        return Response(self._build_tree(project_id))
-
-    @action(detail=False, methods=['get'])
-    def locators(self, request):
-        """一次返回项目中的主定位器，由客户端按元素 ID 与树节点关联。"""
-        project_id = self._get_tree_project_id(request)
-        rows = self.get_queryset().filter(project_id=project_id).order_by('id').values(
-            'id', 'locator_strategy_id', 'locator_value', 'locator_options', 'updated_at',
-            locator_strategy_name=models.F('locator_strategy__name'),
-        )
-        return Response([{
-            'id': row['id'], 'locator_strategy': row['locator_strategy_name'],
-            'locator_strategy_id': row['locator_strategy_id'], 'locator_value': row['locator_value'],
-            'locator_options': row['locator_options'], 'locator_version': row['updated_at'].isoformat(),
-        } for row in rows])
+        project_id = request.query_params.get('project', '')
+        if not re.fullmatch(r'[0-9]{1,19}', project_id) or not 0 < int(project_id) <= 9223372036854775807:
+            raise ValidationError({'project': '需要指定有效的项目ID'})
+        return Response(self._build_tree(int(project_id)))
 
     @action(detail=False, methods=['post'], url_path='tree/move')
     def move_tree_node(self, request):
@@ -556,7 +575,7 @@ class ElementViewSet(viewsets.ModelViewSet):
     def _build_tree(self, project_id):
         accessible_projects = UiProject.objects.filter(
             models.Q(owner=self.request.user) | models.Q(members=self.request.user)
-        )
+        ).distinct()
         groups = ElementGroup.objects.filter(
             project_id=project_id, project__in=accessible_projects,
         ).order_by('order', 'name', 'id').values('id', 'name', 'parent_group_id', 'order')
@@ -569,28 +588,19 @@ class ElementViewSet(viewsets.ModelViewSet):
             for group in groups
         }
 
-        # 修复历史脏数据的父级环和跨项目父级，避免节点消失或产生无限嵌套。
-        resolved = set()
-        for group_id in group_nodes:
-            path = set()
-            current_id = group_id
-            while current_id in group_nodes and current_id not in resolved:
-                node = group_nodes[current_id]
-                if current_id in path or node['parent_group'] not in group_nodes:
-                    node['parent_group'] = None
-                    break
-                path.add(current_id)
-                current_id = node['parent_group']
-            resolved.update(path)
-
-        roots = []
-        for node in group_nodes.values():
-            parent = group_nodes.get(node['parent_group'])
-            (parent['children'] if parent else roots).append(node)
-
+        roots = _link_element_group_nodes(group_nodes)
         unassigned = []
-        elements = self.get_queryset().filter(project_id=project_id).order_by('order', 'page', 'id')
-        for node in self.get_serializer(elements, many=True).data:
+        elements = Element.objects.filter(
+            project_id=project_id, project__in=accessible_projects,
+        ).order_by('order', 'page', 'id').values(
+            'id', 'name', 'element_type', 'page', 'group_id', 'order',
+        )
+        for row in elements:
+            node = {
+                'id': row['id'], 'name': row['name'], 'element_type': row['element_type'],
+                'page': row['page'], 'group_id': row['group_id'], 'order': row['order'],
+                'key': f"element:{row['id']}", 'type': 'element', 'children': [],
+            }
             parent = group_nodes.get(node['group_id'])
             if parent:
                 parent['children'].append(node)
@@ -751,26 +761,12 @@ class ElementGroupViewSet(viewsets.ModelViewSet):
         if not project_id:
             return Response({'error': '需要指定项目ID'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 页面树不需要重复返回每个分组所属项目的成员和配置详情。
-        groups = list(
-            self.get_queryset().filter(project_id=project_id)
-            .select_related(None)
-            .only('id', 'name', 'description', 'project_id', 'parent_group_id', 'order')
-            .order_by('order', 'name', 'id')
+        # 页面下拉只读取分组字段，组树时与元素树使用相同的父级修复规则。
+        groups = self.get_queryset().filter(project_id=project_id).order_by('order', 'name', 'id').values(
+            'id', 'name', 'description', 'parent_group', 'order',
         )
-        children_by_parent = defaultdict(list)
-        for group in groups:
-            children_by_parent[group.parent_group_id].append(group)
-        roots = [group for group in groups if group.parent_group_id is None]
-        serializer = ElementGroupTreeSerializer(
-            roots,
-            many=True,
-            context={
-                **self.get_serializer_context(),
-                'element_group_children': children_by_parent,
-            },
-        )
-        return Response(serializer.data)
+        group_nodes = {group['id']: {**group, 'children': []} for group in groups}
+        return Response(_link_element_group_nodes(group_nodes))
 
 
 class PageObjectViewSet(viewsets.ModelViewSet):
@@ -2941,7 +2937,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
         success_count = last_result.get('success_count') or 0
         failed_count = last_result.get('failed_count') or 0
         total_count = last_result.get('test_case_count') or success_count + failed_count
-        # 没有任何用例结果说明任务本身出错没跑起来，此时不展示通过率这一行
+        # 保留异常终止前产生的统计；是否展示通过率与套件是否跑完分别判断。
         has_results = total_count > 0
 
         error_message = task.error_message or ''
@@ -2950,6 +2946,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
             # 只展示套件执行记录自身的错误（如浏览器环境异常导致整个套件失败）
             error_message = TestExecution.objects.filter(
                 pk=last_result.get('suite_execution_id')).values_list('error_message', flat=True).first() or ''
+        completed = has_results and not error_message
         # 机器人消息有长度上限，Webhook 正文里的错误信息只取前 200 个字符，邮件仍用全文
         error_summary = error_message[:200] + '...' if len(error_message) > 200 else error_message
 
@@ -2957,7 +2954,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
             'ui_automation.scheduled_task',
             task_name=task.name,
             status_text=render_text(
-                'scheduled_test_report.run_status.completed' if has_results else 'scheduled_test_report.run_status.error'),
+                'scheduled_test_report.run_status.completed' if completed else 'scheduled_test_report.run_status.error'),
             pass_rate=f'{success_count / total_count * 100:.1f}%' if has_results else None,
             success_count=success_count,
             total_count=total_count,

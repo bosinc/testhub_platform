@@ -267,11 +267,11 @@ const getStatusText = (status) => getReportStatusText(t, status)
 const formatDate = formatReportDate
 const formatDuration = (seconds) => formatReportDuration(t, seconds)
 
-// 结果分布：通过 / 失败 / 跳过 的配色
+// 结果分布：跳过状态沿用测试计划执行结果分布条的灰色。
 const RESULT_COLORS = {
   passed: '#009e5a',
   failed: '#f56c6c',
-  skipped: '#87888a',
+  skipped: 'var(--el-text-color-disabled)',
   other: '#c0c4cc'
 }
 
@@ -294,9 +294,9 @@ const getResultSegments = (row) => {
   const skipped = Number(row?.skipped_cases) || 0
 
   const segments = [
-    { key: 'passed', count: passed, label: t('uiAutomation.report.passedCases') },
-    { key: 'failed', count: failed, label: t('uiAutomation.report.failedCases') },
-    { key: 'skipped', count: skipped, label: t('uiAutomation.report.skippedCases') }
+    { key: 'passed', count: passed, label: t('uiAutomation.status.passed') },
+    { key: 'failed', count: failed, label: t('uiAutomation.status.failed') },
+    { key: 'skipped', count: skipped, label: t('uiAutomation.status.skipped') }
   ]
 
   // 总数与各状态之和不一致时，剩余部分归入“其他”

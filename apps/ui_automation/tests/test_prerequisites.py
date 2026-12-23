@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import close_old_connections, connection
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
@@ -218,16 +219,19 @@ class PrerequisiteExecutionTests(CaseFixture, TestCase):
                 execution = TestCaseExecution.objects.get(test_case=self.main)
                 url = execution.screenshots[0]['url']
                 self.assertEqual(url, response.data['screenshots'][0]['url'])
-                self.assertTrue(url.startswith(settings.MEDIA_URL))
+                self.assertTrue(url.startswith(f'{settings.MEDIA_URL}ui-automation/screenshots/{execution.pk}/'))
                 name = url.removeprefix(settings.MEDIA_URL)
                 self.assertLess(default_storage.size(name), len(png.getvalue()))
                 with default_storage.open(name) as file, Image.open(file) as screenshot:
                     self.assertEqual(screenshot.format, 'WEBP')
                     self.assertEqual(screenshot.size, (1920, 1080))
+                legacy_name = default_storage.save(
+                    f'ui-case-screenshots/{execution.pk}/old.png', ContentFile(png.getvalue()))
                 with self.captureOnCommitCallbacks(execute=True):
                     execution.delete()
                     self.assertTrue(default_storage.exists(name))
                 self.assertFalse(default_storage.exists(name))
+                self.assertFalse(default_storage.exists(legacy_name))
 
     def test_variable_propagation_overwrite_and_reset_on_both_engines(self):
         self.link(self.main, self.login, self.order)

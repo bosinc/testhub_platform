@@ -359,7 +359,9 @@ class TestExecutor:
                 skipped += record.status == 'skipped'
                 if record.status == 'failed' and result.get('watchdog_timeout'):
                     # 失败用例、剩余用例与父记录一起收尾，取消接口与失联清理共用父记录锁。
-                    error = f"用例 {plan['name']} (ID={plan['id']}) 监控超时，已终止套件执行\n{record.error_message}"
+                    case_name = ' '.join(plan['name'].splitlines())
+                    reason = record.error_message.removeprefix('用例')
+                    error = f"用例 {case_name} (ID={plan['id']}) {reason}，已终止套件执行"
                     skipped += self.execution.case_executions.filter(status='pending').update(
                         status='skipped', finished_at=record.finished_at, execution_time=0,
                         error_message='前序用例失去响应，未执行',

@@ -129,6 +129,7 @@ class TestCaseListApiTests(TestCase):
         self.assertEqual([step['step_number'] for step in response.data['steps']], [1, 2, 3])
         first = response.data['steps'][0]
         self.assertEqual(first['element_name'], 'Submit')
+        self.assertEqual(first['element_group_id'], self.element.group_id)
         self.assertEqual(first['element_locator_strategy'], 'role')
         self.assertEqual(first['element_locator_options'], {'name': 'Submit'})
         self.assertEqual(response.data['linked_test_cases'], [])
