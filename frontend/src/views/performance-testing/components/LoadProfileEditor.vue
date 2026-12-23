@@ -209,7 +209,7 @@ function renderPreview() {
   const yName = form.model === 'RPS' ? 'RPS' : t('performanceTesting.metric.activeUsers')
   chart.setOption({
     tooltip: { trigger: 'axis' },
-    grid: { left: '3%', right: '4%', bottom: '12%', top: '14%', containLabel: true },
+    grid: { left: '3%', right: '4%', bottom: '12%', top: '14%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
     xAxis: {
       type: 'value',
       min: 0,

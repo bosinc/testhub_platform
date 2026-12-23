@@ -164,7 +164,7 @@ function computeTrend() {
   if (!trendChart) trendChart = echarts.init(trendRef.value)
   trendChart.setOption({
     tooltip: { trigger: 'axis' },
-    grid: { left: '3%', right: '4%', bottom: '8%', top: '12%', containLabel: true },
+    grid: { left: '3%', right: '4%', bottom: '8%', top: '12%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
     xAxis: { type: 'category', data: keys, axisLabel: { fontSize: 10 } },
     yAxis: { type: 'value', minInterval: 1 },
     series: [{ type: 'line', smooth: true, data: keys.map(k => buckets[k]), itemStyle: { color: '#1890ff' }, areaStyle: { opacity: 0.15, color: '#1890ff' } }]
@@ -208,7 +208,7 @@ async function loadSlow() {
     if (!slowChart) slowChart = echarts.init(slowRef.value)
     slowChart.setOption({
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      grid: { left: '3%', right: '8%', bottom: '3%', top: '6%', containLabel: true },
+      grid: { left: '3%', right: '8%', bottom: '3%', top: '6%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: { type: 'value', name: 'ms' },
       yAxis: { type: 'category', data: slowItems.value.map(s => s.name).reverse(), axisLabel: { fontSize: 11 } },
       series: [{ type: 'bar', data: slowItems.value.map(s => s.p95).reverse(), itemStyle: { color: '#1890ff' }, barWidth: '55%' }]

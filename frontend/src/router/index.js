@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUserStore, getTokenExpiresAt } from '@/stores/user'
+import api from '@/utils/api'
 import { resolveLoginRedirect } from '@/utils/authNavigation'
 import { trackPageView } from '@/utils/tracker'
 
@@ -694,7 +695,6 @@ router.beforeEach(async (to, _from, next) => {
     const code = to.query.code
     if (code && !userStore.accessToken) {
         try {
-            const api = (await import('@/utils/api')).default
             const response = await api.post('/auth/exchange-token/', {
                 action: 'redeem',
                 code: code,

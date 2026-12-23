@@ -372,7 +372,8 @@ export default {
     extractResult: 'Extracted result:',
     actual: 'Actual:',
     importCurlCommand: 'Import cURL Command',
-    pasteCurlCommand: 'Paste cURL command here, e.g.: curl -X POST https://api.example.com/users -H \'Content-Type: application/json\' -d \'{"name":"test"}\'',
+    // Display the JSON braces literally in the example command.
+    pasteCurlCommand: `Paste cURL command here, e.g.: curl -X POST https://api.example.com/users -H 'Content-Type: application/json' -d '{'{'}"name":"test"{'}'}'`,
     parseAndImport: 'Parse and Import',
     generateCode: 'Generate Code',
     selectLanguage: 'Select Language',

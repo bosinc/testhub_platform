@@ -56,13 +56,23 @@ export default defineConfig({
   },
   optimizeDeps: {
     esbuildOptions: {
-      target: 'es2022'
+      target: 'es2022',
     },
     force: true,
     exclude: ['tree-sitter'],
   },
   build: {
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        // 框架和语言资源独立缓存，业务代码更新时可复用未变更的资源。
+        manualChunks: {
+          'vue-runtime': ['vue', 'vue-router', 'pinia', 'vue-i18n'],
+          'messages-en': [resolve(__dirname, 'src/locales/lang/en/index.js')],
+          'messages-zh-cn': [resolve(__dirname, 'src/locales/lang/zh-cn/index.js')],
+        },
+      },
+    },
   },
   server: {
     port: 3000,

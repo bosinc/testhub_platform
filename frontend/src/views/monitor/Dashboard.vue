@@ -215,7 +215,7 @@ function renderChart() {
   const data = trend.value.map(p => p.availability)
   trendChart.setOption({
     tooltip: { trigger: 'axis' },
-    grid: { left: '3%', right: '4%', bottom: '3%', top: '12%', containLabel: true },
+    grid: { left: '3%', right: '4%', bottom: '3%', top: '12%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
     xAxis: { type: 'category', boundaryGap: false, data: labels, axisLabel: { fontSize: 11 } },
     yAxis: { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%' } },
     series: [{

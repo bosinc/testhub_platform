@@ -30,7 +30,7 @@ function ensureChart() {
       bottom: 0,
       textStyle: { fontSize: 11 }
     },
-    grid: { left: '3%', right: '4%', bottom: '14%', top: '8%', containLabel: true },
+    grid: { left: '3%', right: '4%', bottom: '14%', top: '8%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
     xAxis: { type: 'category', boundaryGap: false, data: times, axisLabel: { fontSize: 10 } },
     yAxis: [
       { type: 'value', name: 'TPS', axisLabel: { fontSize: 10 }, splitLine: { lineStyle: { color: '#f0f0f0' } } },

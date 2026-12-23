@@ -242,7 +242,7 @@ const renderCharts = () => {
       color: ['#F04438', '#2F6BFF'],
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       legend: { top: 0, right: 0 },
-      grid: { top: 40, left: 20, right: 20, bottom: 24, containLabel: true },
+      grid: { top: 40, left: 20, right: 20, bottom: 24, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: {
         type: 'category',
         data: Array.from(new Set([...severityRows.value.map(item => item.label), ...priorityRows.value.map(item => item.label)]))
@@ -269,7 +269,7 @@ const renderCharts = () => {
     versionChart.setOption({
       color: chartPalette,
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      grid: { top: 24, left: 20, right: 16, bottom: 20, containLabel: true },
+      grid: { top: 24, left: 20, right: 16, bottom: 20, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: {
         type: 'category',
         data: versionRows.value.map(item => item.label || '未设置'),
@@ -290,7 +290,7 @@ const renderCharts = () => {
       color: ['#12B3A8', '#FDB022'],
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       legend: { top: 0, right: 0 },
-      grid: { top: 40, left: 20, right: 20, bottom: 24, containLabel: true },
+      grid: { top: 40, left: 20, right: 20, bottom: 24, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: { type: 'value', splitLine: { lineStyle: { color: '#f2f4f7' } } },
       yAxis: {
         type: 'category',
@@ -321,7 +321,7 @@ const renderCharts = () => {
       color: ['#2F6BFF', '#17B26A'],
       tooltip: { trigger: 'axis' },
       legend: { top: 0, right: 0 },
-      grid: { top: 40, left: 20, right: 20, bottom: 24, containLabel: true },
+      grid: { top: 40, left: 20, right: 20, bottom: 24, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: {
         type: 'category',
         data: trendRows.value.map(item => item.date),

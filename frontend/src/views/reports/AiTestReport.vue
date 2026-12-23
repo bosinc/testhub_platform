@@ -260,7 +260,7 @@ const loadChartsData = async () => {
 
     trendChart.setOption({
       tooltip: { trigger: 'axis' },
-      grid: { left: '3%', right: '4%', bottom: '3%', top: '10%', containLabel: true },
+      grid: { left: '3%', right: '4%', bottom: '3%', top: '10%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: { type: 'category', boundaryGap: false, data: dates },
       yAxis: { type: 'value' },
       series: [{
@@ -312,7 +312,7 @@ const loadChartsData = async () => {
 
     aiEfficiencyChart.setOption({
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      grid: { left: '3%', right: '4%', bottom: '3%', top: '10%', containLabel: true },
+      grid: { left: '3%', right: '4%', bottom: '3%', top: '10%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: { type: 'value' },
       yAxis: { type: 'category', data: [t('report.caseSource')] },
       series: [
@@ -332,7 +332,7 @@ const loadChartsData = async () => {
     workloadChart.setOption({
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       legend: { data: [t('report.executedCases'), t('report.defectsFound')], bottom: '0%' },
-      grid: { left: '3%', right: '4%', bottom: '10%', top: '5%', containLabel: true },
+      grid: { left: '3%', right: '4%', bottom: '10%', top: '5%', outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
       xAxis: { type: 'value' },
       yAxis: { type: 'category', data: users },
       series: [

@@ -267,7 +267,7 @@
               <el-icon><Cellphone /></el-icon>
               <span>{{ $t('menu.appEnvConfig') }}</span>
             </el-menu-item>
-            <el-menu-item index="/configuration/ai-mode">
+            <el-menu-item v-if="aiModulesEnabled" index="/configuration/ai-mode">
               <el-icon><MagicStick /></el-icon>
               <span>{{ $t('menu.aiModeConfig') }}</span>
             </el-menu-item>
@@ -275,7 +275,7 @@
               <el-icon><Timer /></el-icon>
               <span>{{ $t('menu.scheduledTaskConfig') }}</span>
             </el-menu-item>
-            <el-menu-item index="/configuration/dify">
+            <el-menu-item v-if="aiModulesEnabled" index="/configuration/dify">
               <el-icon><ChatDotRound /></el-icon>
               <span>{{ $t('menu.difyConfig') }}</span>
             </el-menu-item>
@@ -487,6 +487,9 @@ const keepAliveViews = [
 const currentLanguage = computed(() => {
   return appStore.language === 'zh-cn' ? '简体中文' : 'English'
 })
+
+// 配置中心的 AI 子菜单只在构建时启用 AI 可选功能后展示。
+const aiModulesEnabled = import.meta.env.VITE_INSTALL_AI === 'true'
 
 // 切换语言（无需刷新页面）
 const handleLanguageChange = (lang) => {

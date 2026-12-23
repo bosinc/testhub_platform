@@ -301,6 +301,7 @@
                 @helper="({ step, field }) => openDataFactorySelector(step, field)"
                 @variable="({ step, field }) => openVariableHelper(step, field)"
                 @page-change="loadElementsAfterPageChange"
+                @open-element-selector="fetchElementsForStep"
                 @change="onStepsReorder"
               />
             </div>
@@ -671,7 +672,7 @@ import {
   runTestCase as runTestCaseApi,
   copyTestCase as copyTestCaseApi,
   getLocatorStrategies,
-  getElementTree,
+  getElementGroupTree,
   getElements,
   getStorageStates, createStorageState, createStorageStateFromContent, updateStorageState, deleteStorageState, downloadStorageState, updateStorageStateContent, linkFunctionalTestCase
 } from '@/api/ui_automation'
@@ -1212,27 +1213,26 @@ const mergeAvailableElements = (elements = []) => {
   availableElements.value = [...byId.values()]
 }
 
-const elementSearchKey = step => `${step.element_group_id ?? ''}\u0000${step.element_page || ''}`
-
-const fetchElementsForStep = async step => {
+const fetchElementsForStep = async (step, pageId = step.element_group_id ?? null) => {
   if (!projectId.value) return
   const project = projectId.value
   const requestId = elementLibraryRequestId
-  const pageId = step.element_group_id ?? null
-  const pageName = pageId == null ? String(step.element_page || '').trim() : ''
-  if (pageId == null && !pageName) return
-  const cacheKey = elementSearchKey(step)
+  const pageName = pageId == null ? String(step.element_page || '') : ''
+  if (pageId == null && !pageName.trim()) return
+  // 同一个分组的步骤共用候选，旧步骤仅有页面名称时按原名称查询。
+  const cacheKey = pageId == null ? `page:${pageName}` : `group:${pageId}`
   if (elementSearchCache.has(cacheKey) || elementSearchInFlight.has(cacheKey)) return
 
   elementSearchInFlight.add(cacheKey)
   try {
-    const response = await getElements({
+    const { data } = await getElements({
       project,
       group: pageId ?? undefined,
-      page_name: pageName || undefined
+      page_name: pageName || undefined,
+      paginate: false
     })
     if (requestId !== elementLibraryRequestId || project !== projectId.value) return
-    mergeAvailableElements(response.data.results || response.data)
+    mergeAvailableElements(data)
     elementSearchCache.add(cacheKey)
   } catch (error) {
     if (requestId !== elementLibraryRequestId) return
@@ -1245,8 +1245,8 @@ const fetchElementsForStep = async step => {
 const loadElementPages = async (project, generation) => {
   elementLibraryLoading.value = true
   try {
-    // 元素树只用于后台准备页面选项，不阻塞用例首屏渲染。
-    const { data } = await getElementTree({ project })
+    // 页面选项只依赖分组树，独立于用例首屏和元素候选加载。
+    const { data } = await getElementGroupTree({ project })
     if (generation !== treeProjectGeneration || String(projectId.value) !== String(project)) return
     pages.value = buildElementPageOptions(data)
   } catch (error) {
@@ -1417,6 +1417,7 @@ const hydrateTestCaseSteps = (steps = []) => steps.map(step => {
           id: elementId,
           name: step.element_name || `元素 #${elementId}`,
           page: step.element_page || '',
+          group_id: step.element_group_id,
           locator_value: step.element_locator || '',
           locator_strategy: step.element_locator_strategy || '',
           locator_options: step.element_locator_options || {}

@@ -1406,7 +1406,7 @@ export default {
     allPages: 'All Pages',
     selectElement: 'Select Element',
     inputValue: 'Input Value:',
-    inputPlaceholder: 'Enter content, supports variables like \'{random_phone()}\'',
+    inputPlaceholder: `Enter content, supports variables like '{'{'}random_phone(){'}'}'`,
     switchTabPlaceholder: 'Enter index (0,1...) or leave empty for latest',
     navigatePlaceholder: 'Enter a full URL, e.g. https://example.com',
     insertVariable: 'Insert Dynamic Variable',
