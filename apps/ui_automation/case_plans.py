@@ -7,21 +7,35 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef
 
 from .case_tree import lock_tree_project
-from .models import TestCase, TestCasePrerequisite, TestCaseStep
+from .models import Element, TestCase, TestCasePrerequisite, TestCaseStep
 
 
-def _snapshot_step(step):
+def _element_snapshot(element):
+    """冻结元素定位信息，避免执行期间元素库修改影响已受理的用例。"""
+    if not element:
+        return None
+    return {
+        'id': element.id, 'name': element.name, 'locator_value': element.locator_value,
+        'locator_strategy': element.locator_strategy.name if element.locator_strategy else 'css',
+        'locator_options': element.locator_options or {},
+    }
+
+
+def _snapshot_step(step, condition_element=None):
     element = step.element
+    action_params = deepcopy(step.action_params or {})
+    condition = action_params.get('condition')
+    if isinstance(condition, dict) and condition_element:
+        action_params['condition'] = {
+            **condition,
+            'element': _element_snapshot(condition_element),
+        }
     return {
         'id': step.id, 'action_type': step.action_type, 'description': step.description,
         'input_value': step.input_value, 'wait_time': step.wait_time,
         'assert_type': step.assert_type, 'assert_value': step.assert_value,
-        'action_params': step.action_params or {},
-        'element': None if not element else {
-            'id': element.id, 'name': element.name, 'locator_value': element.locator_value,
-            'locator_strategy': element.locator_strategy.name if element.locator_strategy else 'css',
-            'locator_options': element.locator_options or {},
-        },
+        'action_params': action_params,
+        'element': _element_snapshot(element),
     }
 
 
@@ -40,10 +54,22 @@ def _load_snapshot(project_id, root_ids):
         referenced=Exists(TestCasePrerequisite.objects.filter(prerequisite_case_id=OuterRef('pk'))),
     ).only('id', 'name').in_bulk()
     snapshots = defaultdict(list)
-    steps = TestCaseStep.objects.filter(test_case_id__in=cases.keys()).select_related(
+    steps = list(TestCaseStep.objects.filter(test_case_id__in=cases.keys()).select_related(
         'element', 'element__locator_strategy').order_by('test_case_id', 'step_number')
+    )
+    condition_element_ids = {
+        condition.get('element_id')
+        for step in steps
+        for condition in [(step.action_params or {}).get('condition') or {}]
+        if isinstance(condition.get('element_id'), int) and condition.get('element_id') > 0
+    }
+    condition_elements = Element.objects.filter(
+        project_id=project_id, pk__in=condition_element_ids
+    ).select_related('locator_strategy').in_bulk()
     for step in steps:
-        snapshots[step.test_case_id].append(_snapshot_step(step))
+        condition = (step.action_params or {}).get('condition') or {}
+        condition_element = condition_elements.get(condition.get('element_id'))
+        snapshots[step.test_case_id].append(_snapshot_step(step, condition_element))
     return links, cases, snapshots
 
 

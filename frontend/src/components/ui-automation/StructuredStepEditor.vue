@@ -134,6 +134,63 @@
             <el-button v-if="helperActions && element.assert_type !== 'isNotVisible'" class="data-factory-button" type="primary" size="default" :icon="MagicStick" :title="t('uiAutomation.stepEditor.selectFactoryData')" :aria-label="t('uiAutomation.stepEditor.selectFactoryData')" @click="emit('helper', { step: element, field: 'assert_value' })" />
             <el-button v-if="helperActions && element.assert_type !== 'isNotVisible'" class="variable-helper-button" size="default" :title="t('uiAutomation.testCase.insertVariable')" :aria-label="t('uiAutomation.testCase.insertVariable')" @click="emit('variable', { step: element, field: 'assert_value' })"><el-icon><MagicStick /></el-icon></el-button>
           </div>
+          <!-- 条件配置放在步骤内容末尾，条件未满足时运行器会跳过当前步骤。 -->
+          <div class="condition-editor">
+            <div class="condition-toggle">
+              <span>{{ t('uiAutomation.stepEditor.executionCondition') }}</span>
+              <el-switch
+                :model-value="hasCondition(element)"
+                @change="enabled => toggleCondition(element, enabled)"
+              />
+              <el-checkbox v-if="hasCondition(element)" v-model="element.action_params.condition.negate" @change="emitSteps">
+                {{ t('uiAutomation.stepEditor.conditionNegate') }}
+              </el-checkbox>
+            </div>
+            <div v-if="hasCondition(element)" class="step-field condition-row">
+              <ElementPageSelect
+                v-if="conditionNeedsElement(element) && pages.length"
+                :model-value="getConditionPageId(element)"
+                :options="pages"
+                class="page-selector"
+                size="default"
+                :placeholder="t('uiAutomation.stepEditor.page')"
+                @change="(id, name) => onConditionPageChange(element, id, name)"
+              />
+              <el-select
+                v-if="conditionNeedsElement(element)"
+                :model-value="getConditionElementId(element)"
+                class="element-selector"
+                size="default"
+                filterable
+                fit-input-width
+                popper-class="element-selector-popper"
+                clearable
+                :loading="elementsLoading"
+                :placeholder="t('uiAutomation.stepEditor.conditionElement')"
+                @visible-change="visible => onConditionSelectorVisible(element, visible)"
+                @change="id => onConditionElementChange(element, id)"
+              >
+                <el-option v-for="item in getElementsForCondition(element)" :key="item.id" :label="elementOptionLabel(item)" :value="item.id" />
+              </el-select>
+              <el-select v-model="element.action_params.condition.assert_type" class="condition-assert-type" size="default" :placeholder="t('uiAutomation.stepEditor.conditionAssertType')" @change="onConditionAssertTypeChange(element)">
+                <el-option :label="t('uiAutomation.testCase.assertTextContains')" value="textContains" />
+                <el-option :label="t('uiAutomation.testCase.assertTextEquals')" value="textEquals" />
+                <el-option :label="t('uiAutomation.testCase.assertIsVisible')" value="isVisible" />
+                <el-option :label="t('uiAutomation.testCase.assertExists')" value="exists" />
+                <el-option :label="t('uiAutomation.testCase.assertIsNotVisible')" value="isNotVisible" />
+                <el-option :label="t('uiAutomation.testCase.assertHasAttribute')" value="hasAttribute" />
+                <el-option :label="t('uiAutomation.testCase.assertUrlContains')" value="urlContains" />
+              </el-select>
+              <el-input
+                v-if="element.action_params.condition.assert_type !== 'isVisible' && element.action_params.condition.assert_type !== 'isNotVisible' && element.action_params.condition.assert_type !== 'exists'"
+                v-model="element.action_params.condition.assert_value"
+                class="condition-assert-value"
+                size="default"
+                :placeholder="t('uiAutomation.stepEditor.conditionAssertValue')"
+                @input="emitSteps"
+              />
+            </div>
+          </div>
           </div>
         </section>
       </template>
@@ -196,6 +253,7 @@ const hasElement = step => Boolean(step.element_id)
 const locatorOptionsText = options => JSON.stringify(options || {})
 // 关闭的选择器只保留已选项，避免每个步骤都创建整份元素库的选项组件。
 const activeElementStep = ref(null)
+const conditionPageIds = ref(new Map())
 const elementsById = computed(() => new Map(props.elements.map(item => [String(item.id), item])))
 const elementsByPage = computed(() => {
   const groups = new Map()
@@ -209,6 +267,17 @@ const elementsByPage = computed(() => {
 })
 // 按 ID 从实际候选项中查找已选元素，标签由 el-select 匹配 el-option 后生成。
 const selectedElement = step => elementsById.value.get(String(step.element_id))
+const getCondition = step => step.action_params?.condition
+const hasCondition = step => Boolean(getCondition(step))
+const getConditionElementId = step => getCondition(step)?.element_id || ''
+const selectedConditionElement = step => elementsById.value.get(String(getConditionElementId(step)))
+const conditionKey = step => `${getStepKey(step)}-condition`
+const conditionNeedsElement = step => getCondition(step)?.assert_type !== 'urlContains'
+const getConditionPageId = step => (
+  getElementPageId(selectedConditionElement(step))
+  ?? conditionPageIds.value.get(conditionKey(step))
+  ?? null
+)
 // 优先回显元素所属页面，旧元素未分组时使用用户为步骤选定的页面。
 const getStepPageId = step => getElementPageId(selectedElement(step) || step.target_element) ?? step.element_group_id ?? null
 const getElementsForStep = step => {
@@ -220,12 +289,30 @@ const getElementsForStep = step => {
     : elementsByPage.value.get(String(pageId)) || []
   return selected && !elements.includes(selected) ? [selected, ...elements] : elements
 }
+const getElementsForCondition = step => {
+  const selected = selectedConditionElement(step)
+  if (activeElementStep.value !== conditionKey(step)) return selected ? [selected] : []
+  const pageId = getConditionPageId(step)
+  const elements = pageId == null
+    ? props.elements
+    : elementsByPage.value.get(String(pageId)) || []
+  return selected && !elements.includes(selected) ? [selected, ...elements] : elements
+}
 const onElementSelectorVisible = (step, visible) => {
   if (visible) {
     activeElementStep.value = getStepKey(step)
     // 已保存的步骤已有页面，首次展开候选时也需要加载该页。
     emit('open-element-selector', step, getStepPageId(step))
   } else if (activeElementStep.value === getStepKey(step)) {
+    activeElementStep.value = null
+  }
+}
+const onConditionSelectorVisible = (step, visible) => {
+  if (visible) {
+    activeElementStep.value = conditionKey(step)
+    // 条件元素按用户选择的页面分组加载，避免首屏加载整个元素库。
+    emit('open-element-selector', step, getConditionPageId(step), 'condition')
+  } else if (activeElementStep.value === conditionKey(step)) {
     activeElementStep.value = null
   }
 }
@@ -332,6 +419,52 @@ const onElementChange = (step, id) => {
   }
   emitSteps()
 }
+const toggleCondition = (step, enabled) => {
+  if (!step.action_params || typeof step.action_params !== 'object') step.action_params = {}
+  if (enabled) {
+    step.action_params.condition = {
+      element_id: '',
+      assert_type: 'exists',
+      assert_value: '',
+      negate: false
+    }
+  } else {
+    delete step.action_params.condition
+    conditionPageIds.value.delete(conditionKey(step))
+  }
+  emitSteps()
+}
+const onConditionAssertTypeChange = step => {
+  const condition = getCondition(step)
+  if (!condition) return
+  if (condition.assert_type === 'urlContains') {
+    condition.element_id = ''
+    conditionPageIds.value.delete(conditionKey(step))
+  }
+  if (condition.assert_type === 'isVisible' || condition.assert_type === 'isNotVisible' || condition.assert_type === 'exists') {
+    condition.assert_value = ''
+  }
+  emitSteps()
+}
+const onConditionPageChange = (step, id) => {
+  const condition = getCondition(step)
+  if (!condition) return
+  const selected = selectedConditionElement(step)
+  const currentPageId = getConditionPageId(step)
+  const pageChanged = (currentPageId == null ? null : String(currentPageId)) !== (id == null ? null : String(id))
+  if (selected && pageChanged) condition.element_id = ''
+  conditionPageIds.value.set(conditionKey(step), id)
+  emitSteps()
+  emit('page-change', { step, refresh: !selected || pageChanged, condition: true, pageId: id })
+}
+const onConditionElementChange = (step, id) => {
+  const condition = getCondition(step)
+  if (!condition) return
+  const selected = elementsById.value.get(String(id))
+  condition.element_id = selected ? selected.id : ''
+  if (selected) conditionPageIds.value.set(conditionKey(step), getElementPageId(selected))
+  emitSteps()
+}
 </script>
 
 <style scoped>
@@ -349,6 +482,14 @@ const onElementChange = (step, id) => {
 }
 /* 动作、页面、元素按比例分配整行；最小宽度只用于保证文案可读，空间不足时换行。 */
 .action-row { flex-wrap: wrap; }
+.condition-editor { border-top: 1px dashed var(--el-border-color); padding-top: 8px; }
+/* 执行条件控制行与步骤名称摘要行保持相同高度，避免展开内容出现高低跳动。 */
+.condition-toggle { display: flex; align-items: center; gap: 10px; min-height: 32px; color: var(--el-text-color-regular); font-size: 13px; }
+.condition-row { flex-wrap: wrap; }
+.condition-row > .page-selector { flex: 2 1 18%; min-width: min(120px, 100%); }
+.condition-row > .element-selector { flex: 4 1 34%; min-width: min(180px, 100%); }
+.condition-row > .condition-assert-type { flex: 3 1 22%; min-width: min(160px, 100%); }
+.condition-row > .condition-assert-value { flex: 3 1 22%; min-width: min(160px, 100%); }
 .action-row > .action-selector { flex: 2 1 22%; min-width: min(180px, 100%); }
 .action-row > .page-selector { flex: 2 1 20%; min-width: min(120px, 100%); }
 .action-row > .element-selector { flex: 5 1 50%; min-width: min(220px, 100%); }

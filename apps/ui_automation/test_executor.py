@@ -404,6 +404,43 @@ class TestExecutor:
             self._step_progress('step_finish', {key: value for key, value in result.items()
                                                 if key != 'switched_page'})
 
+    def _evaluate_step_condition(self, step_data, execute_step):
+        """执行单步骤门控条件，返回 None 表示当前步骤没有条件。"""
+        condition = (step_data.get('action_params') or {}).get('condition')
+        if not condition:
+            return None
+
+        condition_step = dict(step_data)
+        condition_step.update({
+            'action_type': 'assert',
+            # 新快照把条件元素放在 action_params.condition 内，兼容旧快照中的顶层字段。
+            'element': condition.get('element') or step_data.get('condition_element'),
+            'assert_type': condition.get('assert_type', ''),
+            'assert_value': condition.get('assert_value', ''),
+            # 条件判断的 negate 只影响判断结果，不能污染目标步骤的动作参数。
+            'action_params': {'negate': False},
+        })
+        result = execute_step(condition_step)
+        matched = bool(result.get('success'))
+        if condition.get('negate'):
+            matched = not matched
+        return {'matched': matched, 'result': result}
+
+    @staticmethod
+    def _skipped_step_result(step_data, condition_result):
+        """生成条件未通过时的结构化步骤结果，保持用例整体可继续执行。"""
+        return {
+            'step_number': step_data['step_number'],
+            'is_prerequisite': bool(step_data.get('is_prerequisite')),
+            'action_type': step_data['action_type'],
+            'description': step_data.get('description', ''),
+            'success': True,
+            'skipped': True,
+            'condition_matched': False,
+            'skip_reason': '条件未通过',
+            'error': None,
+        }
+
     def execute_test_case_playwright_no_db(self, case_data):
         """使用 Playwright 执行单个测试用例（不访问数据库）
 
@@ -442,7 +479,13 @@ class TestExecutor:
                             case_data['id'], step_data['step_number'],
                             step_data['action_type'], step_data.get('wait_time'))
                 self._report_step_start(step_data)
-                step_result = self.execute_step_playwright(step_data)
+                condition_result = self._evaluate_step_condition(step_data, self.execute_step_playwright)
+                if condition_result is not None and not condition_result['matched']:
+                    step_result = self._skipped_step_result(step_data, condition_result)
+                else:
+                    step_result = self.execute_step_playwright(step_data)
+                    if condition_result is not None:
+                        step_result['condition_matched'] = True
                 result['steps'].append(step_result)
                 self._report_step_finish(step_result)
                 logger.info('[UiCase] 步骤结束 case_id=%s step=%s success=%s',
@@ -459,7 +502,11 @@ class TestExecutor:
 
                 # 步骤执行完后添加短暂延迟，确保页面状态稳定
                 # 特别是点击操作后，可能触发动画、下拉框展开等
-                if step_result['success'] and step_data['action_type'] in ['click', 'fill', 'hover']:
+                if (
+                    (condition_result is None or condition_result['matched'])
+                    and step_result['success']
+                    and step_data['action_type'] in ['click', 'fill', 'hover']
+                ):
                     import asyncio
                     import time as sync_time
                     # 点击操作后等待更长时间（下拉框展开动画）
@@ -534,7 +581,13 @@ class TestExecutor:
         try:
             # 遍历预先准备好的步骤数据
             for step_data in case_data['steps']:
-                step_result = self.execute_step_playwright(step_data)
+                condition_result = self._evaluate_step_condition(step_data, self.execute_step_playwright)
+                if condition_result is not None and not condition_result['matched']:
+                    step_result = self._skipped_step_result(step_data, condition_result)
+                else:
+                    step_result = self.execute_step_playwright(step_data)
+                    if condition_result is not None:
+                        step_result['condition_matched'] = True
                 result['steps'].append(step_result)
 
                 if not step_result['success']:
@@ -1715,13 +1768,25 @@ class TestExecutor:
             # 遍历预先准备好的步骤数据
             for step_data in case_data['steps']:
                 self._report_step_start(step_data)
-                step_result = self.execute_step_selenium(driver, step_data)
+                condition_result = self._evaluate_step_condition(
+                    step_data, lambda data: self.execute_step_selenium(driver, data)
+                )
+                if condition_result is not None and not condition_result['matched']:
+                    step_result = self._skipped_step_result(step_data, condition_result)
+                else:
+                    step_result = self.execute_step_selenium(driver, step_data)
+                    if condition_result is not None:
+                        step_result['condition_matched'] = True
                 result['steps'].append(step_result)
                 self._report_step_finish(step_result)
 
                 # 步骤执行完后添加短暂延迟，确保页面状态稳定
                 # 特别是点击操作后，可能触发动画、下拉框展开等
-                if step_result['success'] and step_data['action_type'] in ['click', 'fill', 'hover']:
+                if (
+                    (condition_result is None or condition_result['matched'])
+                    and step_result['success']
+                    and step_data['action_type'] in ['click', 'fill', 'hover']
+                ):
                     # 点击操作后等待更长时间（下拉框展开动画）
                     if step_data['action_type'] == 'click':
                         time.sleep(0.8)  # 等待800ms，确保下拉框完全展开
@@ -1789,7 +1854,15 @@ class TestExecutor:
             # 历史入口也使用同一上下文，避免绕过变量解析和脱敏逻辑。
             # 遍历预先准备好的步骤数据
             for step_data in case_data['steps']:
-                step_result = self.execute_step_selenium(driver, step_data)
+                condition_result = self._evaluate_step_condition(
+                    step_data, lambda data: self.execute_step_selenium(driver, data)
+                )
+                if condition_result is not None and not condition_result['matched']:
+                    step_result = self._skipped_step_result(step_data, condition_result)
+                else:
+                    step_result = self.execute_step_selenium(driver, step_data)
+                    if condition_result is not None:
+                        step_result['condition_matched'] = True
                 result['steps'].append(step_result)
 
                 if not step_result['success']:

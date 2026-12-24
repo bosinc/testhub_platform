@@ -1213,11 +1213,11 @@ const mergeAvailableElements = (elements = []) => {
   availableElements.value = [...byId.values()]
 }
 
-const fetchElementsForStep = async (step, pageId = step.element_group_id ?? null) => {
+const fetchElementsForStep = async (step, pageId = step.element_group_id ?? null, scope = 'target') => {
   if (!projectId.value) return
   const project = projectId.value
   const requestId = elementLibraryRequestId
-  const pageName = pageId == null ? String(step.element_page || '') : ''
+  const pageName = pageId == null && scope !== 'condition' ? String(step.element_page || '') : ''
   if (pageId == null && !pageName.trim()) return
   // 同一个分组的步骤共用候选，旧步骤仅有页面名称时按原名称查询。
   const cacheKey = pageId == null ? `page:${pageName}` : `group:${pageId}`
@@ -1261,8 +1261,18 @@ const getStepElementId = step => {
   return value && typeof value === 'object' ? value.id : value
 }
 
+const getConditionElementId = step => {
+  const condition = step?.action_params?.condition || {}
+  const value = condition.element_id ?? condition.element?.id
+  return value && typeof value === 'object' ? value.id : value
+}
+
 const loadElementsAfterPageChange = payload => {
   if (payload?.refresh === false) return
+  if (payload?.condition) {
+    fetchElementsForStep(payload.step, payload.pageId ?? null, 'condition')
+    return
+  }
   fetchElementsForStep(payload?.step || payload)
 }
 
@@ -1425,10 +1435,29 @@ const hydrateTestCaseSteps = (steps = []) => steps.map(step => {
       : null
   )
   if (element) mergeAvailableElements([element])
+  const actionParams = { ...(step.action_params || {}) }
+  const conditionElementId = getConditionElementId(step)
+  const conditionElementData = actionParams.condition?.element
+  const conditionElement = availableElements.value.find(item => String(item.id) === String(conditionElementId)) || (
+    conditionElementData || (
+      conditionElementId ? {
+          id: conditionElementId,
+          name: `元素 #${conditionElementId}`,
+          page: '',
+          group_id: null,
+          locator_value: '',
+          locator_strategy: '',
+          locator_options: {},
+          _conditionPlaceholder: true
+        } : null
+    )
+  )
+  if (conditionElement) mergeAvailableElements([conditionElement])
   const strategy = element?.locator_strategy?.name || element?.locator_strategy || step.element_locator_strategy || ''
   const locatorOptions = element?.locator_options || step.element_locator_options || {}
   return {
     ...step,
+    action_params: actionParams,
     element_id: elementId || '',
     element_group_id: element?.group_id ?? element?.group?.id ?? step.element_group_id ?? null,
     // 优先使用已查询的元素库数据，步骤详情字段作为候选尚未查询时的回退。

@@ -1323,7 +1323,12 @@ export default {
     generatedNavigateDescription: 'Navigate to URL "{url}"',
     generatedSwitchTabDescription: 'Switch to tab "{tab}"',
     generatedPressDescription: '{action} "{key}"',
-    generatedStorageStateDescription: 'Save login state'
+    generatedStorageStateDescription: 'Save login state',
+    executionCondition: 'Execution condition',
+    conditionElement: 'Condition element',
+    conditionAssertType: 'Condition assertion type',
+    conditionAssertValue: 'Condition assertion value',
+    conditionNegate: 'Reverse condition'
   },
 
   // Test Case Management
@@ -1432,6 +1437,8 @@ export default {
     errorInfo: 'Error Info',
     noLogs: 'No execution logs',
     step: 'Step',
+    stepSkipped: 'Skipped',
+    conditionNotMet: 'Condition not met',
     selectTestCase: 'Please select a test case',
     createTestCase: 'Create Test Case',
     editTestCase: 'Edit Test Case',

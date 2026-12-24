@@ -303,14 +303,22 @@ export const closeReservedUiRemoteWindow = target => {
 }
 
 // 完整步骤保存只提交业务字段；数据库 ID 用于同步，临时键与元素展示数据不落库。
-export const serializeUiCaseSteps = (steps = []) => steps.map(step => ({
-  ...(step.id == null ? {} : { id: step.id }),
-  action_type: step.action_type,
-  element_id: step.element_id || null,
-  input_value: step.input_value ?? '',
-  action_params: step.action_params ?? {},
-  wait_time: step.wait_time ?? 1000,
-  assert_type: step.assert_type ?? '',
-  assert_value: step.assert_value ?? '',
-  description: step.description ?? ''
-}))
+export const serializeUiCaseSteps = (steps = []) => steps.map(step => {
+  const actionParams = { ...(step.action_params || {}) }
+  if (actionParams.condition && typeof actionParams.condition === 'object') {
+    actionParams.condition = { ...actionParams.condition }
+    // 步骤详情中的条件元素仅用于回显，保存时仍只提交元素 ID。
+    delete actionParams.condition.element
+  }
+  return {
+    ...(step.id == null ? {} : { id: step.id }),
+    action_type: step.action_type,
+    element_id: step.element_id || null,
+    input_value: step.input_value ?? '',
+    action_params: actionParams,
+    wait_time: step.wait_time ?? 1000,
+    assert_type: step.assert_type ?? '',
+    assert_value: step.assert_value ?? '',
+    description: step.description ?? ''
+  }
+})

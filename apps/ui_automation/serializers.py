@@ -151,6 +151,42 @@ def validate_test_case_step_data(
     if element and project_id is not None and str(element.project_id) != str(project_id):
         raise serializers.ValidationError('目标元素必须属于当前项目')
 
+    # 条件门控配置保存在 action_params.condition 中，目标元素与当前步骤元素相互独立。
+    condition = (action_params or {}).get('condition')
+    if condition is not None:
+        if not isinstance(condition, dict):
+            raise serializers.ValidationError({'action_params': '执行条件必须是对象'})
+        allowed_fields = {'element_id', 'assert_type', 'assert_value', 'negate'}
+        unknown_fields = set(condition) - allowed_fields
+        if unknown_fields:
+            raise serializers.ValidationError({
+                'action_params': f'执行条件含未知字段: {", ".join(sorted(unknown_fields))}'
+            })
+
+        condition_assert_type = condition.get('assert_type')
+        if condition_assert_type not in dict(TestCaseStep.ASSERT_TYPE_CHOICES):
+            raise serializers.ValidationError({'action_params': '执行条件的断言类型无效'})
+        condition_assert_value = condition.get('assert_value', '')
+        if not isinstance(condition_assert_value, str):
+            raise serializers.ValidationError({'action_params': '执行条件的断言值必须是字符串'})
+        negate = condition.get('negate', False)
+        if not isinstance(negate, bool):
+            raise serializers.ValidationError({'action_params': '执行条件 negate 必须是布尔值'})
+
+        condition_element_id = condition.get('element_id')
+        if condition_assert_type == 'urlContains':
+            if condition_element_id not in (None, ''):
+                raise serializers.ValidationError({'action_params': 'URL包含条件不能绑定元素'})
+            if not condition_assert_value.strip():
+                raise serializers.ValidationError({'action_params': 'URL包含条件需要填写判断值'})
+        else:
+            if isinstance(condition_element_id, bool) or not isinstance(condition_element_id, int) or condition_element_id <= 0:
+                raise serializers.ValidationError({'action_params': '执行条件需要选择目标元素'})
+            if project_id is None or not Element.objects.filter(
+                pk=condition_element_id, project_id=project_id
+            ).exists():
+                raise serializers.ValidationError({'action_params': '执行条件目标元素不存在或不属于当前项目'})
+
     if action_type == 'click':
         from .playwright_engine import click_position
         try:
@@ -944,6 +980,72 @@ class CodeGenerationSerializer(serializers.Serializer):
         return data
 
 
+def _compact_element_data(element):
+    """返回步骤回显所需的最小元素信息，避免把完整元素对象嵌入动作参数。"""
+    if not element:
+        return None
+    return {
+        'id': element.id,
+        'name': element.name,
+        'page': element.page,
+        'group_id': element.group_id,
+        'locator_value': element.locator_value,
+        'locator_strategy': element.locator_strategy.name if element.locator_strategy else '',
+        'locator_options': element.locator_options or {},
+    }
+
+
+def _condition_element_for_step(step, condition_elements=None):
+    action_params = getattr(step, 'action_params', {}) or {}
+    condition = action_params.get('condition') if isinstance(action_params, dict) else None
+    element_id = condition.get('element_id') if isinstance(condition, dict) else None
+    if isinstance(element_id, bool) or not isinstance(element_id, int) or element_id <= 0:
+        return None
+    if condition_elements is None:
+        element = Element.objects.filter(pk=element_id).select_related('locator_strategy').first()
+    else:
+        element = condition_elements.get(element_id)
+    return _compact_element_data(element)
+
+
+def _action_params_with_condition_element(step, action_params, condition_elements=None):
+    """把执行条件元素详情嵌入步骤 action_params，供详情页直接回显。"""
+    if not isinstance(action_params, dict):
+        return action_params
+    condition = action_params.get('condition')
+    if not isinstance(condition, dict):
+        return action_params
+    element_data = _condition_element_for_step(step, condition_elements)
+    if not element_data:
+        return action_params
+    result = dict(action_params)
+    result['condition'] = {**condition, 'element': element_data}
+    return result
+
+
+class TestCaseStepListSerializer(serializers.ListSerializer):
+    """批量序列化步骤时一次加载执行条件元素，避免逐步骤查询。"""
+
+    def to_representation(self, data):
+        steps = list(data.all() if hasattr(data, 'all') else data)
+        condition_element_ids = {
+            step.action_params.get('condition', {}).get('element_id')
+            for step in steps
+            if isinstance(step.action_params, dict)
+            and isinstance(step.action_params.get('condition'), dict)
+            and isinstance(step.action_params.get('condition', {}).get('element_id'), int)
+            and not isinstance(step.action_params.get('condition', {}).get('element_id'), bool)
+        }
+        condition_elements = Element.objects.filter(
+            pk__in=condition_element_ids
+        ).select_related('locator_strategy').in_bulk()
+        self.child._condition_elements = condition_elements
+        try:
+            return super().to_representation(steps)
+        finally:
+            self.child._condition_elements = None
+
+
 class TestCaseStepSerializer(serializers.ModelSerializer):
     """测试用例步骤序列化器"""
     test_case = serializers.PrimaryKeyRelatedField(
@@ -966,11 +1068,19 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
         ]
         # 序号唯一性由共享步骤服务在重排后保证，插入/移动时允许占用目标序号。
         validators = []
+        list_serializer_class = TestCaseStepListSerializer
         extra_kwargs = {
             'assert_value': {
                 'help_text': 'hasAttribute 使用属性名或“属性名=期望值”，例如 href 或 href=https://example.com。',
             },
         }
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['action_params'] = _action_params_with_condition_element(
+            instance, data.get('action_params'), getattr(self, '_condition_elements', None)
+        )
+        return data
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1002,6 +1112,13 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
         project_id = getattr(test_case, 'project_id', None)
 
         action_params = attrs.get('action_params', getattr(self.instance, 'action_params', {})) or {}
+        # 详情响应中的 condition.element 是只读回显信息，保存时只保留元素 ID 和断言配置。
+        if isinstance(action_params, dict) and isinstance(action_params.get('condition'), dict):
+            condition = action_params['condition']
+            if 'element' in condition:
+                action_params = dict(action_params)
+                action_params['condition'] = {key: value for key, value in condition.items() if key != 'element'}
+                attrs['action_params'] = action_params
         if action_type == 'storageState' and not action_params:
             raise serializers.ValidationError({'action_params': '登录态动作参数不能为空'})
         validate_test_case_step_data(

@@ -1324,7 +1324,12 @@ export default {
     generatedNavigateDescription: '跳转URL“{url}”',
     generatedSwitchTabDescription: '切换到标签页“{tab}”',
     generatedPressDescription: '{action}“{key}”',
-    generatedStorageStateDescription: '保存登录态'
+    generatedStorageStateDescription: '保存登录态',
+    executionCondition: '执行条件',
+    conditionElement: '条件元素',
+    conditionAssertType: '条件断言类型',
+    conditionAssertValue: '条件断言值',
+    conditionNegate: '反向判断'
   },
 
   // 测试用例管理
@@ -1433,6 +1438,8 @@ export default {
     errorInfo: '错误信息',
     noLogs: '暂无执行日志',
     step: '步骤',
+    stepSkipped: '已跳过',
+    conditionNotMet: '条件未通过',
     selectTestCase: '请选择一个测试用例',
     createTestCase: '新建测试用例',
     editTestCase: '编辑测试用例',
