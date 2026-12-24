@@ -79,8 +79,11 @@ def build_case_plans(project_id, roots, engine):
             for step in snapshots[pk]:
                 number = len(plan['steps']) + 1
                 plan['steps'].append(dict(deepcopy(step), step_number=number, is_prerequisite=pk != root.pk))
-                if engine == 'selenium' and step['action_type'] == 'storageState' and not plan['validation_error']:
-                    plan['validation_error'] = f'步骤 {number} 为登录态操作 (storageState)，必须使用 Playwright 执行'
+                if engine == 'selenium' and not plan['validation_error']:
+                    if step['action_type'] == 'storageState':
+                        plan['validation_error'] = f'步骤 {number} 为登录态操作 (storageState)，必须使用 Playwright 执行'
+                    elif step['action_type'] == 'readClipboard':
+                        plan['validation_error'] = f'步骤 {number} 为读取剪贴板，必须使用 Playwright Chromium 执行'
     return plans
 
 

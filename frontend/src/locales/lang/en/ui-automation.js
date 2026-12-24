@@ -1394,6 +1394,7 @@ export default {
     actionClick: 'Click',
     actionFill: 'Fill Text',
     actionGetText: 'Get Text',
+    actionReadClipboard: 'Read Clipboard',
     actionWaitFor: 'Wait For Element',
     actionHover: 'Hover',
     actionScroll: 'Scroll',

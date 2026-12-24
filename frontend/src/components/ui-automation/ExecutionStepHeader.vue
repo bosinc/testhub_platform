@@ -10,6 +10,8 @@
       {{ t('uiAutomation.testCase.prerequisite.steps') }}
     </el-tag>
   </div>
+  <!-- 保留剪贴板文本的换行和空格，便于从执行日志中复制。 -->
+  <pre v-if="step.action_type === 'readClipboard' && step.success && typeof step.result === 'string'" class="clipboard-result">{{ step.result }}</pre>
 </template>
 
 <script setup>
@@ -45,5 +47,11 @@ const { t } = useI18n()
   overflow-wrap: anywhere;
   color: #909399;
   font-size: 14px;
+}
+
+.clipboard-result {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 </style>

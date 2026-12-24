@@ -792,6 +792,7 @@ class TestCaseStep(models.Model):
         ('navigate', '跳转URL'),
         ('setVariable', '设置临时变量'),
         ('storageState', '登录态'),
+        ('readClipboard', '读取剪贴板'),
     ]
 
     ASSERT_TYPE_CHOICES = [

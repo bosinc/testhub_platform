@@ -11,6 +11,7 @@ from .models import (
 )
 from django.contrib.auth import get_user_model
 from urllib.parse import urlparse
+from .variable_context import NAME
 import re
 import json
 
@@ -133,6 +134,11 @@ def validate_test_case_step_data(
             raise serializers.ValidationError('请输入有效的http/https URL')
         if element:
             raise serializers.ValidationError('跳转URL步骤不能绑定元素')
+    elif action_type == 'readClipboard':
+        if element:
+            raise serializers.ValidationError('读取剪贴板步骤不能绑定元素')
+        if not NAME.fullmatch(str(assert_value or '').strip()):
+            raise serializers.ValidationError({'assert_value': '请填写有效的临时变量名，只能使用字母、数字和下划线，且不能以数字开头'})
     elif action_type == 'assert' and assert_type == 'urlContains':
         if not str(assert_value or '').strip():
             raise serializers.ValidationError('URL包含断言需要填写断言值')

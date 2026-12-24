@@ -1395,6 +1395,7 @@ export default {
     actionClick: '点击',
     actionFill: '输入文本',
     actionGetText: '获取文本',
+    actionReadClipboard: '读取剪贴板',
     actionWaitFor: '等待元素',
     actionHover: '悬停',
     actionScroll: '滚动',

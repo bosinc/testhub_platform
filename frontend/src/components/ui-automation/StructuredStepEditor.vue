@@ -109,8 +109,10 @@
               </el-option>
             </el-select>
           </div>
-          <div v-else-if="element.action_type === 'getText'" class="step-field">
-            <el-input v-model="element.assert_value" size="default" :placeholder="t('uiAutomation.stepEditor.saveToVariable')" @input="emitSteps" />
+          <!-- 剪贴板读取需要目标变量；超时值与其他步骤一样以毫秒保存。 -->
+          <div v-else-if="['getText', 'readClipboard'].includes(element.action_type)" class="step-field">
+            <el-input v-model="element.assert_value" size="default" :placeholder="t(element.action_type === 'readClipboard' ? 'uiAutomation.stepEditor.variableName' : 'uiAutomation.stepEditor.saveToVariable')" @input="emitSteps" />
+            <el-input-number v-if="element.action_type === 'readClipboard'" v-model="element.wait_time" :min="100" :max="30000" :step="100" size="default" :aria-label="t('uiAutomation.testCase.waitTime')" @change="emitSteps" />
           </div>
           <div v-else-if="needsInput(element.action_type)" class="step-field">
             <el-input v-model="element.input_value" size="default" :placeholder="t(element.action_type === 'navigate' ? 'uiAutomation.stepEditor.url' : 'uiAutomation.stepEditor.inputValue')" @input="emitSteps" />
@@ -169,7 +171,7 @@ const unlinkPrerequisite = id => {
 }
 
 // 动作标识保持不变，仅展示文案随当前语言即时更新。
-const actionTypes = ['click', 'fill', 'press', 'select', 'check', 'uncheck', 'hover', 'getText', 'waitFor', 'scroll', 'screenshot', 'assert', 'wait', 'switchTab', 'navigate', 'setVariable', 'storageState']
+const actionTypes = ['click', 'fill', 'press', 'select', 'check', 'uncheck', 'hover', 'getText', 'readClipboard', 'waitFor', 'scroll', 'screenshot', 'assert', 'wait', 'switchTab', 'navigate', 'setVariable', 'storageState']
 const actions = computed(() => actionTypes.map(value => ({
   value,
   // 登录态复用管理模块的统一文案，避免维护重复翻译键。
@@ -189,7 +191,7 @@ const addStep = () => localSteps.value = [...localSteps.value, {
 }]
 const removeStep = index => { localSteps.value = localSteps.value.filter((_, i) => i !== index) }
 const needsInput = action => ['fill', 'press', 'select'].includes(action)
-const needsElement = step => !['wait', 'switchTab', 'screenshot', 'navigate', 'setVariable', 'storageState'].includes(step.action_type) && !(step.action_type === 'assert' && step.assert_type === 'urlContains')
+const needsElement = step => !['wait', 'switchTab', 'screenshot', 'navigate', 'setVariable', 'storageState', 'readClipboard'].includes(step.action_type) && !(step.action_type === 'assert' && step.assert_type === 'urlContains')
 const hasElement = step => Boolean(step.element_id)
 const locatorOptionsText = options => JSON.stringify(options || {})
 // 关闭的选择器只保留已选项，避免每个步骤都创建整份元素库的选项组件。
@@ -263,7 +265,7 @@ const onPageChange = (step, id, name) => {
 }
 const onActionChange = step => {
   if (!['fill', 'press', 'select', 'navigate', 'switchTab', 'setVariable'].includes(step.action_type)) step.input_value = ''
-  if (!['wait', 'waitFor'].includes(step.action_type)) step.wait_time = 1000
+  if (!['wait', 'waitFor', 'readClipboard'].includes(step.action_type)) step.wait_time = 1000
   if (step.action_type !== 'assert') { step.assert_type = 'textContains'; step.assert_value = '' }
   if (!needsElement(step)) {
     clearElement(step)
@@ -271,6 +273,7 @@ const onActionChange = step => {
     step.element_page = ''
   }
   if (step.action_type === 'storageState') step.action_params = { operation: 'save', mode: 'save_as', name: '', storage_state_id: null }
+  if (step.action_type === 'readClipboard') step.action_params = {}
   emitSteps()
 }
 // 覆盖时沿用目标登录态名称，兼容保存校验并避免隐藏的旧名称重命名目标。

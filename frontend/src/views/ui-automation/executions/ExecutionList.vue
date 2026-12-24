@@ -55,12 +55,19 @@
         <el-table-column prop="id" label="ID" width="60" align="center" />
         <el-table-column prop="test_case_name" :label="$t('uiAutomation.execution.caseName')" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">
-            <el-link type="primary" :disabled="!row.test_case" @click="viewTestCase(row)">
-              {{ row.test_case_name }}
+            <!-- 链接内容单独约束宽度，确保长用例名称显示省略号。 -->
+            <el-link
+              class="case-name-link"
+              type="primary"
+              :disabled="!row.test_case"
+              :title="row.test_case_name || ''"
+              @click="viewTestCase(row)"
+            >
+              <span class="case-name-text">{{ row.test_case_name }}</span>
             </el-link>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('uiAutomation.scheduledTask.relatedTask')" min-width="120" show-overflow-tooltip>
+        <el-table-column :label="$t('uiAutomation.scheduledTask.relatedTask')" min-width="100" show-overflow-tooltip>
           <template #default="{ row }">{{ row.scheduled_task_name || '-' }}</template>
         </el-table-column>
         <el-table-column prop="status" :label="$t('uiAutomation.execution.statusFilter')" width="100" align="center">
@@ -148,7 +155,7 @@
         </el-descriptions>
 
         <!-- 执行结果选项卡 -->
-        <el-tabs v-model="activeTab" class="execution-tabs" style="margin-top: 20px;">
+        <el-tabs v-model="activeTab" class="execution-tabs" style="margin-top: 5px;">
           <!-- 执行日志 - 所有状态都显示 -->
           <el-tab-pane :label="$t('uiAutomation.execution.executionLogs')" name="logs">
             <div class="logs-container">
@@ -670,6 +677,23 @@ onMounted(async () => {
 
 .task-filter-tag {
   flex-shrink: 0;
+}
+
+// 用例名称较长时保持单行并显示省略号，悬停时通过 title 查看完整名称。
+.case-name-link {
+  display: flex;
+  justify-content: flex-start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.case-name-link :deep(.el-link__inner) {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 固定操作列宽度并禁止按钮换行，确保三项操作保持在同一行。 */

@@ -58,6 +58,7 @@ const ACTION_LABEL_KEYS = {
   check: 'actionCheck',
   uncheck: 'actionUncheck',
   gettext: 'actionGetText',
+  readclipboard: 'actionReadClipboard',
   waitfor: 'actionWaitFor',
   hover: 'actionHover',
   scroll: 'actionScroll',

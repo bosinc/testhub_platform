@@ -12,10 +12,10 @@
 """
 import json
 from datetime import timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase as DjangoTestCase
+from django.test import SimpleTestCase, TestCase as DjangoTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -87,6 +87,69 @@ class StorageStateStepTest(SingleCaseFixture):
         self.assertTrue(result['success'])
         executor._execute_storage_state_action.assert_called_once_with(
             {'operation': 'switch', 'storage_state_id': 3})
+
+
+class ReadClipboardStepTest(SimpleTestCase):
+    def setUp(self):
+        self.executor = TestExecutor()
+        self.page = self.executor.current_page = MagicMock()
+        self.page.evaluate.return_value = 'https://example.com'
+        self.step = {'step_number': 1, 'action_type': 'readClipboard', 'description': '',
+                     'assert_value': 'purchase_link', 'element': None, 'wait_time': 1500}
+
+    def test_text_is_preserved_in_the_report_and_for_the_next_step(self):
+        link = 'https://example.com/purchase?token=a%2Bb#checkout'
+        handle = self.page.wait_for_function.return_value
+        handle.json_value.return_value = {'text': link}
+
+        result = self.executor.execute_step_playwright(self.step)
+        self.assertTrue(result['success'])
+        self.assertEqual(result['result'], link)
+        self.assertEqual(result['variables'], {'purchase_link': link})
+        self.page.context.grant_permissions.assert_called_once_with(
+            ['clipboard-read'], origin='https://example.com')
+        self.page.context.clear_permissions.assert_called_once_with()
+        handle.dispose.assert_called_once_with()
+
+        with patch.object(self.executor, '_goto_with_load_fallback') as goto:
+            result = self.executor.execute_step_playwright(dict(
+                self.step, action_type='navigate', input_value='{{purchase_link}}'))
+        goto.assert_called_once_with(self.page, link, timeout=30000)
+        self.assertTrue(result['success'])
+
+    def test_clipboard_result_is_visible_even_when_variable_snapshot_is_masked(self):
+        clipboard_text = 'https://example.com/purchase?token=a%2Bb#checkout'
+        self.page.wait_for_function.return_value.json_value.return_value = {'text': clipboard_text}
+
+        result = self.executor.execute_step_playwright(dict(self.step, assert_value='purchase_token'))
+
+        self.assertEqual(result['result'], clipboard_text)
+        self.assertEqual(result['variables'], {'purchase_token': '***'})
+
+    def test_failed_read_revokes_permission_and_leaves_no_variable(self):
+        self.page.wait_for_function.side_effect = TimeoutError('读取剪贴板超时')
+        result = self.executor.execute_step_playwright(self.step)
+        self.assertFalse(result['success'])
+        self.assertTrue(result['timed_out'])
+        self.assertEqual(self.executor.variables.values, {})
+        self.page.context.clear_permissions.assert_called_once_with()
+
+    def test_case_grants_write_before_copy_and_clears_permissions_after_read(self):
+        self.page.wait_for_function.return_value.json_value.return_value = {'text': 'copied text'}
+        click = dict(self.step, action_type='click', assert_value='', element={
+            'locator_strategy': 'css', 'locator_value': '#copy',
+        })
+        result = self.executor.execute_test_case_playwright_no_db({
+            'id': 1, 'name': '读取剪贴板',
+            'steps': [click, dict(self.step, step_number=2), dict(click, step_number=3)],
+        })
+
+        self.assertEqual(result['status'], 'passed', result)
+        self.assertEqual(self.page.context.grant_permissions.call_args_list, [
+            call(['clipboard-write'], origin='https://example.com'),
+            call(['clipboard-read'], origin='https://example.com'),
+        ])
+        self.page.context.clear_permissions.assert_called_once_with()
 
 
 class RunSingleCaseTest(SingleCaseFixture):

@@ -32,7 +32,7 @@ from .models import (
 from .case_plans import build_case_plans
 from .case_screenshots import capture_failure_screenshot
 from .variable_context import UiVariableContext, as_text
-from .playwright_engine import build_playwright_locator, click_position
+from .playwright_engine import PlaywrightTestEngine, build_playwright_locator, click_position
 from .browser_processes import owned_processes, process_tree, terminate_processes
 
 
@@ -426,10 +426,16 @@ class TestExecutor:
         try:
             # 遍历预先准备好的步骤数据
             just_switched_tab = False  # 跟踪是否刚切换了标签页
-            for step_data in case_data['steps']:
+            steps = case_data['steps']
+            last_clipboard_read = max((index for index, step in enumerate(steps)
+                                       if step['action_type'] == 'readClipboard'), default=-1)
+            for index, step_data in enumerate(steps):
                 # 如果刚切换了标签页，传递这个信息
                 step_data['_just_switched_tab'] = just_switched_tab
                 just_switched_tab = False  # 重置标志
+                # 无头 Chromium 默认拒绝网页写入；仅为后续会读取剪贴板的交互准备写入权限。
+                if index < last_clipboard_read and step_data['action_type'] in {'click', 'press'}:
+                    step_data = {**step_data, '_allow_clipboard_write': True}
 
                 # 在浏览器动作之前记录进度，定位尚未返回、因此还未落库的步骤。
                 logger.info('[UiCase] 步骤开始 case_id=%s step=%s action=%s wait_time=%s',
@@ -569,7 +575,8 @@ class TestExecutor:
             result['variables'] = self.variables.snapshot()
         if result.get('error'):
             result['error'] = self.variables.redact(result['error'])
-        if isinstance(result.get('result'), str):
+        # 读取剪贴板的结果用于在报告中原样展示，变量快照仍使用通用规则。
+        if step_data['action_type'] != 'readClipboard' and isinstance(result.get('result'), str):
             result['result'] = self.variables.redact(result['result'])
         return result
 
@@ -611,10 +618,21 @@ class TestExecutor:
             # DOM 输入和文本断言使用字符串；上下文中的变量仍保留原始类型。
             step_data['input_value'] = as_text(step_data.get('input_value', ''))
             step_data['assert_value'] = as_text(step_data.get('assert_value', ''))
+            if step_data.get('_allow_clipboard_write') and PlaywrightTestEngine.normalize_browser_type(self.browser) == 'chromium':
+                origin = self._clipboard_origin(self.current_page)
+                if origin:
+                    self.current_page.context.grant_permissions(['clipboard-write'], origin=origin)
             # 登录态动作会改变执行上下文，必须优先于普通页面动作处理。
             if step_data['action_type'] == 'storageState':
                 self._execute_storage_state_action(step_data.get('action_params') or {})
                 step_result['success'] = True
+            elif step_data['action_type'] == 'readClipboard':
+                save_name = step_data['assert_value'].strip()
+                if self.variables.types.get(save_name, 'string') != 'string':
+                    raise ValueError('剪贴板内容只能保存到字符串变量')
+                text = self._read_clipboard(timeout_ms)
+                self.variables.set_temporary(save_name, text)
+                step_result.update(success=True, result=text, saved_variable=save_name)
             elif step_data['action_type'] == 'navigate':
                 url = step_data.get('input_value', '')
                 if not url:
@@ -1369,6 +1387,44 @@ class TestExecutor:
             print(f"   错误信息: {error_str[:500]}")  # 限制长度避免刷屏
 
         return step_result
+
+    @staticmethod
+    def _clipboard_origin(page):
+        return page.evaluate("() => isSecureContext && location.origin !== 'null' ? location.origin : null")
+
+    def _read_clipboard(self, timeout_ms):
+        """读取当前页面能访问的纯文本剪贴板，保留原始内容。"""
+        if PlaywrightTestEngine.normalize_browser_type(self.browser) != 'chromium':
+            raise ValueError('读取剪贴板需要使用 Playwright Chromium')
+
+        page = self.current_page
+        page.bring_to_front()
+        origin = self._clipboard_origin(page)
+        if not origin:
+            raise ValueError('读取剪贴板需要安全来源，例如 HTTPS 或 localhost')
+
+        # 只为当前来源临时授权，读取完成后撤销；由 Playwright 控制 Promise 的最长等待时间。
+        context = page.context
+        context.grant_permissions(['clipboard-read'], origin=origin)
+        try:
+            handle = page.wait_for_function(
+                """async (origin) => {
+                    if (location.origin !== origin) throw new Error('读取时页面来源已改变');
+                    return {text: await navigator.clipboard.readText()};
+                }""",
+                arg=origin,
+                timeout=timeout_ms,
+            )
+            try:
+                text = handle.json_value()['text']
+            finally:
+                handle.dispose()
+        finally:
+            context.clear_permissions()
+
+        if not text:
+            raise ValueError('剪贴板没有可读取的纯文本')
+        return text
 
     def _execute_storage_state_action(self, params):
         """在同步 Playwright 上下文中执行保存、切换或清除登录态。"""

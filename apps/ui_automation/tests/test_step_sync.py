@@ -6,6 +6,7 @@ from django.db import IntegrityError
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from apps.ui_automation.case_plans import build_case_plan
 from apps.ui_automation.models import TestCase as UiCase, TestCaseStep, UiProject
 
 
@@ -54,6 +55,19 @@ class UiStepSyncTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['steps'], [])
         self.assertFalse(self.case.steps.exists())
+
+    def test_read_clipboard_requires_variable_and_can_be_saved_without_element(self):
+        step = {'action_type': 'readClipboard', 'wait_time': 1500}
+        response = self.client.patch(self.url, {'steps': [step]}, format='json')
+        self.assertEqual(response.status_code, 400)
+
+        step['assert_value'] = 'purchase_link'
+        response = self.client.patch(self.url, {'steps': [step]}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        saved = self.case.steps.get()
+        self.assertEqual(saved.assert_value, 'purchase_link')
+        self.assertIsNone(saved.element_id)
+        self.assertIn('Playwright Chromium', build_case_plan(self.case, 'selenium')['validation_error'])
 
     def test_invalid_ids_and_null_steps_do_not_partially_save(self):
         other = UiCase.objects.create(name='同项目另一用例', project=self.project, created_by=self.user)
