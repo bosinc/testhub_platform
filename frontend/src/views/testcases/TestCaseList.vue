@@ -152,7 +152,12 @@
             clearable
             @change="handleFilter"
           />
-          <el-tooltip :content="$t('testcase.dateRangeTip')" placement="top" :show-after="400">
+          <el-tooltip
+            :content="$t('testcase.dateRangeTip')"
+            placement="top"
+            :show-after="400"
+            :disabled="tooltipsDisabled"
+          >
             <!-- Tooltip 需要原生单根节点，避免直接包裹 ElDatePicker 时的运行时指令警告。 -->
             <span class="filter-date-wrapper">
               <el-date-picker
@@ -201,7 +206,12 @@
           <el-table-column prop="id" :label="$t('testcase.caseId')" width="60" sortable="custom" />
           <el-table-column prop="title" :label="$t('testcase.caseTitle')" min-width="360">
             <template #default="{ row }">
-              <el-tooltip :content="row.title" placement="top" :show-after="500">
+              <el-tooltip
+                :content="row.title"
+                placement="top"
+                :show-after="500"
+                :disabled="tooltipsDisabled"
+              >
                 <div
                   class="case-title"
                   role="link"
@@ -498,8 +508,8 @@
 <script setup>
 defineOptions({ name: 'TestCaseList' })
 
-import { ref, onMounted, onUnmounted, computed, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, onMounted, onUnmounted, onActivated, onDeactivated, computed, nextTick } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox, ElLoading } from 'element-plus'
 import { Plus, Search, Download, Delete, Edit, Upload, Folder, FolderOpened, MoreFilled, Loading, Monitor, Link } from '@element-plus/icons-vue'
@@ -525,6 +535,17 @@ const { t, locale } = useI18n()
 const router = useRouter()
 const PRIORITY_OPTIONS = ['low', 'medium', 'high', 'critical']
 const TEST_TYPE_OPTIONS = ['functional', 'integration', 'api', 'ui', 'performance', 'security']
+// 页面被 keep-alive 缓存时，先关闭 teleport 到 body 的 tooltip，避免离开列表后引用旧节点。
+const tooltipsDisabled = ref(false)
+const disableTooltips = () => {
+  tooltipsDisabled.value = true
+}
+const enableTooltips = () => {
+  tooltipsDisabled.value = false
+}
+onBeforeRouteLeave(disableTooltips)
+onDeactivated(disableTooltips)
+onActivated(enableTooltips)
 // 新建 / 编辑用例弹窗状态：testCaseId 为空表示新建
 const formDialogVisible = ref(false)
 const editingCaseId = ref(null)
@@ -566,6 +587,38 @@ const restoreModuleSelection = () => {
   } catch (error) {
     console.warn('读取用例列表模块筛选失败:', error)
     return null
+  }
+}
+// 筛选条件按用户持久化，离开页面或刷新后仍恢复上次的查询条件。
+const TESTCASE_FILTER_STORAGE_KEY = 'testcase-list-filters'
+const getTestcaseFilterStorageKey = () => {
+  const user = JSON.parse(localStorage.getItem('user') || '{}')
+  return `${TESTCASE_FILTER_STORAGE_KEY}:${user.id || 'anonymous'}`
+}
+const rememberTestcaseFilters = () => {
+  try {
+    localStorage.setItem(getTestcaseFilterStorageKey(), JSON.stringify({
+      search: searchText.value,
+      priority: priorityFilter.value,
+      automatability: automatabilityFilter.value,
+      maintainer: maintainerFilter.value,
+      dateRange: dateRange.value
+    }))
+  } catch (error) {
+    console.warn('保存用例列表筛选失败:', error)
+  }
+}
+const restoreTestcaseFilters = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(getTestcaseFilterStorageKey()) || 'null')
+    if (!saved || typeof saved !== 'object') return
+    searchText.value = typeof saved.search === 'string' ? saved.search : ''
+    priorityFilter.value = typeof saved.priority === 'string' ? saved.priority : ''
+    automatabilityFilter.value = typeof saved.automatability === 'string' ? saved.automatability : ''
+    maintainerFilter.value = saved.maintainer ?? ''
+    dateRange.value = Array.isArray(saved.dateRange) && saved.dateRange.length === 2 ? saved.dateRange : null
+  } catch (error) {
+    console.warn('读取用例列表筛选失败:', error)
   }
 }
 const includeChildModules = ref(true)
@@ -853,6 +906,7 @@ const handleSearch = () => {
 }
 
 const handleFilter = () => {
+  rememberTestcaseFilters()
   fetchTestCases()
   loadModuleTree()
 }
@@ -1659,6 +1713,7 @@ const fetchMaintainers = async () => {
 }
 
 onMounted(async () => {
+  restoreTestcaseFilters()
   await fetchProjects()
   const preferredProjectId = getPreferredProjectId(projects.value)
   const savedSelection = restoreModuleSelection()
@@ -1750,19 +1805,20 @@ onMounted(async () => {
 }
 .collection-tree :deep(.el-tree-node__content) { min-width: 0; overflow: hidden; }
 .collection-tree :deep(.el-tree-node__content > .el-tree-node__label) { display: none; }
-.tree-node { position: relative; display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow: hidden; padding: 4px 0; }
+.tree-node { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; overflow: hidden; padding: 4px 8px 4px 0; }
 .tree-node > .el-icon { flex-shrink: 0; color: #606266; font-size: 16px; }
-.node-label { flex: 1; min-width: 0; overflow: hidden; padding-right: 32px; color: #303133; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; transition: color 0.2s; }
+.node-label { flex: 1; min-width: 0; overflow: hidden; color: #303133; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; transition: color 0.2s; }
 .tree-node:hover .node-label, .tree-node.is-active .node-label { color: #409eff; }
-.node-actions { position: absolute; right: 26px; display: none; flex-shrink: 0; align-items: center; gap: 2px; }
-.tree-node:hover .node-actions { display: flex; }
+/* 悬停前保留操作按钮的位置，让模块名省略，数量按实际宽度显示。 */
+.node-actions { display: flex; visibility: hidden; flex-shrink: 0; align-items: center; }
+.tree-node:hover .node-actions { visibility: visible; }
 .node-actions .el-button { padding: 2px; color: #909399; }
 .node-actions .el-button:hover { color: #409eff; }
-.tree-entry { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px; border-radius: 3px; cursor: pointer; color: #303133; }
+.tree-entry { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px; border-radius: 3px; cursor: pointer; color: #303133; }
 .tree-entry.root-module-level { padding-left: 24px; }
 .tree-entry:hover, .tree-entry.active { color: #409eff; background: #ecf5ff; }
 .tree-entry-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-count { position: absolute; right: 8px; flex-shrink: 0; color: #909399; font-size: 12px; text-align: right; }
+.tree-count { flex-shrink: 0; color: #909399; font-size: 12px; text-align: right; }
 .filter-bar {
   padding: 0px 0px 10px 0px;
   margin-bottom: 0;

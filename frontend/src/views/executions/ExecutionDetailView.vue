@@ -717,8 +717,42 @@ let planGeneration = 0
 let disposed = false
 const sidebarWidth = ref(260)
 
-// 每个 run 独立保存模块选择、展开路径和列表筛选，切换模块时保留树的展开状态。
+// 每个 run 独立保存模块选择、展开路径和当前筛选状态；筛选初始值来自计划间共用的缓存。
 const uiState = reactive({})
+// 计划详情中的用例筛选按用户共用一份缓存，不按测试计划或运行记录区分。
+const EXECUTION_FILTER_STORAGE_KEY = 'execution-case-filters'
+const getExecutionFilterStorageKey = () => {
+  let userId = userStore.user?.id
+  if (!userId) {
+    try { userId = JSON.parse(localStorage.getItem('user') || '{}').id } catch { /* 使用匿名缓存 */ }
+  }
+  return `${EXECUTION_FILTER_STORAGE_KEY}:${userId || 'anonymous'}`
+}
+const normalizeExecutionFilters = saved => ({
+  search: typeof saved?.search === 'string' ? saved.search : '',
+  status: Array.isArray(saved?.status) ? [...saved.status] : [],
+  executor: Array.isArray(saved?.executor) ? [...saved.executor] : [],
+  priority: Array.isArray(saved?.priority) ? [...saved.priority] : [],
+  automatability: Array.isArray(saved?.automatability) ? [...saved.automatability] : []
+})
+const restoreExecutionFilters = () => {
+  try {
+    return normalizeExecutionFilters(JSON.parse(localStorage.getItem(getExecutionFilterStorageKey()) || 'null'))
+  } catch (error) {
+    console.warn('读取测试计划用例筛选失败:', error)
+    return normalizeExecutionFilters(null)
+  }
+}
+const sharedExecutionFilters = ref(restoreExecutionFilters())
+const executionFilterWatchStops = new Map()
+const saveExecutionFilters = filters => {
+  sharedExecutionFilters.value = normalizeExecutionFilters(filters)
+  try {
+    localStorage.setItem(getExecutionFilterStorageKey(), JSON.stringify(sharedExecutionFilters.value))
+  } catch (error) {
+    console.warn('保存测试计划用例筛选失败:', error)
+  }
+}
 // 排序按钮使用默认样式，仅根据菜单展开状态切换箭头，与展示列、筛选按钮保持一致。
 const openSortRunId = ref(null)
 // 项目模块树缓存：projectId -> 模块树
@@ -923,13 +957,32 @@ const initRunUi = () => {
   }
 }
 
+const watchExecutionFilters = run => {
+  if (executionFilterWatchStops.has(run.id)) return
+  executionFilterWatchStops.set(run.id, watch(
+    () => ({
+      search: uiState[run.id].search,
+      status: [...uiState[run.id].status],
+      executor: [...uiState[run.id].executor],
+      priority: [...uiState[run.id].priority],
+      automatability: [...uiState[run.id].automatability]
+    }),
+    saveExecutionFilters,
+    { deep: true }
+  ))
+}
+
 const ensureUi = (run) => {
   if (!uiState[run.id]) {
+    const savedFilters = sharedExecutionFilters.value
     uiState[run.id] = {
-      module: '', moduleSearch: '', search: '', status: [], executor: [], priority: [], automatability: [],
+      module: '', moduleSearch: '', search: savedFilters.search,
+      status: [...savedFilters.status], executor: [...savedFilters.executor],
+      priority: [...savedFilters.priority], automatability: [...savedFilters.automatability],
       filtersExpanded: false, columnsExpanded: false, sort: 'id', sortOrder: 'ascending', expandedModuleKeys: []
     }
   }
+  watchExecutionFilters(run)
   return uiState[run.id]
 }
 
@@ -1041,6 +1094,8 @@ const mergeRunRow = (run, incoming) => {
 }
 const disposePages = () => {
   pageStops.splice(0).forEach(stop => stop())
+  executionFilterWatchStops.forEach(stop => stop())
+  executionFilterWatchStops.clear()
   Object.values(pages).forEach(page => page.dispose())
   Object.keys(pages).forEach(id => delete pages[id])
   sentinelObservers.forEach(({ observer }) => observer.disconnect())
