@@ -24,7 +24,7 @@
       </el-tooltip>
 
       <el-button
-        v-if="allowUnlink"
+        v-if="!readonly && allowUnlink"
         link
         type="danger"
         size="small"
@@ -37,7 +37,7 @@
     </div>
 
     <el-tooltip
-      v-if="!testCaseId"
+      v-if="!readonly && !testCaseId"
       :content="$t('testcase.saveBeforeLinkingAutomation')"
       placement="top"
     >
@@ -47,7 +47,7 @@
     </el-tooltip>
 
     <el-popover
-      v-else-if="availableTypes.length"
+      v-else-if="!readonly && availableTypes.length"
       v-model:visible="automationMenuVisible"
       trigger="click"
       placement="bottom-start"
@@ -93,7 +93,10 @@
       </div>
     </el-popover>
 
+    <span v-if="readonly && !links.length">-</span>
+
     <el-dialog
+      v-if="!readonly"
       v-model="linkDialogVisible"
       :title="$t('testcase.linkAutomationTitle')"
       width="min(760px, calc(100vw - 32px))"
@@ -163,6 +166,7 @@ const props = defineProps({
   testCaseId: { type: [Number, String], default: null },
   projectId: { type: [Number, String], default: null },
   links: { type: Array, default: () => [] },
+  readonly: { type: Boolean, default: false },
   allowUnlink: { type: Boolean, default: false },
   loadLinksOnMount: { type: Boolean, default: false }
 })

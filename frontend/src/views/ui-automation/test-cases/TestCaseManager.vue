@@ -558,10 +558,9 @@
     </el-dialog>
 
     <!-- 截图预览对话框 -->
-    <ScreenshotPreviewDialog
+    <ScreenshotViewer
       v-model="showScreenshotPreview"
       :screenshot="currentScreenshot"
-      :fallback-title="t('uiAutomation.testCase.screenshot')"
     />
 
     <!-- 变量助手对话框 -->
@@ -636,7 +635,7 @@ import TestCaseSelectorDialog from '@/components/testcases/TestCaseSelectorDialo
 import StructuredStepEditor from '@/components/ui-automation/StructuredStepEditor.vue'
 import VariableEditor from '@/components/ui-automation/VariableEditor.vue'
 import ExecutionStepHeader from '@/components/ui-automation/ExecutionStepHeader.vue'
-import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
+import ScreenshotViewer from '@/components/ui-automation/ScreenshotViewer.vue'
 import { serializeUiCaseSteps, loadUiVariables, formatUiVariables, closeReservedUiRemoteWindow, loadUiRemoteCapabilities, openUiRemoteSession, reserveUiRemoteWindow, buildElementPageOptions, filterTestCaseTree, getTestCaseTreeNodes } from '@/utils/ui-automation'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'

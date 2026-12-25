@@ -4,11 +4,13 @@
       ref="formRef"
       :model="form"
       :rules="rules"
+      scroll-to-error
+      :scroll-into-view-options="{ block: 'nearest' }"
       class="tc-editor__form"
       @submit.prevent
     >
       <div class="tc-editor__grid">
-        <!-- 左栏：标题 / 维护人 / 优先级 / 前置条件 / 操作步骤 / 备注 -->
+        <!-- 左栏：标题 / 前置条件 / 操作步骤 / 备注 -->
         <section class="tc-editor__main">
           <el-form-item prop="title" class="tc-title-field">
             <el-input
@@ -21,30 +23,6 @@
               class="tc-title-input"
             />
           </el-form-item>
-
-          <!-- 原生带字段标签的选择器；不设固定标签宽度，整行与标题左边缘对齐 -->
-          <el-row :gutter="20" class="tc-identity">
-            <el-col :span="12">
-              <el-form-item :label="$t('testcase.maintainer')" prop="maintainer_id">
-                <UserSelect
-                  v-model="form.maintainer_id"
-                  clearable
-                  :options="projectMembers"
-                  :placeholder="$t('testcase.maintainer')"
-                />
-              </el-form-item>
-            </el-col>
-            <el-col :span="12">
-              <el-form-item :label="$t('testcase.priority')" prop="priority">
-                <el-select v-model="form.priority" :placeholder="$t('testcase.selectPriority')">
-                  <el-option :label="$t('testcase.low')" value="low" />
-                  <el-option :label="$t('testcase.medium')" value="medium" />
-                  <el-option :label="$t('testcase.high')" value="high" />
-                  <el-option :label="$t('testcase.critical')" value="critical" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-          </el-row>
 
           <div class="tc-editor__divider" />
 
@@ -82,25 +60,25 @@
           </div>
         </section>
 
-        <!-- 右栏：属性字段（不显示分组标题） -->
-        <aside class="tc-editor__aside">
-          <div class="tc-attr">
-            <div class="tc-attr__label">{{ $t('testcase.project') }}</div>
+        <!-- 右栏与用例详情共用字段布局，控件仍绑定当前表单。 -->
+        <TestCaseAttributes
+          class="tc-editor__aside"
+          :test-case="detail"
+          :automatability="form.automatability"
+          :show-timestamps="isEdit"
+        >
+          <template v-if="!isEdit" #project>
             <el-select
-              v-if="!isEdit"
               v-model="form.project_id"
               filterable
-              clearable
               :placeholder="$t('testcase.relatedProject')"
               @change="onProjectChange"
             >
               <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
             </el-select>
-            <div v-else class="tc-attr__value">{{ projectName || '-' }}</div>
-          </div>
+          </template>
 
-          <div class="tc-attr">
-            <div class="tc-attr__label"><span class="tc-required">*</span>{{ $t('testcase.modules') }}</div>
+          <template #module>
             <el-tree-select
               :key="moduleTreeKey"
               v-model="form.module_id"
@@ -115,10 +93,9 @@
               :placeholder="$t('testcase.selectModule')"
               :render-content="renderModuleNode"
             />
-          </div>
+          </template>
 
-          <div class="tc-attr">
-            <div class="tc-attr__label"><span class="tc-required">*</span>{{ $t('testcase.testType') }}</div>
+          <template #test-type>
             <el-select v-model="form.test_type" :placeholder="$t('testcase.selectTestType')">
               <el-option :label="$t('testcase.functional')" value="functional" />
               <el-option :label="$t('testcase.integration')" value="integration" />
@@ -127,10 +104,28 @@
               <el-option :label="$t('testcase.performance')" value="performance" />
               <el-option :label="$t('testcase.security')" value="security" />
             </el-select>
-          </div>
+          </template>
 
-          <div class="tc-attr">
-            <div class="tc-attr__label">{{ $t('testcase.relatedVersions') }}</div>
+          <template #maintainer-and-priority>
+            <!-- 星号与错误提示由表单校验规则统一控制。 -->
+            <el-form-item class="tc-attr-field" :label="$t('testcase.maintainer')" label-position="top" prop="maintainer_id">
+              <UserSelect
+                v-model="form.maintainer_id"
+                :options="projectMembers"
+                :placeholder="$t('testcase.selectMaintainer')"
+              />
+            </el-form-item>
+            <el-form-item class="tc-attr-field" :label="$t('testcase.priority')" label-position="top" prop="priority">
+              <el-select v-model="form.priority" :placeholder="$t('testcase.selectPriority')">
+                <el-option :label="$t('testcase.low')" value="low" />
+                <el-option :label="$t('testcase.medium')" value="medium" />
+                <el-option :label="$t('testcase.high')" value="high" />
+                <el-option :label="$t('testcase.critical')" value="critical" />
+              </el-select>
+            </el-form-item>
+          </template>
+
+          <template #versions>
             <el-select
               v-model="form.version_ids"
               :placeholder="$t('testcase.selectVersions')"
@@ -147,15 +142,13 @@
                 :value="version.id"
               />
             </el-select>
-          </div>
+          </template>
 
-          <div class="tc-attr tc-attr--inline">
-            <div class="tc-attr__label">{{ $t('testcase.automatability') }}</div>
+          <template #automatability>
             <el-switch v-model="form.automatability" />
-          </div>
+          </template>
 
-          <div class="tc-attr">
-            <div class="tc-attr__label">{{ $t('testcase.automation') }}</div>
+          <template #automation>
             <AutomationCaseLinks
               :test-case-id="isEdit ? testCaseId : null"
               :project-id="form.project_id"
@@ -164,19 +157,8 @@
               :load-links-on-mount="isEdit && !hasInitialAutomationLinks"
               @update:links="automationLinks = $event"
             />
-          </div>
-
-          <template v-if="isEdit">
-            <div class="tc-attr">
-              <div class="tc-attr__label">{{ $t('testcase.createdAt') }}</div>
-              <div class="tc-attr__value">{{ formatDate(detail.created_at) }}</div>
-            </div>
-            <div class="tc-attr">
-              <div class="tc-attr__label">{{ $t('testcase.updatedAt') }}</div>
-              <div class="tc-attr__value">{{ formatDate(detail.updated_at) }}</div>
-            </div>
           </template>
-        </aside>
+        </TestCaseAttributes>
       </div>
     </el-form>
   </div>
@@ -186,9 +168,9 @@
 import { ref, reactive, computed, h, onMounted, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import dayjs from 'dayjs'
 import api from '@/utils/api'
 import RichTextEditor from '@/components/RichTextEditor.vue'
+import TestCaseAttributes from '@/components/testcases/TestCaseAttributes.vue'
 import TestCaseStepEditor from '@/components/testcases/TestCaseStepEditor.vue'
 import AutomationCaseLinks from '@/components/testcases/AutomationCaseLinks.vue'
 import UserSelect from '@/components/UserSelect.vue'
@@ -216,6 +198,7 @@ const userStore = useUserStore()
 
 // 用例描述字段暂时隐藏（数据仍保留读写），需要恢复时改为 true 即可
 const SHOW_DESCRIPTION = false
+const DEFAULT_PRIORITY = 'critical'
 
 const isEdit = computed(() => props.testCaseId !== null && props.testCaseId !== undefined && props.testCaseId !== '')
 const hasInitialAutomationLinks = computed(() => Array.isArray(props.initialAutomationLinks))
@@ -238,7 +221,7 @@ const createForm = () => ({
   title: '',
   description: '',
   project_id: null,
-  priority: 'medium',
+  priority: DEFAULT_PRIORITY,
   test_type: 'functional',
   automatability: true,
   preconditions: '',
@@ -251,10 +234,6 @@ const createForm = () => ({
 const form = reactive(createForm())
 
 const currentUserId = computed(() => userStore.user?.id ?? null)
-const projectName = computed(
-  () => detail.value.project?.name || projects.value.find(p => String(p.id) === String(form.project_id))?.name || ''
-)
-const formatDate = value => (value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-')
 
 // 找到选中模块在模块树中的完整路径，只展开它所在的目录链，其余目录保持折叠
 const findModulePath = (nodes, targetId, path = []) => {
@@ -287,7 +266,9 @@ const rules = {
     { required: true, message: computed(() => t('testcase.titleRequired')), trigger: 'blur' },
     { min: 5, max: 500, message: computed(() => t('testcase.titleLength')), trigger: 'blur' }
   ],
-  steps: [{ validator: validateSteps, trigger: 'blur' }]
+  steps: [{ validator: validateSteps, trigger: 'blur' }],
+  maintainer_id: [{ required: true, message: computed(() => t('testcase.selectMaintainer')), trigger: 'change' }],
+  priority: [{ required: true, message: computed(() => t('testcase.selectPriority')), trigger: 'change' }]
 }
 
 // 库里的前置条件用 <br> 存换行，编辑时还原成换行符，提交时再转回去
@@ -344,18 +325,26 @@ const addModuleLabels = (nodes, parentPath = []) => nodes.map(node => {
 
 const fetchProjectMembers = async projectId => {
   projectMembers.value = []
-  if (!projectId) return
+  if (!projectId) {
+    // 未指定项目的新建用例沿用后端的默认项目流程，并显式选择当前用户。
+    const user = userStore.user
+    if (!isEdit.value && user?.id) {
+      projectMembers.value = [user]
+      form.maintainer_id = user.id
+    }
+    return
+  }
   try {
     const { data } = await api.get(`/projects/${projectId}/members/`)
+    // 切换项目后忽略之前的成员响应，避免选中其他项目的维护人。
+    if (String(form.project_id) !== String(projectId)) return
     projectMembers.value = data || []
-  } catch (error) {
-    console.error('Fetch project members failed:', error)
-  } finally {
-    // 新建时默认维护人取当前登录用户，且必须是项目成员（后端会校验）
     const uid = currentUserId.value
     if (!isEdit.value && !form.maintainer_id && uid && projectMembers.value.some(m => String(m.id) === String(uid))) {
       form.maintainer_id = uid
     }
+  } catch (error) {
+    console.error('Fetch project members failed:', error)
   }
 }
 
@@ -402,7 +391,7 @@ const init = async () => {
       form.notes = data.notes || ''
       form.project_id = data.project?.id || null
       form.module_id = data.module?.id || null
-      form.priority = data.priority || 'medium'
+      form.priority = data.priority || DEFAULT_PRIORITY
       form.test_type = data.test_type || 'functional'
       form.automatability = data.automatability !== false
       form.preconditions = convertBrToNewline(data.preconditions || '')
@@ -452,11 +441,6 @@ const submit = async () => {
       notes,
       preconditions: convertNewlineToBr(form.preconditions || ''),
       steps: normalizeSteps(form.steps)
-    }
-    // 后端的 maintainer_id 不接受显式 null：未选择维护人时直接不传该字段，
-    // 新建会默认当前用户，编辑会保留原有维护人。
-    if (payload.maintainer_id === null || payload.maintainer_id === undefined || payload.maintainer_id === '') {
-      delete payload.maintainer_id
     }
     const { data } = isEdit.value
       ? await api.put(`/testcases/${props.testCaseId}/`, payload)
@@ -509,8 +493,6 @@ watch(
   height: min(80vh, 820px);
   min-height: min(76vh, 820px);
   max-height: 80vh;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
   overflow: hidden;
   background: var(--el-bg-color);
 }
@@ -518,24 +500,19 @@ watch(
 .tc-editor__main {
   min-width: 0;
   min-height: 0;
-  /* 弹窗整体不滚动，只有左侧内容区独立滚动 */
   overflow-y: auto;
-  padding: 20px 24px 28px;
+  padding: 15px 15px 15px 0;
 }
 
 .tc-editor__aside {
-  min-width: 0;
   min-height: 0;
-  /* 右侧属性区不滚动 */
-  overflow: hidden;
-  padding: 20px 22px 28px;
+  /* 属性或校验提示超出可用高度时，右栏独立滚动。 */
+  overflow-y: auto;
   border-left: 1px solid var(--el-border-color-lighter);
-  background: var(--el-bg-color);
 }
 
 .tc-title-field {
-  /* 标题与「维护人 / 优先级」这一行保持 20px 间距 */
-  margin-bottom: 20px;
+  margin-bottom: 15px;
 
   :deep(.el-form-item__content) {
     line-height: normal;
@@ -557,12 +534,12 @@ watch(
   }
 }
 
-/* 维护人 / 优先级直接用 Element Plus 原生表单选择器，不做额外装饰 */
-.tc-identity {
-  margin-bottom: 0;
+.tc-attr-field {
+  margin-bottom: 15px;
 
-  :deep(.el-form-item) {
-    margin-bottom: 8px;
+  :deep(.el-form-item__label) {
+    font-size: 14px;
+    line-height: normal;
   }
   :deep(.el-select) {
     width: 100%;
@@ -571,13 +548,13 @@ watch(
 
 .tc-editor__divider {
   height: 1px;
-  /* 抵消左栏内边距，让分隔线贯穿整个左侧区域 */
-  margin: 0 -24px 16px;
+  /* 左栏没有水平内边距，分隔线随内容区宽度伸展。 */
+  margin-bottom: 15px;
   background: var(--el-border-color-light);
 }
 
 .tc-field {
-  margin-bottom: 24px;
+  margin-bottom: 15px;
 
   &:last-child { margin-bottom: 0; }
 }
@@ -596,47 +573,6 @@ watch(
     display: block;
     line-height: normal;
   }
-}
-
-.tc-attr {
-  margin-bottom: 22px;
-
-  &:last-child { margin-bottom: 0; }
-}
-
-/* 可自动化字段与开关保持同一行，减少属性区的垂直占用。 */
-.tc-attr--inline {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.tc-attr__label {
-  margin-bottom: 8px;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-}
-
-.tc-attr--inline .tc-attr__label {
-  margin-bottom: 0;
-}
-
-.tc-required {
-  margin-right: 4px;
-  color: var(--el-color-danger);
-}
-
-.tc-attr__value {
-  color: var(--el-text-color-primary);
-  font-size: 14px;
-  line-height: 22px;
-  min-height: 22px;
-  word-break: break-word;
-}
-
-.tc-attr :deep(.el-select),
-.tc-attr :deep(.el-tree-select) {
-  width: 100%;
 }
 
 @media (max-width: 900px) {

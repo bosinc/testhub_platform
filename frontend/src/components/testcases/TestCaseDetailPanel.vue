@@ -2,7 +2,7 @@
   <div class="test-case-detail-panel">
     <div class="case-title-row">
       <div class="case-heading">
-        <div class="case-id">{{ $t('execution.testcaseId') }} {{ testCase.id ?? '-' }}</div>
+        <span class="case-id">{{ testCase.id ?? '-' }}</span>
         <h2>{{ testCase.title || '-' }}</h2>
       </div>
       <!-- 编辑、历史等业务操作由使用方提供，详情组件只负责展示。 -->
@@ -10,22 +10,22 @@
         <slot name="actions" />
       </div>
     </div>
-    <div class="case-meta-grid">
-      <div><span>{{ $t('execution.testcasePriority') }}</span>{{ priorityText }}</div>
-      <div><span>{{ $t('execution.testcaseType') }}</span>{{ testTypeText }}</div>
-      <div><span>{{ $t('execution.maintainer') }}</span>{{ testCase.author?.username || '-' }}</div>
-      <div><span>{{ $t('execution.project') }}</span>{{ testCase.project_name || testCase.project?.name || '-' }}</div>
+    <div v-if="!hideMeta" class="case-meta-grid">
+      <div><span>{{ $t('testcase.priority') }}</span>{{ priorityText }}</div>
+      <div><span>{{ $t('testcase.testType') }}</span>{{ testTypeText }}</div>
+      <div><span>{{ $t('testcase.maintainer') }}</span>{{ testCase.author?.username || '-' }}</div>
+      <div><span>{{ $t('testcase.project') }}</span>{{ testCase.project_name || testCase.project?.name || '-' }}</div>
       <div class="case-module">
         <span>{{ $t('testcase.owningModule') }}</span>
         <TestCaseModulePath :module="testCase.module" />
       </div>
     </div>
     <div class="case-section">
-      <h3>{{ $t('execution.preconditions') }}</h3>
+      <h3>{{ $t('testcase.preconditions') }}</h3>
       <p>{{ displayText(testCase.preconditions) }}</p>
     </div>
     <div class="case-section">
-      <h3>{{ $t('execution.steps') }}</h3>
+      <h3>{{ $t('testcase.steps') }}</h3>
       <!-- 执行页面提供步骤结果表，其他入口仍使用原只读步骤展示。 -->
       <slot name="steps">
         <TestCaseStepEditor v-if="testCase.steps?.length" :model-value="testCase.steps" readonly />
@@ -33,39 +33,53 @@
       </slot>
     </div>
     <div class="case-section">
-      <h3>{{ $t('execution.testcaseNotes') }}</h3>
-      <div v-if="safeNotes" class="notes-content" v-html="safeNotes"></div>
+      <h3>{{ $t('testcase.notes') }}</h3>
+      <div
+        v-if="safeNotes"
+        class="notes-content"
+        :class="{ 'notes-content--previewable': previewNoteImages }"
+        v-html="safeNotes"
+        @click="previewNoteImage"
+      ></div>
       <p v-else>{{ $t('execution.noData') }}</p>
     </div>
     <div v-if="testCase.description" class="case-section">
-      <h3>{{ $t('execution.testcaseDescription') }}</h3>
+      <h3>{{ $t('testcase.caseDescription') }}</h3>
       <p>{{ displayText(testCase.description) }}</p>
     </div>
+    <el-image-viewer
+      v-if="previewImageUrl"
+      :url-list="[previewImageUrl]"
+      teleported
+      @close="previewImageUrl = ''"
+    />
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TestCaseStepEditor from '@/components/testcases/TestCaseStepEditor.vue'
 import TestCaseModulePath from '@/components/testcases/TestCaseModulePath.vue'
 
 const props = defineProps({
-  testCase: { type: Object, required: true }
+  testCase: { type: Object, required: true },
+  hideMeta: { type: Boolean, default: false },
+  previewNoteImages: { type: Boolean, default: true }
 })
 const { t } = useI18n()
+const previewImageUrl = ref('')
 
-const priorityKeys = {
-  low: 'priorityLow', medium: 'priorityMedium', high: 'priorityHigh', critical: 'priorityCritical'
-}
-const testTypeKeys = {
-  functional: 'typeFunctional', integration: 'typeIntegration', api: 'typeApi',
-  ui: 'typeUi', performance: 'typePerformance', security: 'typeSecurity'
-}
-const priorityText = computed(() => priorityKeys[props.testCase.priority]
-  ? t(`execution.${priorityKeys[props.testCase.priority]}`) : '-')
-const testTypeText = computed(() => testTypeKeys[props.testCase.test_type]
-  ? t(`execution.${testTypeKeys[props.testCase.test_type]}`) : '-')
+// 复用面板切换用例时关闭上一条的图片预览。
+watch(() => props.testCase.id, () => { previewImageUrl.value = '' })
+
+// 枚举值直接复用用例文案，未知值沿用占位符。
+const priorities = ['low', 'medium', 'high', 'critical']
+const testTypes = ['functional', 'integration', 'api', 'ui', 'performance', 'security']
+const priorityText = computed(() => priorities.includes(props.testCase.priority)
+  ? t(`testcase.${props.testCase.priority}`) : '-')
+const testTypeText = computed(() => testTypes.includes(props.testCase.test_type)
+  ? t(`testcase.${props.testCase.test_type}`) : '-')
 
 // 备注支持富文本图片，先限制可渲染标签和图片来源，避免直接渲染任意 HTML。
 const safeNotes = computed(() => {
@@ -97,11 +111,22 @@ const safeNotes = computed(() => {
   return parsed.body.innerHTML
 })
 
+// 详情页沿用备注图片点击放大，预览图片从已清洗的内容中获取。
+const previewNoteImage = event => {
+  if (props.previewNoteImages && event.target.tagName === 'IMG') {
+    previewImageUrl.value = event.target.src
+  }
+}
+
 // 历史用例用 <br> 保存换行；转换为纯文本展示，避免直接渲染用例中的 HTML。
 const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n') : t('execution.noData')
 </script>
 
 <style scoped>
+.test-case-detail-panel {
+  container-type: inline-size;
+}
+
 .test-case-detail-panel,
 .case-heading {
   min-width: 0;
@@ -112,35 +137,51 @@ const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n')
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 18px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--el-border-color-light);
+}
+
+.case-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .case-id {
   color: var(--el-text-color-secondary);
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
   font-size: 14px;
+  line-height: 18px;
 }
 
 .case-title-row h2 {
-  margin: 5px 0 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
   color: var(--el-text-color-primary);
   font-size: 18px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .case-title-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
   flex: 0 0 auto;
+  min-width: max-content;
   white-space: nowrap;
 }
 
 .case-meta-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 20px;
-  padding: 16px 0 20px;
+  gap: 10px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--el-border-color-light);
 }
 
@@ -149,7 +190,7 @@ const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n')
   gap: 8px;
   min-width: 0;
   color: var(--el-text-color-primary);
-  font-size: 13px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 
@@ -197,6 +238,13 @@ const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n')
   margin: 8px 0;
 }
 
+.notes-content--previewable :deep(img) {
+  max-width: min(480px, 100%);
+  max-height: 320px;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
 @media (max-width: 768px) {
   .case-title-row {
     flex-direction: column;
@@ -204,6 +252,17 @@ const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n')
 
   .case-meta-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 按预览区域的实际宽度显示三列，模块路径与项目同排并占两列。 */
+@container (min-width: 540px) {
+  .case-meta-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .case-module {
+    grid-column: span 2;
   }
 }
 </style>

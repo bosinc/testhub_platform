@@ -66,7 +66,7 @@
                   clearable
                   style="width: 180px" />
               </el-form-item>
-              <el-form-item :label="$t('execution.testcasePriority')">
+              <el-form-item :label="$t('testcase.priority')">
                 <el-select v-model="filters.priority" clearable style="width: 130px">
                   <el-option :label="$t('execution.allPriorities')" value="" />
                   <el-option :label="$t('testcase.low')" value="low" />
@@ -75,13 +75,13 @@
                   <el-option :label="$t('testcase.critical')" value="critical" />
                 </el-select>
               </el-form-item>
-              <el-form-item :label="$t('execution.testcaseCreatedDate')">
+              <el-form-item :label="$t('testcase.createdAt')">
                 <el-date-picker
                   v-model="filters.dateRange"
                   type="daterange"
                   value-format="YYYY-MM-DD"
-                  :start-placeholder="$t('execution.dateStart')"
-                  :end-placeholder="$t('execution.dateEnd')"
+                  :start-placeholder="$t('testcase.dateRangeStart')"
+                  :end-placeholder="$t('testcase.dateRangeEnd')"
                   unlink-panels
                   clearable
                   style="width: 250px" />
@@ -109,11 +109,11 @@
               height="100%"
               @selection-change="handleSelectionChange">
               <el-table-column type="selection" width="50" />
-              <el-table-column :label="$t('execution.testcaseCode')" width="60">
+              <el-table-column :label="$t('testcase.caseId')" width="60">
                 <template #default="{ row }">{{ row.id }}</template>
               </el-table-column>
-              <el-table-column prop="title" :label="$t('execution.testcaseTitle')" min-width="260" show-overflow-tooltip />
-              <el-table-column prop="priority" :label="$t('execution.testcasePriority')" width="120">
+              <el-table-column prop="title" :label="$t('testcase.caseTitle')" min-width="260" show-overflow-tooltip />
+              <el-table-column prop="priority" :label="$t('testcase.priority')" width="120">
                 <template #default="{ row }">
                   <el-tag :class="`priority-tag ${row.priority}`">{{ getPriorityText(row.priority) }}</el-tag>
                 </template>
@@ -336,7 +336,7 @@ const loadData = async () => {
     await applyData(rows, modulesByProject)
     loadedKey = key
   } catch (error) {
-    ElMessage.error(t('execution.fetchTestcasesFailed'))
+    ElMessage.error(t('testcase.fetchListFailed'))
   } finally {
     loading.value = false
   }

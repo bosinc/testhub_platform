@@ -28,10 +28,10 @@
           <template v-if="projectNames.length > 0">
             {{ projectNames.join(', ') }}
           </template>
-          <template v-else>{{ $t('execution.noProject') }}</template>
+          <template v-else>{{ $t('testcase.noProject') }}</template>
         </span>
         <span v-if="testPlan.created_at" class="meta-item meta-dim">
-          {{ $t('execution.createdAt') }} · {{ formatDate(testPlan.created_at) }}
+          {{ $t('testcase.createdAt') }} · {{ formatDate(testPlan.created_at) }}
         </span>
       </div>
     </header>
@@ -74,7 +74,7 @@
                       :class="{ active: ensureUi(run).module === '' }"
                       @click="selectModule(run, '')">
                       <el-icon><Files /></el-icon>
-                      <span class="tree-entry-label">{{ $t('execution.allCases') }}</span>
+                      <span class="tree-entry-label">{{ $t('testcase.allCases') }}</span>
                       <span class="tree-count">{{ moduleSummaryByRun[run.id].total }}</span>
                     </div>
                     <el-tree
@@ -103,7 +103,7 @@
                       :class="{ active: ensureUi(run).module === 'none' }"
                       @click="selectModule(run, 'none')">
                       <el-icon><FolderOpened /></el-icon>
-                      <span class="tree-entry-label">{{ $t('execution.unassignedModule') }}</span>
+                      <span class="tree-entry-label">{{ $t('testcase.noModule') }}</span>
                       <span class="tree-count">{{ unassignedCount(run) }}</span>
                     </div>
                   </template>
@@ -292,6 +292,15 @@
                         clearable
                         filterable
                         :placeholder="$t('execution.filterExecutorPlaceholder')">
+                        <template #label="{ label, value }">
+                          {{ value === currentExecutor ? currentExecutor : label }}
+                        </template>
+                        <el-option v-if="currentExecutor" :label="currentExecutorLabel" :value="currentExecutor">
+                          <div class="filter-executor__self">
+                            <span>{{ $t('common.self') }}</span>
+                            <span class="filter-executor__account">{{ $t('common.currentAccount') }}</span>
+                          </div>
+                        </el-option>
                         <el-option v-for="name in executorOptions(run)" :key="name" :label="name" :value="name" />
                       </el-select>
                     </div>
@@ -307,7 +316,7 @@
                       </el-checkbox-group>
                     </div>
                     <div class="filter-row">
-                      <span class="filter-row__label">{{ $t('execution.testcasePriority') }}</span>
+                      <span class="filter-row__label">{{ $t('testcase.priority') }}</span>
                       <el-checkbox-group v-model="ensureUi(run).priority" class="filter-options">
                         <el-checkbox
                           v-for="option in priorityOptions"
@@ -318,7 +327,7 @@
                       </el-checkbox-group>
                     </div>
                     <div class="filter-row">
-                      <span class="filter-row__label">{{ $t('execution.filterAutomatability') }}</span>
+                      <span class="filter-row__label">{{ $t('testcase.automatability') }}</span>
                       <el-checkbox-group v-model="ensureUi(run).automatability" class="filter-options">
                         <el-checkbox
                           v-for="option in automatabilityFilterOptions"
@@ -346,32 +355,32 @@
                     :row-key="(row) => row.id">
                     <!-- 固定列标识，切换展示列时避免把不同字段的单元格按位置复用。 -->
                     <el-table-column column-key="selection" type="selection" width="30" />
-                    <el-table-column column-key="id" prop="testcase_id" :label="$t('execution.testcaseId')" width="60">
+                    <el-table-column column-key="id" prop="testcase_id" :label="$t('testcase.caseId')" width="60">
                       <template #default="scope">{{ scope.row.testcase?.id ?? '-' }}</template>
                     </el-table-column>
-                    <el-table-column column-key="title" :label="$t('execution.testcaseTitle')" min-width="200" show-overflow-tooltip>
+                    <el-table-column column-key="title" :label="$t('testcase.caseTitle')" min-width="200" show-overflow-tooltip>
                       <template #default="scope">
                         {{ scope.row.testcase?.title || scope.row.testcase || '-' }}
                       </template>
                     </el-table-column>
-                    <el-table-column v-if="visibleColumns.includes('maintainer')" column-key="maintainer" :label="$t('execution.maintainer')" width="100">
+                    <el-table-column v-if="visibleColumns.includes('maintainer')" column-key="maintainer" :label="$t('testcase.maintainer')" width="100">
                       <template #default="scope">{{ scope.row.testcase?.author?.username || '-' }}</template>
                     </el-table-column>
-                    <el-table-column v-if="visibleColumns.includes('priority')" column-key="priority" prop="testcase_priority" :label="$t('execution.testcasePriority')" width="80">
+                    <el-table-column v-if="visibleColumns.includes('priority')" column-key="priority" prop="testcase_priority" :label="$t('testcase.priority')" width="80">
                       <template #default="scope">
                         <span class="priority-tag" :class="'priority-tag--' + (scope.row.testcase?.priority || 'medium')">
                           {{ getPriorityText(scope.row.testcase?.priority) }}
                         </span>
                       </template>
                     </el-table-column>
-                    <el-table-column v-if="visibleColumns.includes('automatability')" column-key="automatability" :label="$t('execution.automatability')" width="90">
+                    <el-table-column v-if="visibleColumns.includes('automatability')" column-key="automatability" :label="$t('testcase.automatability')" width="90">
                       <template #default="scope">
                         <el-tag :type="scope.row.testcase?.automatability ? 'success' : 'info'" size="small">
                           {{ scope.row.testcase?.automatability ? $t('common.yes') : $t('common.no') }}
                         </el-tag>
                       </template>
                     </el-table-column>
-                    <el-table-column v-if="visibleColumns.includes('automation')" column-key="automation" :label="$t('execution.automation')" width="80">
+                    <el-table-column v-if="visibleColumns.includes('automation')" column-key="automation" :label="$t('testcase.automation')" width="80">
                       <template #default="scope">
                         <span v-if="scope.row.testcase?.automatability" class="execution-automation-links">
                           <el-icon
@@ -400,7 +409,7 @@
                     </el-table-column>
                     <template #empty>
                       <div v-if="pages[run.id]?.state.error" class="table-empty">
-                        {{ $t('execution.fetchTestcasesFailed') }}
+                        {{ $t('testcase.fetchListFailed') }}
                         <el-button link type="primary" @click="retryRunList(run)">{{ $t('execution.retry') }}</el-button>
                       </div>
                       <div v-else class="table-empty">{{ $t('execution.noCasesInModule') }}</div>
@@ -447,7 +456,7 @@
       align-center>
       <div class="batch-dialog-body">
         <p class="batch-dialog-hint">
-          {{ $t('execution.batchSelectedHint', { count: batchSelectionCount }) }}
+          {{ $t('testcase.batchUpdateScope', { count: batchSelectionCount }) }}
         </p>
         <UserSelect
           v-model="assignUserId"
@@ -473,7 +482,7 @@
       align-center>
       <div class="batch-dialog-body">
         <p class="batch-dialog-hint">
-          {{ $t('execution.batchSelectedHint', { count: batchSelectionCount }) }}
+          {{ $t('testcase.batchUpdateScope', { count: batchSelectionCount }) }}
         </p>
         <el-select
           v-model="batchStatus"
@@ -508,7 +517,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="comments" :label="$t('execution.comments')" show-overflow-tooltip />
+        <el-table-column prop="comments" :label="$t('testcase.notes')" show-overflow-tooltip />
         <el-table-column prop="executed_by.username" :label="$t('execution.executedBy')" width="120" />
         <el-table-column prop="executed_at" :label="$t('execution.executedAt')" width="180">
           <template #default="scope">
@@ -579,7 +588,7 @@
           {{ $t('common.loading') }}
         </div>
         <div v-if="caseDetailError" class="case-detail-error load-message" role="alert">
-          {{ $t('execution.fetchTestcasesFailed') }}
+          {{ $t('testcase.fetchDetailFailed') }}
           <el-button @click="loadCurrentCaseDetail">{{ $t('execution.retry') }}</el-button>
         </div>
         <div v-if="displayedCase" :inert="caseContentBlocked" class="case-execution-layout">
@@ -587,7 +596,7 @@
             <TestCaseDetailPanel :test-case="displayedCase.testcase">
               <template #actions>
                 <el-button link type="primary" :icon="EditPen" :disabled="caseContentDisabled" @click="openCaseEditDialog(displayedCase)">
-                  {{ $t('execution.editCase') }}
+                  {{ $t('testcase.edit') }}
                 </el-button>
                 <el-button link type="primary" :icon="Clock" :disabled="caseContentDisabled" @click="viewCaseHistory(displayedCase)">
                   {{ $t('execution.viewHistory') }}
@@ -613,7 +622,7 @@
               <el-input v-model="displayedCase.actual_result" :disabled="caseContentDisabled" type="textarea" :rows="6" resize="vertical" />
             </div>
             <div class="result-field">
-              <label>{{ $t('execution.comments') }}</label>
+              <label>{{ $t('testcase.notes') }}</label>
               <el-input v-model="displayedCase.comments" :disabled="caseContentDisabled" type="textarea" :rows="5" resize="vertical" :placeholder="$t('execution.commentsPlaceholder')" />
             </div>
             <div class="last-execution-meta">
@@ -777,10 +786,10 @@ const statusOptions = computed(() => [
   { value: 'untested', label: t('execution.untested') }
 ])
 const priorityOptions = computed(() => [
-  { value: 'critical', label: t('execution.priorityCritical') },
-  { value: 'high', label: t('execution.priorityHigh') },
-  { value: 'medium', label: t('execution.priorityMedium') },
-  { value: 'low', label: t('execution.priorityLow') }
+  { value: 'critical', label: t('testcase.critical') },
+  { value: 'high', label: t('testcase.high') },
+  { value: 'medium', label: t('testcase.medium') },
+  { value: 'low', label: t('testcase.low') }
 ])
 // 筛选面板按“未执行 → 通过 → 失败 → 阻塞 → 跳过”的顺序展示。
 const statusFilterOptions = computed(() => [
@@ -795,20 +804,20 @@ const automatabilityFilterOptions = computed(() => [
   { value: 'false', label: t('common.no') }
 ])
 const sortOptions = computed(() => [
-  { value: 'id', label: t('execution.sortId') },
-  { value: 'priority', label: t('execution.sortPriority') },
+  { value: 'id', label: t('testcase.caseId') },
+  { value: 'priority', label: t('testcase.priority') },
   { value: 'executed_by', label: t('execution.sortExecutor') },
   { value: 'status', label: t('execution.sortStatus') },
   { value: 'executed_at', label: t('execution.sortExecutedAt') }
 ])
 // 展示列选项与表格顺序保持一致，ID 和标题为不可隐藏的必选列。
 const columnOptions = computed(() => [
-  { value: 'id', label: t('execution.testcaseId'), required: true },
-  { value: 'title', label: t('execution.testcaseTitle'), required: true },
-  { value: 'maintainer', label: t('execution.maintainer') },
-  { value: 'priority', label: t('execution.testcasePriority') },
-  { value: 'automatability', label: t('execution.automatability') },
-  { value: 'automation', label: t('execution.automation') },
+  { value: 'id', label: t('testcase.caseId'), required: true },
+  { value: 'title', label: t('testcase.caseTitle'), required: true },
+  { value: 'maintainer', label: t('testcase.maintainer') },
+  { value: 'priority', label: t('testcase.priority') },
+  { value: 'automatability', label: t('testcase.automatability') },
+  { value: 'automation', label: t('testcase.automation') },
   { value: 'executed_by', label: t('execution.executedBy') },
   { value: 'status', label: t('execution.executionResult') },
   { value: 'executed_at', label: t('execution.lastExecutedAt') }
@@ -1026,7 +1035,10 @@ const visibleExpandedModuleKeys = run => pages[run.id]?.expandedKeys || []
 const unassignedCount = run => pages[run.id]?.state.summary.unassigned || 0
 const listProgress = run => pages[run.id]?.listProgress
 const automationSummary = run => pages[run.id].state.automation
-const executorOptions = run => pages[run.id].state.summary.executor_options
+// 即使尚无当前用户的执行记录，也可按其用户名筛选；已出现的用户名由置顶项替代。
+const currentExecutor = computed(() => userStore.user?.username || '')
+const executorOptions = run => pages[run.id].state.summary.executor_options.filter(name => name !== currentExecutor.value)
+const currentExecutorLabel = computed(() => `${currentExecutor.value} ${t('common.self')} ${t('common.currentAccount')}`)
 
 // —— 关联用例：复用用例选择弹窗，保存后同步各项目的执行记录 ——
 const openLinkDialog = async () => {
@@ -1039,7 +1051,7 @@ const openLinkDialog = async () => {
     const { data } = await api.get(`/executions/plans/${route.params.id}/testcase_ids/`)
     linkedCaseIds.value = data
     linkDialogVisible.value = true
-  } catch { ElMessage.error(t('execution.fetchTestcasesFailed')) }
+  } catch { ElMessage.error(t('testcase.fetchListFailed')) }
 }
 
 const confirmLinkCases = async (testcaseIds) => {
@@ -1066,7 +1078,7 @@ const setSortField = (run, field) => {
   ensureUi(run).sort = field
 }
 
-const sortFieldLabel = run => sortOptions.value.find(option => option.value === ensureUi(run).sort)?.label || t('execution.sortId')
+const sortFieldLabel = run => sortOptions.value.find(option => option.value === ensureUi(run).sort)?.label || t('testcase.caseId')
 
 const activeFilterCount = run => {
   const ui = ensureUi(run)
@@ -1307,7 +1319,7 @@ const openCaseExecution = async (run, runCase, column, event) => {
     if (currentCaseIndex.value < 0) return
     displayedCase.value = null
     caseExecutionDialogVisible.value = true
-  } catch { ElMessage.error(t('execution.fetchTestcasesFailed')) }
+  } catch { ElMessage.error(t('testcase.fetchListFailed')) }
 }
 let caseDetailRequest = 0
 const prefetchAdjacentCases = () => {
@@ -1423,11 +1435,11 @@ const batchDeleteCases = async run => {
     deleted.forEach(id => { rowCache.delete(id); caseDetails.invalidate(id); delete savedState.value[id]; delete savedSteps.value[id] })
     await reloadAfterBatchOperation(run)
     const failed = ids.length - deleted.size
-    if (!deleted.size) ElMessage.error(t('execution.batchDeleteFailed'))
+    if (!deleted.size) ElMessage.error(t('testcase.batchDeleteFailed'))
     else ElMessage.success(t(failed ? 'execution.batchDeleteCasesPartialSuccess' : 'execution.batchDeleteCasesSuccess',
       { successCount: deleted.size, failCount: failed }))
   } catch (error) {
-    if (error !== 'cancel' && error !== 'close') ElMessage.error(t('execution.batchDeleteFailed'))
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(t('testcase.batchDeleteFailed'))
   } finally { isDeleting.value = false }
 }
 
@@ -1559,15 +1571,7 @@ const getStatusText = (status) => {
   return textMap[status] || status
 }
 
-const getPriorityText = (priority) => {
-  const textMap = {
-    low: t('execution.priorityLow'),
-    medium: t('execution.priorityMedium'),
-    high: t('execution.priorityHigh'),
-    critical: t('execution.priorityCritical')
-  }
-  return textMap[priority] || '-'
-}
+const getPriorityText = priority => priorityOptions.value.find(option => option.value === priority)?.label || '-'
 
 onMounted(fetchTestPlan)
 watch(() => route.params.id, () => {
@@ -2082,6 +2086,18 @@ onUnmounted(() => {
   flex: 0 0 20px;
   width: 20px;
   min-width: 20px;
+}
+
+.filter-executor__self {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.filter-executor__account {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
 }
 
 .tool-label {

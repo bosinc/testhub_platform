@@ -126,6 +126,7 @@ export default {
     searchPlaceholder: 'Search title or ID',
     caseTitlePlaceholder: 'Enter test case title',
     caseDescriptionPlaceholder: 'Enter case description',
+    selectMaintainer: 'Select maintainer',
     selectPriority: 'Select priority',
     selectTestType: 'Select test type',
     selectVersions: 'Select versions (multiple)',

@@ -84,7 +84,7 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="created_at" :label="$t('execution.createdAt')" width="180">
+      <el-table-column prop="created_at" :label="$t('testcase.createdAt')" width="180">
         <template #default="scope">
           {{ formatDate(scope.row.created_at) }}
         </template>
@@ -150,7 +150,7 @@
             <el-option v-for="item in versions" :key="item.id" :label="item.name" :value="item.id"></el-option>
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('execution.testCases')" prop="testcases">
+        <el-form-item :label="$t('testcase.title')" prop="testcases">
           <div class="testcase-picker-trigger">
             <el-button
               type="primary"
@@ -213,7 +213,7 @@
             <el-option v-for="item in versions" :key="item.id" :label="item.name" :value="item.id"></el-option>
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('execution.testCases')" prop="testcases">
+        <el-form-item :label="$t('testcase.title')" prop="testcases">
           <div class="testcase-picker-trigger">
             <el-button
               type="primary"
@@ -366,7 +366,7 @@ const fetchTestPlans = async () => {
     testPlans.value = response.data.results || response.data || []
     total.value = response.data.count || testPlans.value.length
   } catch (error) {
-    ElMessage.error(t('execution.fetchListFailed'))
+    ElMessage.error(t('testcase.fetchTestPlansFailed'))
   } finally {
     loading.value = false
   }
@@ -690,7 +690,7 @@ const batchDeletePlans = async () => {
         ElMessage.success(t('execution.batchDeleteSuccess', { successCount }))
       }
     } else {
-      ElMessage.error(t('execution.batchDeleteFailed'))
+      ElMessage.error(t('testcase.batchDeleteFailed'))
     }
 
     selectedPlans.value = []
@@ -699,7 +699,7 @@ const batchDeletePlans = async () => {
   } catch (error) {
     if (error !== 'cancel') {
       console.error('批量删除失败:', error)
-      ElMessage.error(t('execution.batchDeleteFailed'))
+      ElMessage.error(t('testcase.batchDeleteFailed'))
     }
   } finally {
     isDeleting.value = false

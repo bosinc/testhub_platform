@@ -22,7 +22,7 @@
           <el-radio-button value="detailed">{{ $t('uiAutomation.ai.executionReport.detailed') }}</el-radio-button>
           <el-radio-button value="performance">{{ $t('uiAutomation.ai.executionReport.performance') }}</el-radio-button>
         </el-radio-group>
-        <el-button v-if="reportData.gif_path" type="primary" size="small" @click="showGifDialog = true">
+        <el-button v-if="reportData.gif_path" type="primary" size="small" @click="showGifPreview = true">
           <el-icon><VideoPlay /></el-icon>
           {{ $t('uiAutomation.ai.executionReport.viewGif') }}
         </el-button>
@@ -238,12 +238,13 @@
       </span>
     </template>
 
-    <!-- GIF回放对话框 -->
-    <el-dialog v-model="showGifDialog" :title="$t('uiAutomation.ai.executionReport.gifPlayback')" width="800px" append-to-body>
-      <div v-if="reportData && reportData.gif_path" class="gif-container">
-        <img :src="gifUrl" alt="Execution GIF" class="gif-image" />
-      </div>
-    </el-dialog>
+    <!-- GIF回放使用 Element Plus 图片查看器，保持与其他图片预览入口一致。 -->
+    <el-image-viewer
+      v-if="showGifPreview && gifUrl"
+      :url-list="[gifUrl]"
+      teleported
+      @close="closeGifPreview"
+    />
   </el-dialog>
 </template>
 
@@ -274,7 +275,7 @@ const visible = ref(false)
 const loading = ref(false)
 const reportData = ref(null)
 const currentReportType = ref('summary')
-const showGifDialog = ref(false)
+const showGifPreview = ref(false)
 const pieChartRef = ref(null)
 const barChartRef = ref(null)
 let pieChart = null
@@ -318,6 +319,7 @@ watch(() => props.modelValue, (newVal) => {
 watch(visible, (newVal) => {
   emit('update:modelValue', newVal)
   if (!newVal) {
+    showGifPreview.value = false
     // 清理
     if (pieChart) {
       pieChart.dispose()
@@ -567,8 +569,12 @@ const exportReport = async () => {
 
 // 关闭对话框
 const handleClose = () => {
+  showGifPreview.value = false
   visible.value = false
 }
+
+// 统一由 Element Plus 图片查看器处理 GIF 预览关闭。
+const closeGifPreview = () => { showGifPreview.value = false }
 </script>
 
 <style scoped>
@@ -772,16 +778,6 @@ const handleClose = () => {
   font-size: 24px;
   font-weight: 600;
   color: #409EFF;
-}
-
-.gif-container {
-  text-align: center;
-}
-
-.gif-image {
-  max-width: 100%;
-  height: auto;
-  border-radius: 8px;
 }
 
 .report-error {

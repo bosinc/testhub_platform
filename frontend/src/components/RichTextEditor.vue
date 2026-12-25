@@ -31,9 +31,12 @@
       @dblclick="previewImage"
     ></div>
 
-    <el-dialog v-model="previewVisible" title="图片预览" width="80%" append-to-body>
-      <img v-if="previewUrl" class="image-preview" :src="previewUrl" alt="备注图片预览" />
-    </el-dialog>
+    <el-image-viewer
+      v-if="previewVisible && previewUrl"
+      :url-list="[previewUrl]"
+      teleported
+      @close="closePreview"
+    />
   </div>
 </template>
 
@@ -177,6 +180,12 @@ const previewImage = (event) => {
   previewVisible.value = true
 }
 
+// 统一由 Element Plus 图片查看器处理关闭，避免编辑器内部保留旧图片状态。
+const closePreview = () => {
+  previewVisible.value = false
+  previewUrl.value = ''
+}
+
 const formatText = (command, value) => {
   editor.value?.focus()
   document.execCommand(command, false, value)
@@ -218,5 +227,4 @@ onMounted(() => {
 .rich-text-content { min-height: 180px; padding: 10px; outline: none; }
 .rich-text-content:focus { border-color: #409eff; }
 .rich-text-content :deep(img) { max-width: min(480px, 100%); max-height: 320px; height: auto; object-fit: contain; cursor: zoom-in; }
-.image-preview { display: block; max-width: 100%; max-height: 75vh; margin: 0 auto; object-fit: contain; }
 </style>

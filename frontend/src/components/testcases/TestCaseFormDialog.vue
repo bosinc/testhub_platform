@@ -116,6 +116,7 @@ watch(() => props.modelValue, visible => {
   justify-content: space-between;
   gap: 20px;
   width: 100%;
+  padding-inline: var(--el-dialog-padding-primary);
 }
 
 .tc-dialog-heading,
@@ -174,6 +175,9 @@ watch(() => props.modelValue, visible => {
 
 .testcase-form-dialog .el-dialog__header {
   flex: 0 0 auto;
+  /* 分隔线延伸到弹窗两侧，标题和工具栏保留原有边距。 */
+  margin-inline: calc(-1 * var(--el-dialog-padding-primary));
+  border-bottom: 1px solid var(--el-border-color-light);
 }
 
 /* 关闭按钮完全沿用「用例执行详情弹窗」：不做定位覆盖，使用 Element Plus 默认的
@@ -181,7 +185,14 @@ watch(() => props.modelValue, visible => {
 
 .testcase-form-dialog .el-dialog__body {
   min-height: 0;
-  /* 弹窗整体不滚动，只由左侧内容区独立滚动 */
+  /* 桌面端由左右栏独立滚动。 */
   overflow: hidden;
+}
+
+@media (max-width: 900px) {
+  /* 窄屏两栏上下排列，通过弹窗内容区滚动查看属性。 */
+  .testcase-form-dialog .el-dialog__body {
+    overflow-y: auto;
+  }
 }
 </style>

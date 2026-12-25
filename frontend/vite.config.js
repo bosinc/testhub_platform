@@ -58,7 +58,6 @@ export default defineConfig({
     esbuildOptions: {
       target: 'es2022',
     },
-    force: true,
     exclude: ['tree-sitter'],
   },
   build: {

@@ -3,7 +3,7 @@ export default {
     // Page titles
     title: '测试用例',
     detail: '用例详情',
-    edit: '编辑测试用例',
+    edit: '编辑用例',
     create: '创建测试用例',
 
     // Actions
@@ -126,6 +126,7 @@ export default {
     searchPlaceholder: '搜索用例标题或 ID',
     caseTitlePlaceholder: '请输入测试用例标题',
     caseDescriptionPlaceholder: '请输入用例描述',
+    selectMaintainer: '请选择维护人',
     selectPriority: '请选择优先级',
     selectTestType: '请选择测试类型',
     selectVersions: '请选择版本（可多选）',

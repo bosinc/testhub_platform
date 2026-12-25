@@ -1,5 +1,8 @@
 <template>
-  <span class="testcase-module-path">{{ modulePath }}</span>
+  <!-- 双栏详情共用同一个模块路径和同一次模块树请求。 -->
+  <slot :modulePath="modulePath">
+    <span class="testcase-module-path">{{ modulePath }}</span>
+  </slot>
 </template>
 
 <script setup>

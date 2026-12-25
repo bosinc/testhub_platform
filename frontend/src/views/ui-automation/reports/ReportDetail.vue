@@ -253,10 +253,9 @@
     </el-dialog>
 
     <!-- 失败截图放大预览 -->
-    <ScreenshotPreviewDialog
+    <ScreenshotViewer
       v-model="showScreenshotPreview"
       :screenshot="currentScreenshot"
-      :fallback-title="$t('uiAutomation.report.screenshot')"
     />
   </div>
 </template>
@@ -268,7 +267,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import ExecutionStepHeader from '@/components/ui-automation/ExecutionStepHeader.vue'
-import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
+import ScreenshotViewer from '@/components/ui-automation/ScreenshotViewer.vue'
 import { getTestCaseExecutionDetail, getTestExecutionDetail } from '@/api/ui_automation'
 import {
   getReportStatusType,
@@ -733,7 +732,6 @@ watch(reportId, () => {
     padding: 10px;
 
     .screenshot-item {
-      margin-bottom: 30px;
       text-align: center;
 
       h5 {

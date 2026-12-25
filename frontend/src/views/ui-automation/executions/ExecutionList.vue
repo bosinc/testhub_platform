@@ -248,10 +248,9 @@
     </el-dialog>
 
     <!-- 失败截图放大预览 -->
-    <ScreenshotPreviewDialog
+    <ScreenshotViewer
       v-model="showScreenshotPreview"
       :screenshot="currentScreenshot"
-      :fallback-title="$t('uiAutomation.execution.screenshot')"
     />
   </div>
 </template>
@@ -264,7 +263,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
 import ExecutionStepHeader from '@/components/ui-automation/ExecutionStepHeader.vue'
-import ScreenshotPreviewDialog from '@/components/ui-automation/ScreenshotPreviewDialog.vue'
+import ScreenshotViewer from '@/components/ui-automation/ScreenshotViewer.vue'
 import {
   getTestCaseExecutions,
   getTestCaseExecutionDetail,
