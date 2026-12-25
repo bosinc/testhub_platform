@@ -43,7 +43,7 @@
                   size="small"
                   type="danger"
                   :icon="Delete"
-                  :title="$t('apiTesting.scenarioEditor.deleteExecution')"
+                  :aria-label="$t('apiTesting.scenarioEditor.deleteExecution')"
                   @click.stop="deleteExecution(item)"
                 />
               </div>

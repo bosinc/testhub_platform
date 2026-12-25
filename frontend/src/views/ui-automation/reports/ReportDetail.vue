@@ -654,9 +654,6 @@ watch(reportId, () => {
 
 .error-item {
   background: #fff;
-  border: 2px solid #f56c6c;
-  border-radius: 8px;
-  padding: 16px;
 
   &:last-child {
     margin-bottom: 0;
@@ -670,7 +667,7 @@ watch(reportId, () => {
 
 .error-text {
   margin: 0;
-  padding: 15px;
+  padding: 10px;
   background: #2d2d2d;
   color: #ff6b6b;
   border-radius: 4px;
@@ -698,12 +695,12 @@ watch(reportId, () => {
     max-height: 500px;
     overflow-y: auto;
     background: #f5f7fa;
-    padding: 15px;
+    padding: 10px;
     border-radius: 4px;
 
     .log-item {
-      margin-bottom: 15px;
-      padding: 12px;
+      margin-bottom: 10px;
+      padding: 10px;
       background: #fff;
       border-radius: 4px;
       border-left: 3px solid #409eff;
@@ -729,13 +726,12 @@ watch(reportId, () => {
   .screenshot-container {
     max-height: 600px;
     overflow-y: auto;
-    padding: 10px;
 
     .screenshot-item {
       text-align: center;
 
       h5 {
-        margin: 0 0 15px 0;
+        margin: 0 0 10px 0;
         color: #303133;
         font-size: 14px;
       }

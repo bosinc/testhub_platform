@@ -105,7 +105,7 @@
                     <span class="test-case-tree-name" :title="data.name">{{ data.name }}</span>
                     <div v-if="data.type === 'testCase'" class="case-actions">
                       <el-button size="small" text :title="t('uiAutomation.testCase.copy.title')" @click.stop="copyTestCase(data)"><el-icon><CopyDocument /></el-icon></el-button>
-                      <el-button size="small" text type="danger" :title="t('uiAutomation.testCase.delete.title')" @click.stop="deleteTestCase(data)"><el-icon><Delete /></el-icon></el-button>
+                      <el-button size="small" text type="danger" :aria-label="t('uiAutomation.common.delete')" @click.stop="deleteTestCase(data)"><el-icon><Delete /></el-icon></el-button>
                     </div>
                     <span v-if="data.type === 'testCase'" class="case-step-count">{{ data.steps_count }}</span>
                     <el-tag
@@ -336,7 +336,10 @@
                   </div>
                 </el-tab-pane>
                 <el-tab-pane :label="t('uiAutomation.testCase.failedScreenshots')" name="screenshots" v-if="executionResult.screenshots && executionResult.screenshots.length > 0">
-                  <div class="screenshots-container">
+                  <div
+                    class="screenshots-container"
+                    :class="{ 'screenshots-container--single': executionResult.screenshots.length === 1 }"
+                  >
                     <div
                       v-for="(screenshot, index) in executionResult.screenshots"
                       :key="index"
@@ -364,8 +367,12 @@
                         </div>
                       </div>
                       <div class="screenshot-info">
-                        <p class="screenshot-description">{{ screenshot.description || t('uiAutomation.testCase.screenshot') + ' ' + (index + 1) }}</p>
-                        <p class="screenshot-meta" v-if="screenshot.step_number">{{ t('uiAutomation.testCase.step') }} {{ screenshot.step_number }}</p>
+                        <!-- 截图描述已包含步骤号，缺少描述时才用步骤号作为标题。 -->
+                        <p class="screenshot-description">
+                          {{ screenshot.description || (screenshot.step_number
+                            ? `${t('uiAutomation.testCase.step')} ${screenshot.step_number}`
+                            : `${t('uiAutomation.testCase.screenshot')} ${index + 1}`) }}
+                        </p>
                         <p class="screenshot-time" v-if="screenshot.timestamp">{{ formatTime(screenshot.timestamp) }}</p>
                       </div>
                     </div>
@@ -385,28 +392,9 @@
                             <span class="error-message-text">{{ error.message || error }}</span>
                           </span>
                         </el-tag>
-                        <span v-if="error.step_number" class="error-step">
-                          {{ t('uiAutomation.testCase.step') }} {{ error.step_number }}
-                        </span>
-                      </div>
-
-                      <div v-if="error.action_type || error.element || error.description" class="error-meta">
-                        <div v-if="error.action_type" class="meta-item">
-                          <span class="meta-label">{{ t('uiAutomation.testCase.operationType') }}</span>
-                          <span class="meta-value">{{ error.action_type }}</span>
-                        </div>
-                        <div v-if="error.element" class="meta-item">
-                          <span class="meta-label">{{ t('uiAutomation.testCase.targetElement') }}</span>
-                          <span class="meta-value">{{ error.element }}</span>
-                        </div>
-                        <div v-if="error.description" class="meta-item">
-                          <span class="meta-label">{{ t('uiAutomation.testCase.stepDesc') }}</span>
-                          <span class="meta-value">{{ error.description }}</span>
-                        </div>
                       </div>
 
                       <div v-if="error.details || error.stack" class="error-details">
-                        <div class="details-header">{{ t('uiAutomation.testCase.detailErrorInfo') }}</div>
                         <pre class="details-content">{{ error.details || error.stack }}</pre>
                       </div>
                     </div>
@@ -2649,24 +2637,17 @@ onMounted(async () => {
 .steps-header {
   display: flex;
   align-items: center;
-  padding: 15px 20px 0;
+  padding: 10px 10px 0;
 }
 
 .steps-header h4 {
   margin: 0;
 }
 
-.steps-list {
-  padding: 10px;
-  padding-bottom: 20px;
-}
-
 .steps-scroll-container {
   overflow-y: auto;
   flex: 1;
   min-height: 0;
-  padding: 10px;
-  padding-right: 5px;
 }
 
 .steps-scroll-container::-webkit-scrollbar {
@@ -2879,9 +2860,9 @@ onMounted(async () => {
 
 .screenshots-container {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  /* 折叠空列，让单张截图占满可用宽度。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 20px;
-  padding: 10px;
 }
 
 .screenshot-item {
@@ -2915,6 +2896,30 @@ onMounted(async () => {
   height: auto;
   display: block;
   transition: opacity 0.3s ease;
+}
+
+/* 单张截图的标题和时间先占位，图片使用面板的剩余高度。 */
+.screenshots-container--single {
+  height: 100%;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.screenshots-container--single .screenshot-item:hover {
+  transform: none;
+}
+
+.screenshots-container--single .screenshot-wrapper {
+  flex: 1;
+  min-height: 0;
+}
+
+.screenshots-container--single .screenshot-wrapper img {
+  height: 100%;
+  object-fit: contain;
+}
+
+.screenshots-container--single .screenshot-info {
+  flex: none;
 }
 
 .screenshot-overlay {
@@ -2975,13 +2980,6 @@ onMounted(async () => {
   text-align: left;
 }
 
-.screenshot-meta {
-  margin: 0 0 3px 0;
-  font-size: 12px;
-  color: #666;
-  text-align: left;
-}
-
 .screenshot-time {
   margin: 0;
   font-size: 11px;
@@ -2990,17 +2988,12 @@ onMounted(async () => {
 }
 
 .errors-container {
-  padding: 10px;
   height: 100%;
   overflow-y: auto;
 }
 
 .error-item {
   background: #fff;
-  border: 2px solid #f56c6c;
-  border-radius: 8px;
-  padding: 20px;
-  margin-bottom: 15px;
 }
 
 .error-item:last-child {
@@ -3010,9 +3003,6 @@ onMounted(async () => {
 .error-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 15px;
-  padding-bottom: 15px;
   border-bottom: 1px solid #f5f5f5;
 }
 
@@ -3065,62 +3055,15 @@ onMounted(async () => {
   overflow-wrap: anywhere;
 }
 
-.error-step {
-  background: #fef0f0;
-  color: #f56c6c;
-  padding: 5px 12px;
-  border-radius: 4px;
-  font-weight: 600;
-  font-size: 14px;
-}
-
-.error-meta {
-  background: #f9f9f9;
-  padding: 15px;
-  border-radius: 6px;
-  margin-bottom: 15px;
-}
-
-.meta-item {
-  display: flex;
-  align-items: flex-start;
-  margin-bottom: 8px;
-}
-
-.meta-item:last-child {
-  margin-bottom: 0;
-}
-
-.meta-label {
-  font-weight: 600;
-  color: #606266;
-  min-width: 80px;
-  margin-right: 10px;
-}
-
-.meta-value {
-  color: #303133;
-  flex: 1;
-}
-
 .error-details {
   background: #2d2d2d;
   border-radius: 6px;
   overflow: hidden;
 }
 
-.details-header {
-  background: #1e1e1e;
-  color: #fff;
-  padding: 10px 15px;
-  font-weight: 600;
-  font-size: 14px;
-  border-bottom: 1px solid #3d3d3d;
-}
-
 .details-content {
   color: #ff6b6b;
-  padding: 15px;
+  padding: 10px;
   margin: 0;
   font-family: 'Courier New', Courier, monospace;
   font-size: 13px;

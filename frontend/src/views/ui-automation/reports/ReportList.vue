@@ -78,17 +78,15 @@
                 <el-icon><Document /></el-icon>
                 {{ $t('uiAutomation.report.viewDetail') }}
               </el-button>
-              <el-tooltip :content="$t('uiAutomation.common.delete')">
-                <el-button
-                  size="small"
-                  text
-                  type="danger"
-                  :aria-label="$t('uiAutomation.common.delete')"
-                  @click="deleteReport(row)"
-                >
-                  <el-icon><Delete /></el-icon>
-                </el-button>
-              </el-tooltip>
+              <el-button
+                size="small"
+                text
+                type="danger"
+                :aria-label="$t('uiAutomation.common.delete')"
+                @click="deleteReport(row)"
+              >
+                <el-icon><Delete /></el-icon>
+              </el-button>
             </div>
           </template>
         </el-table-column>

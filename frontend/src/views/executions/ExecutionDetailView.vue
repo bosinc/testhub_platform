@@ -292,12 +292,9 @@
                         clearable
                         filterable
                         :placeholder="$t('execution.filterExecutorPlaceholder')">
-                        <template #label="{ label, value }">
-                          {{ value === currentExecutor ? currentExecutor : label }}
-                        </template>
-                        <el-option v-if="currentExecutor" :label="currentExecutorLabel" :value="currentExecutor">
+                        <el-option v-if="currentExecutor" :label="currentExecutor" :value="currentExecutor">
                           <div class="filter-executor__self">
-                            <span>{{ $t('common.self') }}</span>
+                            <span>{{ currentExecutor }}</span>
                             <span class="filter-executor__account">{{ $t('common.currentAccount') }}</span>
                           </div>
                         </el-option>
@@ -1038,7 +1035,6 @@ const automationSummary = run => pages[run.id].state.automation
 // 即使尚无当前用户的执行记录，也可按其用户名筛选；已出现的用户名由置顶项替代。
 const currentExecutor = computed(() => userStore.user?.username || '')
 const executorOptions = run => pages[run.id].state.summary.executor_options.filter(name => name !== currentExecutor.value)
-const currentExecutorLabel = computed(() => `${currentExecutor.value} ${t('common.self')} ${t('common.currentAccount')}`)
 
 // —— 关联用例：复用用例选择弹窗，保存后同步各项目的执行记录 ——
 const openLinkDialog = async () => {

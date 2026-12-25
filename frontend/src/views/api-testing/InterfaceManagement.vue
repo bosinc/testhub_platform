@@ -89,9 +89,13 @@
                   <el-tooltip v-if="data.type === 'request'" :content="$t('apiTesting.interface.contextMenu.copy')" placement="top">
                     <el-button link size="small" :icon="CopyDocument" @click.stop="copyRequest(data)" />
                   </el-tooltip>
-                  <el-tooltip :content="$t('apiTesting.interface.contextMenu.delete')" placement="top">
-                    <el-button link size="small" :icon="Delete" @click.stop="deleteNode(data)" />
-                  </el-tooltip>
+                  <el-button
+                    link
+                    size="small"
+                    :icon="Delete"
+                    :aria-label="$t('apiTesting.interface.contextMenu.delete')"
+                    @click.stop="deleteNode(data)"
+                  />
                 </div>
               </div>
             </template>

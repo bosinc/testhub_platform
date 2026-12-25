@@ -3,7 +3,7 @@
     <div class="case-title-row">
       <div class="case-heading">
         <span class="case-id">{{ testCase.id ?? '-' }}</span>
-        <h2>{{ testCase.title || '-' }}</h2>
+        <span class="case-title">{{ testCase.title || '-' }}</span>
       </div>
       <!-- 编辑、历史等业务操作由使用方提供，详情组件只负责展示。 -->
       <div v-if="$slots.actions" class="case-title-actions">
@@ -143,7 +143,8 @@ const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n')
 
 .case-heading {
   display: flex;
-  align-items: center;
+  /* 标题换行时，ID 仍与标题首行对齐。 */
+  align-items: baseline;
   gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
@@ -159,10 +160,9 @@ const displayText = value => value ? String(value).replace(/<br\s*\/?>/gi, '\n')
   line-height: 18px;
 }
 
-.case-title-row h2 {
+.case-title {
   flex: 1 1 auto;
   min-width: 0;
-  margin: 0;
   color: var(--el-text-color-primary);
   font-size: 18px;
   line-height: 1.5;

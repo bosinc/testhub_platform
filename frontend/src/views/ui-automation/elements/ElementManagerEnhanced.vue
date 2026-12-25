@@ -84,7 +84,7 @@
                   <el-button text size="small" @click.stop="copyElementNode(data)" :title="$t('uiAutomation.element.copyElement')">
                     <el-icon><DocumentCopy /></el-icon>
                   </el-button>
-                  <el-button text size="small" type="danger" @click.stop="deleteElementNode(data)" :title="$t('uiAutomation.element.deleteElement')">
+                  <el-button text size="small" type="danger" @click.stop="deleteElementNode(data)" :aria-label="$t('uiAutomation.element.deleteElement')">
                     <el-icon><Delete /></el-icon>
                   </el-button>
                 </span>

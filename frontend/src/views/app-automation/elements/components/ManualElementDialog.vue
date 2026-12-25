@@ -67,7 +67,7 @@
                     link
                     :icon="Delete"
                     @click.stop="handleDeleteCategory(cat)"
-                    :title="$t('appAutomation.element.manual.deleteCategory')"
+                    :aria-label="$t('appAutomation.element.manual.deleteCategory')"
                     style="padding: 0; margin-left: 8px;"
                   />
                 </div>

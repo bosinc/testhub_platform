@@ -1879,13 +1879,12 @@ onMounted(async () => {
   }
 }
 
+/* 列表标题超出列宽时单行省略，悬停可查看完整标题。 */
 .case-title {
-  display: -webkit-box;
   overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   line-height: 20px;
-  overflow-wrap: anywhere;
   cursor: pointer;
 }
 

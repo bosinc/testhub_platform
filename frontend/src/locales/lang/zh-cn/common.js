@@ -23,7 +23,6 @@ export default {
   tips: '提示',
   warning: '警告',
   selectProject: '选择项目',
-  self: '自己',
   currentAccount: '当前账号',
   previous: '上一步',
   next: '下一步',

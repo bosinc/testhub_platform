@@ -69,7 +69,7 @@
           <el-button link type="primary" :icon="VideoPlay" :loading="row._checking"
                      @click="checkNow(row)">{{ t('monitor.targets.checkNow') }}</el-button>
           <el-button link type="primary" :icon="Edit" @click="openEdit(row)">{{ t('monitor.targets.edit') }}</el-button>
-          <el-button link type="danger" :icon="Delete" :title="t('monitor.targets.deleteSuccess')" @click="remove(row)" />
+          <el-button link type="danger" :icon="Delete" :aria-label="t('common.delete')" @click="remove(row)" />
         </template>
       </el-table-column>
       <template #empty>{{ t('monitor.targets.empty') }}</template>

@@ -38,7 +38,7 @@
           <el-button link type="primary" :icon="Promotion" :loading="row._testing"
                      @click="testChannel(row)">{{ t('monitor.channels.test') }}</el-button>
           <el-button link type="primary" :icon="Edit" @click="openEdit(row)">{{ t('monitor.channels.edit') }}</el-button>
-          <el-button link type="danger" :icon="Delete" @click="remove(row)" :title="t('monitor.channels.deleteSuccess')" />
+          <el-button link type="danger" :icon="Delete" :aria-label="t('common.delete')" @click="remove(row)" />
         </template>
       </el-table-column>
       <template #empty>{{ t('monitor.channels.empty') }}</template>

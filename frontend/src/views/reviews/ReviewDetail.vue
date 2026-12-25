@@ -185,7 +185,7 @@
                   <el-button link type="primary" :title="$t('reviewDetail.editComment')" @click="editComment(comment)">
                     <el-icon><Edit /></el-icon>
                   </el-button>
-                  <el-button link type="danger" :title="$t('reviewDetail.deleteComment')" @click="deleteComment(comment)">
+                  <el-button link type="danger" :aria-label="$t('reviewDetail.deleteComment')" @click="deleteComment(comment)">
                     <el-icon><Delete /></el-icon>
                   </el-button>
                 </span>

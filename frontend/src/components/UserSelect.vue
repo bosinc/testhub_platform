@@ -5,17 +5,14 @@
     :filterable="filterable"
     @update:model-value="onUpdate"
   >
-    <template #label="{ label, value }">
-      <span>{{ currentUserOption && value === currentUserOption[valueKey] ? optionLabel(currentUserOption) : label }}</span>
-    </template>
     <el-option
       v-for="user in orderedOptions"
       :key="user.id"
-      :label="user === currentUserOption ? selfOptionLabel : optionLabel(user)"
+      :label="optionLabel(user)"
       :value="user[valueKey]"
     >
       <div class="user-select-option">
-        <span class="user-select-option__name">{{ user === currentUserOption ? t('common.self') : optionLabel(user) }}</span>
+        <span class="user-select-option__name">{{ optionLabel(user) }}</span>
         <span class="user-select-option__detail">{{ user === currentUserOption ? t('common.currentAccount') : user.email || '-' }}</span>
       </div>
     </el-option>
@@ -59,9 +56,6 @@ const orderedOptions = computed(() => {
 })
 
 const optionLabel = (user) => user?.[props.labelKey] || user?.username || user?.name || user?.email || ''
-
-// Element Plus 按 label 搜索，因此同时保留原账号名称和「自己」作为搜索词。
-const selfOptionLabel = computed(() => `${optionLabel(currentUserOption.value)} ${t('common.self')} ${t('common.currentAccount')}`)
 
 const onUpdate = (value) => emit('update:modelValue', value)
 </script>

@@ -22,7 +22,6 @@ export default {
   error: 'Operation failed',
   tips: 'Tips',
   warning: 'Warning',
-  self: 'Me',
   currentAccount: 'Current account',
   previous: 'Previous',
   next: 'Next',

@@ -724,7 +724,7 @@ onMounted(async () => {
     max-height: 500px;
     overflow-y: auto;
     background: #f5f7fa;
-    padding: 15px;
+    padding: 10px;
     border-radius: 4px;
 
     .log-item {
@@ -771,14 +771,12 @@ onMounted(async () => {
   .screenshots-container {
     max-height: 600px;
     overflow-y: auto;
-    padding: 10px;
 
     .screenshot-item {
-      margin-bottom: 30px;
       text-align: center;
 
       h5 {
-        margin: 0 0 15px 0;
+        margin: 0 0 10px 0;
         color: #303133;
         font-size: 14px;
       }
@@ -837,17 +835,13 @@ onMounted(async () => {
   }
 
   .errors-container {
-    padding: 10px;
     height: 100%;
     overflow-y: auto;
   }
 
   .error-item {
     background: #fff;
-    border: 2px solid #f56c6c;
-    border-radius: 8px;
-    padding: 20px;
-    margin-bottom: 15px;
+    border-radius: 4px;
   }
 
   .error-item:last-child {
@@ -873,19 +867,5 @@ onMounted(async () => {
     overflow-x: auto;
   }
 
-  .error-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 15px;
-    padding-bottom: 15px;
-    border-bottom: 1px solid #f5f5f5;
-  }
-
-  .error-header .el-tag {
-    font-size: 16px;
-    padding: 10px 15px;
-    font-weight: 600;
-  }
 }
 </style>

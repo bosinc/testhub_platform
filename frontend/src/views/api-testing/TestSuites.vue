@@ -55,17 +55,15 @@
                 <el-icon><VideoPlay /></el-icon>
                 {{ $t('apiTesting.testSuiteManagement.run') }}
               </el-button>
-              <el-tooltip :content="$t('apiTesting.common.delete')">
-                <el-button
-                  size="small"
-                  text
-                  type="danger"
-                  :aria-label="$t('apiTesting.common.delete')"
-                  @click="deleteSuite(row)"
-                >
-                  <el-icon><Delete /></el-icon>
-                </el-button>
-              </el-tooltip>
+              <el-button
+                size="small"
+                text
+                type="danger"
+                :aria-label="$t('apiTesting.common.delete')"
+                @click="deleteSuite(row)"
+              >
+                <el-icon><Delete /></el-icon>
+              </el-button>
             </div>
           </template>
         </el-table-column>
