@@ -1,6 +1,8 @@
+from datetime import timedelta
 from unittest import mock
 
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -130,6 +132,40 @@ class TestPlanApiTests(PlanTestBase):
 
     def detail_url(self, plan):
         return f'{self.list_url}{plan.id}/'
+
+    def test_list_all_returns_plans_newest_first_with_optional_filters(self):
+        # 构造超过默认一页的计划，并覆盖未开始、进行中、已完成和停用状态。
+        empty_plans = TestPlan.objects.bulk_create([
+            TestPlan(creator=self.user, name=f'待关联计划 {index}') for index in range(25)
+        ])
+        untested = self.create_plan(fields={'name': '未开始计划'})
+        in_progress = self.create_plan(fields={'name': '进行中计划'})
+        TestRunCase.objects.filter(pk=self.run_case(in_progress, self.case_a).pk).update(status='passed')
+        completed = self.create_plan(fields={'name': '已完成计划'})
+        TestRunCase.objects.filter(test_run__test_plan=completed).update(status='passed')
+        inactive = self.create_plan(fields={'name': '停用计划', 'is_active': False})
+
+        # 让创建时间顺序与主键顺序不同，验证接口按创建时间降序返回。
+        plans_by_creation = [in_progress, *empty_plans, inactive, untested, completed]
+        latest_time = timezone.now()
+        for index, plan in enumerate(plans_by_creation):
+            plan.created_at = latest_time - timedelta(seconds=index)
+        TestPlan.objects.bulk_update(plans_by_creation, ['created_at'])
+
+        url = f'{self.list_url}list/'
+        active_unfinished = [
+            {'id': plan.id, 'name': plan.name} for plan in [in_progress, *empty_plans, untested]
+        ]
+        response = self.client.get(url, {'is_active': 'true', 'execution_status': 'not_completed'})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, active_unfinished)
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, [
+            {'id': plan.id, 'name': plan.name} for plan in plans_by_creation
+        ])
 
     def test_case_list_progress_counts_all_filtered_pages(self):
         module = TestCaseModule.objects.create(project=self.project, name='登录模块')

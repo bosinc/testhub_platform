@@ -51,6 +51,7 @@ class Command(BaseCommand):
                 # 收敛 Worker 异常退出后永久停留在 RUNNING 的场景执行记录
                 self.sweep_api_executions()
                 self.sweep_ui_suite_executions()
+                self.sweep_ui_case_executions()
 
                 # 单次模式等待 API 执行线程退出，避免已领取的任务随进程结束而中断。
                 api_count = self.schedule_api_tasks(daemon=not run_once)
@@ -122,6 +123,17 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(f"  [UI] 已结束失联的套件执行记录 {count} 条"))
         except Exception:
             logger.exception("收尾失联的 UI 套件执行记录失败")
+
+    def sweep_ui_case_executions(self):
+        """收尾异常退出后仍显示运行中的 UI 单用例。"""
+        try:
+            from apps.ui_automation.scheduled_tasks import sweep_stale_case_executions
+
+            count = sweep_stale_case_executions()
+            if count:
+                self.stdout.write(self.style.WARNING(f"  [UI] 已结束失联的单用例执行记录 {count} 条"))
+        except Exception:
+            logger.exception("收尾失联的 UI 单用例执行记录失败")
 
     def flush_expired_tokens(self, today):
         """清理已过期的 JWT 记录，每天（及调度器启动时）执行一次。

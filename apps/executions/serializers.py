@@ -155,6 +155,14 @@ class TestPlanSerializer(serializers.ModelSerializer):
         return 'in_progress'
 
 
+class TestPlanListItemSerializer(serializers.ModelSerializer):
+    """全量计划列表使用的简要信息。"""
+
+    class Meta:
+        model = TestPlan
+        fields = ('id', 'name')
+
+
 class TestPlanDetailSerializer(serializers.ModelSerializer):
     """测试计划详情。"""
     test_runs = TestRunSerializer(many=True, read_only=True)

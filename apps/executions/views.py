@@ -4,6 +4,7 @@ from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Prefetch, Q
+from drf_spectacular.utils import extend_schema
 from . import services
 from .models import TestPlan, TestRun, TestRunCase
 from apps.testcases.models import TestCase
@@ -11,7 +12,8 @@ from apps.users.models import User
 from .serializers import (TestPlanSerializer, TestRunSerializer, TestRunListSerializer,
                          TestRunCaseSerializer, TestPlanDetailSerializer,
                          TestRunCaseDetailSerializer, TestRunCaseHistorySerializer,
-                         TestPlanOverviewSerializer, TestRunCasePageSerializer)
+                         TestPlanOverviewSerializer, TestRunCasePageSerializer,
+                         TestPlanListItemSerializer)
 
 class TestPlanViewSet(viewsets.ModelViewSet):
     """
@@ -27,13 +29,18 @@ class TestPlanViewSet(viewsets.ModelViewSet):
             if self.request.query_params.get('overview') == 'true':
                 return TestPlanOverviewSerializer
             return TestPlanDetailSerializer
-        return TestPlanSerializer
+        return super().get_serializer_class()
 
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.action == 'testcase_ids':
             return services.accessible_test_plans(self.request.user)
         if self.action != 'retrieve':
+            run_cases = TestRunCase.objects.filter(test_run__test_plan=OuterRef('pk'))
+            has_untested_cases = Exists(run_cases.filter(status='untested'))
+            # 有执行用例且全部已测试时，计划才算完成。
+            is_completed = Q(Exists(run_cases), ~has_untested_cases)
+
             params = self.request.query_params
             is_active = params.get('is_active')
             project_id = params.get('project')
@@ -47,9 +54,6 @@ class TestPlanViewSet(viewsets.ModelViewSet):
             if project_id:
                 queryset = queryset.filter(projects__id=project_id)
 
-            run_cases = TestRunCase.objects.filter(test_run__test_plan=OuterRef('pk'))
-            has_run_cases = Exists(run_cases)
-            has_untested_cases = Exists(run_cases.filter(status='untested'))
             has_tested_cases = Exists(run_cases.exclude(status='untested'))
             if execution_status == 'not_started':
                 queryset = queryset.annotate(
@@ -61,11 +65,12 @@ class TestPlanViewSet(viewsets.ModelViewSet):
                     has_tested_cases=has_tested_cases,
                 ).filter(has_untested_cases=True, has_tested_cases=True)
             elif execution_status == 'completed':
-                queryset = queryset.annotate(
-                    has_run_cases=has_run_cases,
-                    has_untested_cases=has_untested_cases,
-                ).filter(has_run_cases=True, has_untested_cases=False)
+                queryset = queryset.filter(is_completed)
+            elif execution_status == 'not_completed':
+                queryset = queryset.exclude(is_completed)
 
+            if self.action == 'list_all':
+                return queryset.distinct()
             return queryset.prefetch_related(
                 Prefetch(
                     'test_runs__run_cases',
@@ -75,6 +80,14 @@ class TestPlanViewSet(viewsets.ModelViewSet):
         if self.request.query_params.get('overview') == 'true':
             return services.plan_overview_queryset()
         return services.plan_detail_queryset()
+
+    @extend_schema(responses=TestPlanListItemSerializer(many=True))
+    @action(detail=False, methods=['get'], url_path='list', pagination_class=None,
+            serializer_class=TestPlanListItemSerializer)
+    def list_all(self, request):
+        """返回符合项目、启用状态和执行状态筛选条件的全部计划。"""
+        plans = self.get_queryset().only('id', 'name')
+        return Response(self.get_serializer(plans, many=True).data)
 
     @action(detail=True, methods=['get'])
     def testcase_ids(self, request, pk=None):

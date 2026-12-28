@@ -1157,18 +1157,11 @@ const confirmBatchOperation = async () => {
 const fetchAvailablePlans = async () => {
   loadingPlans.value = true
   try {
-    const plans = []
-    let page = 1
-    while (true) {
-      const { data } = await api.get('/executions/plans/', {
-        params: { page, page_size: 100, is_active: 'true' }
-      })
-      const rows = data.results || data || []
-      plans.push(...rows.filter(plan => plan.execution_status !== 'completed'))
-      if (!data.results || rows.length === 0 || page * rows.length >= (data.count || rows.length)) break
-      page += 1
-    }
-    availablePlans.value = plans
+    // 关联弹窗一次加载全部可选计划，供下拉框本地搜索。
+    const { data } = await api.get('/executions/plans/list/', {
+      params: { is_active: 'true', execution_status: 'not_completed' }
+    })
+    availablePlans.value = data
   } catch (error) {
     availablePlans.value = []
     ElMessage.error(t('testcase.fetchTestPlansFailed'))
