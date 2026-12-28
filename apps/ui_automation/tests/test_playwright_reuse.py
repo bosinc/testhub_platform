@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import subprocess
 import threading
 from types import SimpleNamespace
 from pathlib import Path
@@ -18,7 +19,8 @@ from ..models import (
     StorageState, TestSuite, TestSuiteTestCase, UiProject, UiScheduledTask,
 )
 from ..playwright_engine import PlaywrightTestEngine
-from ..test_executor import PlaywrightSession, TestExecutor, _run_case_playwright
+from ..suite_worker import SupervisedBrowserSession
+from ..test_executor import BrowserStartupError, PlaywrightSession, TestExecutor, _run_case_playwright
 
 
 class PlaywrightReuseTests(SimpleTestCase):
@@ -221,17 +223,13 @@ class PlaywrightReuseIntegrationTests(TransactionTestCase):
             project=self.project, test_case=case, created_by=self.user,
             scheduled_task=task, execution_source='scheduled', status='pending')
             for case in self.cases]
-        browser = MagicMock()
         with (
-            patch('apps.ui_automation.test_executor._launch_playwright_browser', return_value=browser) as launch,
-            patch.object(TestExecutor, 'execute_test_case_playwright_no_db', self.result),
+            patch('apps.ui_automation.suite_worker.subprocess.Popen', wraps=subprocess.Popen) as start_worker,
             patch('apps.ui_automation.views.UiScheduledTaskViewSet._send_task_notification'),
         ):
             scheduled_tasks._run_task(task.pk, None, [record.pk for record in records],
                                       {'engine': 'playwright', 'browser': 'chrome', 'headless': True})
-        launch.assert_called_once()
-        self.assertEqual(browser.new_context.call_count, 2)
-        browser.close.assert_called_once()
+        start_worker.assert_called_once()
         self.assertEqual(TestCaseExecution.objects.filter(status='passed').count(), 2)
         task.refresh_from_db()
         self.assertEqual(task.successful_runs, 1)
@@ -257,21 +255,27 @@ class PlaywrightReuseIntegrationTests(TransactionTestCase):
         self.assertEqual(record.status, 'SUCCESS')
         self.assertNotIn('DJANGO_ALLOW_ASYNC_UNSAFE', os.environ)
 
-    def test_page_records_actual_browser_start_failure(self):
-        with patch('apps.ui_automation.test_executor._launch_playwright_browser',
-                   side_effect=RuntimeError('Chromium missing system libraries')) as launch:
+    def test_page_records_browser_start_failure_reported_by_worker(self):
+        with patch.object(SupervisedBrowserSession, 'run_case',
+                          side_effect=BrowserStartupError('Chromium missing system libraries')) as run:
             response = self.client.post(
                 f'/api/ui-automation/test-cases/{self.cases[0].pk}/run/',
                 {'engine': 'playwright', 'headless': True}, format='json')
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data['success'])
-        launch.assert_called_once()
+        run.assert_called_once()
         record = TestCaseExecution.objects.latest('id')
         self.assertEqual(record.status, 'failed')
         self.assertIn('missing system libraries', record.error_message)
 
     def test_page_passes_selected_login_state_to_the_single_launch(self):
         browser = MagicMock()
+
+        def run_case(executor, plan):
+            # 登录态保存在测试事务的数据库中，直接调用浏览器会话验证加载行为。
+            with PlaywrightSession(executor.browser, executor.headless) as session:
+                return session.run_case(executor, plan)
+
         with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
             state = StorageState.objects.create(project=self.project, name='selected login')
             state.write_content(b'{"cookies": [], "origins": []}')
@@ -280,6 +284,7 @@ class PlaywrightReuseIntegrationTests(TransactionTestCase):
                 patch('apps.ui_automation.test_executor._launch_playwright_browser',
                       return_value=browser) as launch,
                 patch.object(TestExecutor, 'execute_test_case_playwright_no_db', self.result),
+                patch.object(SupervisedBrowserSession, 'run_case', side_effect=run_case),
             ):
                 response = self.client.post(
                     f'/api/ui-automation/test-cases/{self.cases[0].pk}/run/',

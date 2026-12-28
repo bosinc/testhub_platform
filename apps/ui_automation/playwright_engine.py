@@ -520,7 +520,8 @@ class PlaywrightTestEngine:
             if action_type == 'click':
                 if action_params.get('optional'):
                     match_count = await locator.count()
-                    if not match_count or not await locator.is_visible():
+                    # 与同步执行器一致，多个匹配交由点击动作处理定位错误。
+                    if not match_count or (match_count == 1 and not await locator.is_visible()):
                         return True, f"✓ 可选点击目标 '{element_name}' 不存在或不可见，已跳过", None
 
                 # 保存类按钮在页面没有未提交变更时会保持 disabled；与同步

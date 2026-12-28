@@ -1,5 +1,6 @@
-"""套件浏览器进程及其监督器，浏览器卡死时由父进程记录结果并回收进程。"""
+"""UI 浏览器进程及其监督器，浏览器卡死时由父进程记录结果并回收进程。"""
 
+from contextlib import nullcontext
 import json
 import os
 from queue import Empty, Queue
@@ -7,6 +8,7 @@ import subprocess
 import sys
 from threading import Thread
 import time
+import uuid
 
 from .browser_processes import owned_processes, process_tree, terminate_processes
 
@@ -46,12 +48,11 @@ def _send_message(stream, message):
     stream.flush()
 
 
-class SupervisedSuiteSession:
-    """一个套件共享一个可终止的进程，结果和超时判定均由调用方落库。"""
+class SupervisedBrowserSession:
+    """监控单用例及批次执行，监控超时后由下一条用例启动新进程。"""
 
-    def __init__(self, executor):
-        self.executor = executor
-        self.marker = executor.browser_env['TESTHUB_UI_RUN']
+    def __init__(self, *, reuse=True):
+        self.reuse = reuse
         self.process = None
         self.incoming = Queue()
         self.outgoing = Queue()
@@ -63,8 +64,8 @@ class SupervisedSuiteSession:
         from django.conf import settings
 
         executor = self.executor
-        env = executor.browser_env.copy()
-        env.pop('TESTHUB_UI_RUN')
+        env = {**os.environ, **(executor.browser_env or {})}
+        self.marker = env.pop('TESTHUB_UI_RUN', None) or uuid.uuid4().hex
         env['TESTHUB_UI_WORKER'] = self.marker
         env['DJANGO_SETTINGS_MODULE'] = settings.SETTINGS_MODULE
         env['PYTHONIOENCODING'] = 'utf-8'
@@ -75,39 +76,53 @@ class SupervisedSuiteSession:
         )
         # 管道读写可能阻塞，独立线程负责传输，监督线程始终可以检查截止时间。
         self.reader = Thread(target=_read_messages, args=(self.process.stdout, self.incoming), daemon=True)
-        self.writer = Thread(target=self._write_requests, args=(self.process.stdin,), daemon=True)
+        self.writer = Thread(target=self._write_requests,
+                             args=(self.process.stdin, self.outgoing, self.incoming), daemon=True)
         self.reader.start()
         self.writer.start()
         self.outgoing.put({
             'engine': executor.engine, 'browser': executor.browser, 'headless': executor.headless,
-            'storage_state_id': executor.storage_state_id,
-            'base_url': executor.project.base_url, 'variables': executor.project.variables,
-            'user_id': getattr(executor.executed_by, 'pk', None),
-            'remote_desktop': executor.remote_desktop,
+            'remote_desktop': executor.remote_desktop, 'reuse': self.reuse,
         })
 
-    def _write_requests(self, stream):
+    @staticmethod
+    def _write_requests(stream, outgoing, incoming):
         try:
             with stream:
-                while (message := self.outgoing.get()) is not None:
+                while (message := outgoing.get()) is not None:
                     _send_message(stream, message)
         except (OSError, ValueError, TypeError):
-            self.incoming.put(None)
+            incoming.put(None)
 
     def run_case(self, executor, plan):
+        from .case_execution import CaseExecutionStopped
         from .test_executor import BrowserStartupError
 
+        self.executor = executor
+        self._check_active()
         if self.process is None:
             self._start()
-        self.outgoing.put(plan)
-        self._check_active()
+        self.outgoing.put({
+            'plan': plan, 'base_url': executor.project.base_url,
+            'storage_state_id': executor.storage_state_id,
+            'user_id': getattr(executor.executed_by, 'pk', None),
+            # 套件沿用同一变量基线，定时单用例各自传入运行时求值的变量。
+            'variable_context': {
+                'run': executor.variables.base_values, 'types': executor.variables.types,
+                'strict': executor.variables.base_strict,
+            },
+        })
         budgets = {step['step_number']: step_watchdog_timeout(step, executor.engine) for step in plan['steps']}
         steps = []
         active_step = None
         case_deadline = time.monotonic() + CASE_SETUP_SECONDS + sum(budgets.values()) + CASE_CLEANUP_SECONDS
         phase_deadline = time.monotonic() + CASE_SETUP_SECONDS
         while True:
-            self._check_active()
+            try:
+                self._check_active()
+            except CaseExecutionStopped as exc:
+                # 进程已回收，保留停止前返回的步骤结果。
+                return {'status': 'aborted', 'error': str(exc), 'steps': steps}
             remaining = min(case_deadline, phase_deadline) - time.monotonic()
             try:
                 # 到达截止时间时仍先取已收到的结果，避免把排队中的响应当成卡死。
@@ -116,7 +131,7 @@ class SupervisedSuiteSession:
                 if remaining > 0:
                     continue
                 self._stop()
-                # 只有监督端等不到步骤或用例响应，才请求终止整个套件。
+                # 回收无响应的进程，保留当前用例已收到的步骤结果。
                 if active_step is not None:
                     number = active_step['step_number']
                     error = (f"步骤 {number} ({active_step['action_type']}) 监控超时"
@@ -126,7 +141,8 @@ class SupervisedSuiteSession:
                     error = '用例监控超时（浏览器准备或用例收尾未按时完成）'
                 return {'status': 'failed', 'watchdog_timeout': True, 'error': error, 'steps': steps}
             if message is None:
-                raise BrowserStartupError('套件浏览器进程意外退出')
+                self._stop()
+                raise BrowserStartupError('浏览器执行进程意外退出')
             event, data = message
             if event == 'step_start':
                 active_step = data
@@ -147,10 +163,16 @@ class SupervisedSuiteSession:
                 return {'status': 'failed', 'error': data, 'steps': steps}
 
     def _check_active(self):
-        if self.executor._cancelled.is_set():
-            raise RuntimeError('用户手动终止执行')
-        if self.executor.desktop:
-            self.executor.desktop.check()
+        try:
+            if self.executor._cancelled.is_set():
+                raise RuntimeError('用户手动终止执行')
+            if self.executor.desktop:
+                self.executor.desktop.check()
+            self.executor._check_case_execution()
+        except Exception:
+            # 单用例批次会继续执行，先关闭仍可能在处理旧请求的进程。
+            self._stop()
+            raise
 
     def _stop(self):
         if self.process is None:
@@ -171,6 +193,9 @@ class SupervisedSuiteSession:
         if not self.reader.is_alive():
             process.stdout.close()
         self.process = None
+        # 旧管道可能还有响应或退出信号，新进程使用独立的队列。
+        self.incoming = Queue()
+        self.outgoing = Queue()
 
     def __exit__(self, exc_type, exc, traceback):
         if self.process is None:
@@ -211,14 +236,12 @@ def main():
     )
     from .variable_context import UiVariableContext
 
-    project = SimpleNamespace(base_url=options.pop('base_url'), variables=options.pop('variables'))
-    user_id = options.pop('user_id')
     remote_desktop = options.pop('remote_desktop')
-    executor = TestExecutor(project=project, executed_by=SimpleNamespace(pk=user_id) if user_id else None, **options)
+    reuse = options.pop('reuse')
+    executor = TestExecutor(project=SimpleNamespace(), **options)
     # 桌面生命周期仍由父进程检查，子进程只需要 Selenium 的窗口配置。
     executor.remote_desktop = remote_desktop
     executor.browser_env = {**os.environ, 'TESTHUB_UI_RUN': os.environ['TESTHUB_UI_WORKER']}
-    executor.variables = UiVariableContext(project.variables, run=executor.run_variables)
 
     def send(event, data):
         _send_message(protocol, [event, data])
@@ -226,10 +249,19 @@ def main():
     executor._step_progress = send
     session = (PlaywrightSession(executor.browser, executor.headless, executor.browser_env)
                if executor.engine == 'playwright' else SeleniumSession())
-    with session:
-        while not (plan := requests.get()).get('stop'):
+    # 独立运行把浏览器关闭纳入用例监控，批次保持整批复用。
+    case_session = nullcontext() if reuse else session
+    with session if reuse else nullcontext():
+        while not (request := requests.get()).get('stop'):
+            executor.project.base_url = request['base_url']
+            executor.storage_state_id = request['storage_state_id']
+            user_id = request['user_id']
+            executor.executed_by = SimpleNamespace(pk=user_id) if user_id else None
+            executor.variables = UiVariableContext(**request['variable_context'])
+            executor.run_variables = executor.variables.values
             try:
-                result = session.run_case(executor, plan)
+                with case_session:
+                    result = session.run_case(executor, request['plan'])
             except Exception as exc:
                 if is_execution_timeout(exc):
                     send('result', {'status': 'failed', 'timed_out': True, 'error': str(exc), 'steps': []})

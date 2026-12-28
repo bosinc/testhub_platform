@@ -157,6 +157,7 @@ export default {
     skipped: 'Skipped',
     error: 'Error',
     stopped: 'Stopped',
+    stopping: 'Stopping',
     aborted: 'Aborted',
     draft: 'Draft',
     ready: 'Ready',
@@ -445,7 +446,11 @@ export default {
     screenshot: 'Screenshot',
     rerunTitle: 'Rerun Test Case',
     confirmRerun: 'Confirm Rerun',
+    stop: 'Stop',
     messages: {
+      stopConfirm: 'Stop the current execution of “{name}”?',
+      stopSuccess: 'Stop requested',
+      stopFailed: 'Failed to stop the test case',
       loadFailed: 'Failed to load execution records',
       loadDetailFailed: 'Failed to load execution details. Please try again.',
       deleteConfirm: 'Are you sure to delete this execution record?',
@@ -1293,6 +1298,12 @@ export default {
 
   // Shared step editor
   stepEditor: {
+    action: 'Action',
+    element: 'Target element',
+    tabIndex: 'Tab index',
+    waitTime: 'Wait time (ms)',
+    assertType: 'Assertion type',
+    saveMode: 'Save mode',
     title: 'Structured Steps',
     recordedSteps: 'Recorded Steps',
     description: 'Step description',
@@ -1302,6 +1313,9 @@ export default {
     locatorStrategy: 'Locator strategy',
     locator: 'Locator',
     optionalName: 'Name (optional)',
+    clickOptional: 'Skip if missing or hidden',
+    clickSkipDisabled: 'Skip if disabled',
+    clickOptionsPlaywright: 'Playwright only',
     variableName: 'Variable name',
     variableValue: 'Variable value',
     operation: 'Operation',

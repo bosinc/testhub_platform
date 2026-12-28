@@ -22,175 +22,233 @@
             <el-icon class="drag-handle"><Rank /></el-icon>
             <span class="step-number">{{ prerequisites.length + index + 1 }}</span>
             <!-- 步骤描述放在摘要行，折叠后仍可查看和编辑。 -->
-            <el-input v-model="element.description" class="description-field" size="default" :placeholder="t('uiAutomation.stepEditor.description')" @input="emitSteps" />
-            <el-button size="default" text @click="element.expanded = !element.expanded; emitSteps()" :aria-label="t(element.expanded ? 'uiAutomation.stepEditor.collapseStep' : 'uiAutomation.stepEditor.expandStep')">
+            <el-input v-model="element.description" class="description-field" size="default" :aria-label="t('uiAutomation.stepEditor.description')" :placeholder="t('uiAutomation.stepEditor.description')" @input="emitSteps" />
+            <el-button size="default" text @click="element.expanded = !element.expanded; emitSteps()" :aria-expanded="Boolean(element.expanded)" :aria-label="t(element.expanded ? 'uiAutomation.stepEditor.collapseStep' : 'uiAutomation.stepEditor.expandStep')">
               <el-icon><ArrowUp v-if="element.expanded" /><ArrowDown v-else /></el-icon>
             </el-button>
-            <el-button size="default" text type="danger" @click="removeStep(index)">{{ t('uiAutomation.common.delete') }}</el-button>
+            <el-button
+              size="default"
+              text
+              type="danger"
+              :icon="Delete"
+              :title="t('uiAutomation.common.delete')"
+              :aria-label="t('uiAutomation.common.delete')"
+              @click="removeStep(index)"
+            />
           </header>
           <div v-if="element.expanded" class="step-content">
-          <!-- 动作、页面及元素选择统一排列在摘要下方。 -->
-          <div class="step-field action-row" :class="{ 'inline-input-action-row': ['wait', 'switchTab', 'navigate'].includes(element.action_type), 'storage-state-action-row': element.action_type === 'storageState' }">
-            <el-select v-model="element.action_type" class="action-selector" size="default" :placeholder="t('uiAutomation.testCase.selectAction')" fit-input-width popper-class="action-selector-popper" @change="onActionChange(element)">
-              <el-option v-for="action in actions" :key="action.value" :label="action.label" :value="action.value" />
-            </el-select>
-            <!-- 固定等待不需要元素选择，时间直接跟随动作显示。 -->
-            <el-input-number v-if="element.action_type === 'wait'" v-model="element.wait_time" :min="100" :max="30000" :step="100" size="default" :aria-label="t('uiAutomation.testCase.waitTime')" @change="emitSteps" />
-            <!-- 切换标签页和跳转 URL 的输入及辅助按钮与动作同行。 -->
-            <template v-if="['switchTab', 'navigate'].includes(element.action_type)">
-              <el-input v-model="element.input_value" size="default" :placeholder="t(element.action_type === 'navigate' ? 'uiAutomation.stepEditor.url' : 'uiAutomation.stepEditor.inputValue')" @input="emitSteps" />
-              <el-button v-if="helperActions" class="data-factory-button" type="primary" size="default" :icon="MagicStick" :title="t('uiAutomation.stepEditor.selectFactoryData')" :aria-label="t('uiAutomation.stepEditor.selectFactoryData')" @click="emit('helper', { step: element, field: 'input_value' })" />
-              <el-button v-if="helperActions && element.action_type === 'navigate'" class="variable-helper-button" size="default" :title="t('uiAutomation.testCase.insertVariable')" :aria-label="t('uiAutomation.testCase.insertVariable')" @click="emit('variable', { step: element, field: 'input_value' })"><el-icon><MagicStick /></el-icon></el-button>
-            </template>
-            <!-- 登录态操作紧随动作选择器，保存方式与目标仍放在下一行。 -->
-            <el-select v-if="element.action_type === 'storageState'" v-model="element.action_params.operation" size="default" :placeholder="t('uiAutomation.stepEditor.operation')" @change="emitSteps">
-              <el-option :label="t('uiAutomation.common.save')" value="save" /><el-option :label="t('uiAutomation.stepEditor.switchStorageState')" value="switch" /><el-option :label="t('uiAutomation.stepEditor.clearStorageState')" value="clear" />
-            </el-select>
-            <ElementPageSelect
-              v-if="needsElement(element) && pages.length"
-              :model-value="getStepPageId(element)"
-              :options="pages"
-              class="page-selector"
-              size="default"
-              :placeholder="t('uiAutomation.stepEditor.page')"
-              @change="(id, name) => onPageChange(element, id, name)"
-            />
-            <el-select
-              v-if="needsElement(element)"
-              :model-value="element.element_id"
-              class="element-selector"
-              size="default"
-              filterable
-              fit-input-width
-              popper-class="element-selector-popper"
-              clearable
-              :loading="elementsLoading"
-              :placeholder="t('uiAutomation.testCase.selectElement')"
-              @visible-change="visible => onElementSelectorVisible(element, visible)"
-              @change="id => onElementChange(element, id)"
-            >
-              <el-option v-for="item in getElementsForStep(element)" :key="item.id" :label="elementOptionLabel(item)" :value="item.id" />
-            </el-select>
-          </div>
-          <div v-if="needsElement(element)" class="step-field locator-field">
-            <el-select v-model="element.locator_strategy" size="default" :placeholder="t('uiAutomation.stepEditor.locatorStrategy')" :disabled="hasElement(element)" @change="onLocatorChange(element)">
-              <el-option v-for="strategy in strategies" :key="strategy" :label="strategy" :value="strategy" />
-            </el-select>
-            <el-input v-model="element.locator_value" size="default" :placeholder="t('uiAutomation.stepEditor.locator')" :disabled="hasElement(element)" @input="emitSteps" />
-            <el-input v-if="element.locator_strategy === 'role'" v-model="element.locator_name" size="default" :placeholder="t('uiAutomation.stepEditor.optionalName')" :disabled="hasElement(element)" @input="onLocatorNameInput(element)" />
-          </div>
-          <div v-if="element.action_type === 'setVariable'" class="step-field variable-set-field">
-            <el-input v-model="element.input_value" size="default" :placeholder="t('uiAutomation.stepEditor.variableName')" @input="emitSteps" />
-            <el-input v-model="element.assert_value" size="default" :placeholder="t('uiAutomation.stepEditor.variableValue')" @input="emitSteps" />
-          </div>
-          <!-- 登录态步骤不绑定页面元素，只编辑保存、切换、清除及其参数。 -->
-          <div v-else-if="element.action_type === 'storageState' && element.action_params.operation !== 'clear'" class="storage-state-fields">
-            <!-- 保存方式独占下一行，右侧只显示当前方式需要的目标控件。 -->
-            <div v-if="element.action_params.operation === 'save'" class="step-field storage-state-save-field">
-              <el-radio-group v-model="element.action_params.mode" size="default" @change="onStorageStateSaveChange(element)">
-                <el-radio-button value="overwrite">{{ t('uiAutomation.stepEditor.overwrite') }}</el-radio-button><el-radio-button value="save_as">{{ t('uiAutomation.stepEditor.saveAs') }}</el-radio-button>
-              </el-radio-group>
-              <el-select v-if="element.action_params.mode === 'overwrite'" v-model="element.action_params.storage_state_id" size="default" :placeholder="t('uiAutomation.stepEditor.selectStorageState')" @change="onStorageStateSaveChange(element)">
-                <el-option v-for="state in storageStates" :key="state.id" :label="state.name" :value="state.id">
-                  <template #default>
-                    <span class="storage-state-option-name">{{ state.name }}</span>
-                    <span class="storage-state-option-note">{{ state.note || '' }}</span>
-                  </template>
-                </el-option>
-              </el-select>
-              <el-input v-else v-model="element.action_params.name" size="default" :placeholder="t('uiAutomation.stepEditor.storageStateName')" @input="emitSteps" />
-            </div>
-            <el-select v-else-if="element.action_params.operation === 'switch'" v-model="element.action_params.storage_state_id" size="default" :placeholder="t('uiAutomation.stepEditor.selectStorageState')" @change="emitSteps">
-              <el-option v-for="state in storageStates" :key="state.id" :label="state.name" :value="state.id">
-                <template #default>
-                  <span class="storage-state-option-name">{{ state.name }}</span>
-                  <span class="storage-state-option-note">{{ state.note || '' }}</span>
-                </template>
-              </el-option>
-            </el-select>
-          </div>
-          <!-- 剪贴板读取需要目标变量；超时值与其他步骤一样以毫秒保存。 -->
-          <div v-else-if="['getText', 'readClipboard'].includes(element.action_type)" class="step-field">
-            <el-input v-model="element.assert_value" size="default" :placeholder="t(element.action_type === 'readClipboard' ? 'uiAutomation.stepEditor.variableName' : 'uiAutomation.stepEditor.saveToVariable')" @input="emitSteps" />
-            <el-input-number v-if="element.action_type === 'readClipboard'" v-model="element.wait_time" :min="100" :max="30000" :step="100" size="default" :aria-label="t('uiAutomation.testCase.waitTime')" @change="emitSteps" />
-          </div>
-          <div v-else-if="needsInput(element.action_type)" class="step-field">
-            <el-input v-model="element.input_value" size="default" :placeholder="t(element.action_type === 'navigate' ? 'uiAutomation.stepEditor.url' : 'uiAutomation.stepEditor.inputValue')" @input="emitSteps" />
-            <el-button v-if="helperActions" class="data-factory-button" type="primary" size="default" :icon="MagicStick" :title="t('uiAutomation.stepEditor.selectFactoryData')" :aria-label="t('uiAutomation.stepEditor.selectFactoryData')" @click="emit('helper', { step: element, field: 'input_value' })" />
-            <el-button v-if="helperActions && element.action_type !== 'switchTab'" class="variable-helper-button" size="default" :title="t('uiAutomation.testCase.insertVariable')" :aria-label="t('uiAutomation.testCase.insertVariable')" @click="emit('variable', { step: element, field: 'input_value' })"><el-icon><MagicStick /></el-icon></el-button>
-          </div>
-          <div v-if="element.action_type === 'waitFor'" class="step-field">
-            <el-input-number v-model="element.wait_time" :min="100" :max="30000" :step="100" size="default" @change="emitSteps" />
-          </div>
-          <div v-if="element.action_type === 'assert'" class="step-field assertion-field">
-            <el-select v-model="element.assert_type" size="default" @change="emitSteps">
-              <el-option :label="t('uiAutomation.testCase.assertTextContains')" value="textContains" /><el-option :label="t('uiAutomation.testCase.assertTextEquals')" value="textEquals" />
-              <el-option :label="t('uiAutomation.testCase.assertIsVisible')" value="isVisible" /><el-option :label="t('uiAutomation.testCase.assertExists')" value="exists" />
-              <el-option :label="t('uiAutomation.testCase.assertIsNotVisible')" value="isNotVisible" /><el-option :label="t('uiAutomation.testCase.assertHasAttribute')" value="hasAttribute" />
-              <el-option :label="t('uiAutomation.testCase.assertUrlContains')" value="urlContains" />
-            </el-select>
-            <!-- 不可见断言无需期望值；属性断言提示属性存在与精确值两种写法。 -->
-            <el-input v-if="element.assert_type !== 'isNotVisible'" v-model="element.assert_value" size="default" :placeholder="t(element.assert_type === 'hasAttribute' ? 'uiAutomation.stepEditor.attributeValue' : 'uiAutomation.stepEditor.assertValue')" @input="emitSteps" />
-            <el-button v-if="helperActions && element.assert_type !== 'isNotVisible'" class="data-factory-button" type="primary" size="default" :icon="MagicStick" :title="t('uiAutomation.stepEditor.selectFactoryData')" :aria-label="t('uiAutomation.stepEditor.selectFactoryData')" @click="emit('helper', { step: element, field: 'assert_value' })" />
-            <el-button v-if="helperActions && element.assert_type !== 'isNotVisible'" class="variable-helper-button" size="default" :title="t('uiAutomation.testCase.insertVariable')" :aria-label="t('uiAutomation.testCase.insertVariable')" @click="emit('variable', { step: element, field: 'assert_value' })"><el-icon><MagicStick /></el-icon></el-button>
-          </div>
-          <!-- 条件配置放在步骤内容末尾，条件未满足时运行器会跳过当前步骤。 -->
-          <div class="condition-editor">
-            <div class="condition-toggle">
-              <span>{{ t('uiAutomation.stepEditor.executionCondition') }}</span>
-              <el-switch
-                :model-value="hasCondition(element)"
-                @change="enabled => toggleCondition(element, enabled)"
-              />
-              <el-checkbox v-if="hasCondition(element)" v-model="element.action_params.condition.negate" @change="emitSteps">
-                {{ t('uiAutomation.stepEditor.conditionNegate') }}
-              </el-checkbox>
-            </div>
-            <div v-if="hasCondition(element)" class="step-field condition-row">
-              <ElementPageSelect
-                v-if="conditionNeedsElement(element) && pages.length"
-                :model-value="getConditionPageId(element)"
-                :options="pages"
-                class="page-selector"
-                size="default"
-                :placeholder="t('uiAutomation.stepEditor.page')"
-                @change="(id, name) => onConditionPageChange(element, id, name)"
-              />
-              <el-select
-                v-if="conditionNeedsElement(element)"
-                :model-value="getConditionElementId(element)"
-                class="element-selector"
-                size="default"
-                filterable
-                fit-input-width
-                popper-class="element-selector-popper"
-                clearable
-                :loading="elementsLoading"
-                :placeholder="t('uiAutomation.stepEditor.conditionElement')"
-                @visible-change="visible => onConditionSelectorVisible(element, visible)"
-                @change="id => onConditionElementChange(element, id)"
+            <!-- 动作、定位和动作参数共用列线，较长的值可以跨列。 -->
+            <div class="step-fields">
+              <el-form-item :label="t('uiAutomation.stepEditor.action')" label-position="top">
+                <el-select :model-value="element.action_type" size="default" :placeholder="t('uiAutomation.testCase.selectAction')" @change="action => onActionChange(element, action)">
+                  <el-option v-for="action in actions" :key="action.value" :label="action.label" :value="action.value" />
+                </el-select>
+              </el-form-item>
+
+              <template v-if="needsElement(element)">
+                <el-form-item v-if="pages.length" :label="t('uiAutomation.stepEditor.page')" label-position="top">
+                  <ElementPageSelect
+                    :model-value="getStepPageId(element)"
+                    :options="pages"
+                    size="default"
+                    :placeholder="t('uiAutomation.testCase.selectPage')"
+                    @change="(id, name) => onPageChange(element, id, name)"
+                  />
+                </el-form-item>
+                <el-form-item :class="pages.length ? 'field-last' : 'field-span-two'" :label="t('uiAutomation.stepEditor.element')" label-position="top">
+                  <el-select
+                    :model-value="element.element_id"
+                    class="element-selector"
+                    size="default"
+                    filterable
+                    fit-input-width
+                    popper-class="element-selector-popper"
+                    clearable
+                    :loading="elementsLoading"
+                    :placeholder="t('uiAutomation.testCase.selectElement')"
+                    @visible-change="visible => onElementSelectorVisible(element, visible)"
+                    @change="id => onElementChange(element, id)"
+                  >
+                    <el-option v-for="item in getElementsForStep(element)" :key="item.id" :label="elementOptionLabel(item)" :value="item.id" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item :label="t('uiAutomation.stepEditor.locatorStrategy')" label-position="top">
+                  <el-select v-model="element.locator_strategy" size="default" :disabled="hasElement(element)" @change="onLocatorChange(element)">
+                    <el-option v-for="strategy in strategies" :key="strategy" :label="strategy" :value="strategy" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item :class="{ 'field-span-two': element.locator_strategy !== 'role' }" :label="t('uiAutomation.element.locatorExpression')" label-position="top">
+                  <el-input v-model="element.locator_value" size="default" :disabled="hasElement(element)" @input="emitSteps" />
+                </el-form-item>
+                <el-form-item v-if="element.locator_strategy === 'role'" class="field-last" :label="t('uiAutomation.stepEditor.optionalName')" label-position="top">
+                  <el-input v-model="element.locator_name" size="default" :disabled="hasElement(element)" @input="onLocatorNameInput(element)" />
+                </el-form-item>
+              </template>
+
+              <el-form-item v-if="['wait', 'waitFor', 'readClipboard'].includes(element.action_type)" :label="t('uiAutomation.stepEditor.waitTime')" label-position="top">
+                <el-input-number v-model="element.wait_time" :min="100" :max="30000" :step="100" size="default" @change="emitSteps" />
+              </el-form-item>
+              <el-form-item
+                v-if="['getText', 'readClipboard'].includes(element.action_type)"
+                :class="element.action_type === 'getText' ? 'field-full-width' : 'field-last'"
+                :label="t(element.action_type === 'readClipboard' ? 'uiAutomation.stepEditor.variableName' : 'uiAutomation.stepEditor.saveToVariable')"
+                label-position="top"
               >
-                <el-option v-for="item in getElementsForCondition(element)" :key="item.id" :label="elementOptionLabel(item)" :value="item.id" />
-              </el-select>
-              <el-select v-model="element.action_params.condition.assert_type" class="condition-assert-type" size="default" :placeholder="t('uiAutomation.stepEditor.conditionAssertType')" @change="onConditionAssertTypeChange(element)">
-                <el-option :label="t('uiAutomation.testCase.assertTextContains')" value="textContains" />
-                <el-option :label="t('uiAutomation.testCase.assertTextEquals')" value="textEquals" />
-                <el-option :label="t('uiAutomation.testCase.assertIsVisible')" value="isVisible" />
-                <el-option :label="t('uiAutomation.testCase.assertExists')" value="exists" />
-                <el-option :label="t('uiAutomation.testCase.assertIsNotVisible')" value="isNotVisible" />
-                <el-option :label="t('uiAutomation.testCase.assertHasAttribute')" value="hasAttribute" />
-                <el-option :label="t('uiAutomation.testCase.assertUrlContains')" value="urlContains" />
-              </el-select>
-              <el-input
-                v-if="element.action_params.condition.assert_type !== 'isVisible' && element.action_params.condition.assert_type !== 'isNotVisible' && element.action_params.condition.assert_type !== 'exists'"
-                v-model="element.action_params.condition.assert_value"
-                class="condition-assert-value"
-                size="default"
-                :placeholder="t('uiAutomation.stepEditor.conditionAssertValue')"
-                @input="emitSteps"
-              />
+                <el-input v-model="element.assert_value" size="default" @input="emitSteps" />
+              </el-form-item>
+              <el-form-item
+                v-if="['switchTab', 'navigate'].includes(element.action_type) || needsInput(element.action_type)"
+                :class="needsInput(element.action_type) ? 'field-full-width' : 'field-span-two'"
+                :label="t(element.action_type === 'navigate' ? 'uiAutomation.stepEditor.url' : element.action_type === 'switchTab' ? 'uiAutomation.stepEditor.tabIndex' : 'uiAutomation.stepEditor.inputValue')"
+                label-position="top"
+              >
+                <div class="input-with-helpers">
+                  <el-input v-model="element.input_value" size="default" :placeholder="element.action_type === 'switchTab' ? t('uiAutomation.testCase.switchTabPlaceholder') : undefined" @input="emitSteps" />
+                  <el-button v-if="helperActions" plain type="primary" size="default" :icon="MagicStick" :title="t('uiAutomation.stepEditor.selectFactoryData')" :aria-label="t('uiAutomation.stepEditor.selectFactoryData')" @click="emit('helper', { step: element, field: 'input_value' })" />
+                  <el-button v-if="helperActions && element.action_type !== 'switchTab'" plain type="success" size="default" :icon="MagicStick" :title="t('uiAutomation.testCase.insertVariable')" :aria-label="t('uiAutomation.testCase.insertVariable')" @click="emit('variable', { step: element, field: 'input_value' })" />
+                </div>
+              </el-form-item>
+              <template v-if="element.action_type === 'setVariable'">
+                <el-form-item :label="t('uiAutomation.stepEditor.variableName')" label-position="top">
+                  <el-input v-model="element.input_value" class="variable-field" size="default" @input="emitSteps" />
+                </el-form-item>
+                <el-form-item class="field-last" :label="t('uiAutomation.stepEditor.variableValue')" label-position="top">
+                  <el-input v-model="element.assert_value" class="variable-field" size="default" @input="emitSteps" />
+                </el-form-item>
+              </template>
+              <!-- 登录态切换直接选择目标，保存时单独显示保存方式和目标。 -->
+              <template v-if="element.action_type === 'storageState'">
+                <el-form-item :class="{ 'field-span-two': element.action_params.operation !== 'switch' }" :label="t('uiAutomation.stepEditor.operation')" label-position="top">
+                  <el-select v-model="element.action_params.operation" size="default" :placeholder="t('uiAutomation.stepEditor.operation')" @change="emitSteps">
+                    <el-option :label="t('uiAutomation.common.save')" value="save" />
+                    <el-option :label="t('uiAutomation.stepEditor.switchStorageState')" value="switch" />
+                    <el-option :label="t('uiAutomation.stepEditor.clearStorageState')" value="clear" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item v-if="element.action_params.operation === 'save'" :label="t('uiAutomation.stepEditor.saveMode')" label-position="top">
+                  <el-radio-group v-model="element.action_params.mode" class="storage-state-mode" size="default" @change="onStorageStateSaveChange(element)">
+                    <el-radio-button value="overwrite">{{ t('uiAutomation.stepEditor.overwrite') }}</el-radio-button>
+                    <el-radio-button value="save_as">{{ t('uiAutomation.stepEditor.saveAs') }}</el-radio-button>
+                  </el-radio-group>
+                </el-form-item>
+                <el-form-item
+                  v-if="element.action_params.operation === 'switch' || (element.action_params.operation === 'save' && element.action_params.mode === 'overwrite')"
+                  :class="element.action_params.operation === 'save' ? 'field-span-two' : 'field-last'"
+                  :label="t('uiAutomation.storageState.label')"
+                  label-position="top"
+                >
+                  <el-select v-model="element.action_params.storage_state_id" size="default" :placeholder="t('uiAutomation.stepEditor.selectStorageState')" @change="element.action_params.operation === 'save' ? onStorageStateSaveChange(element) : emitSteps()">
+                    <el-option v-for="state in storageStates" :key="state.id" :label="state.name" :value="state.id">
+                      <template #default>
+                        <span class="storage-state-option-name">{{ state.name }}</span>
+                        <span class="storage-state-option-note">{{ state.note || '' }}</span>
+                      </template>
+                    </el-option>
+                  </el-select>
+                </el-form-item>
+                <el-form-item v-else-if="element.action_params.operation === 'save'" class="field-span-two" :label="t('uiAutomation.stepEditor.storageStateName')" label-position="top">
+                  <el-input v-model="element.action_params.name" size="default" @input="emitSteps" />
+                </el-form-item>
+              </template>
+              <template v-if="element.action_type === 'assert'">
+                <el-form-item :label="t('uiAutomation.stepEditor.assertType')" label-position="top">
+                  <el-select v-model="element.assert_type" size="default" @change="emitSteps">
+                    <el-option :label="t('uiAutomation.testCase.assertTextContains')" value="textContains" />
+                    <el-option :label="t('uiAutomation.testCase.assertTextEquals')" value="textEquals" />
+                    <el-option :label="t('uiAutomation.testCase.assertIsVisible')" value="isVisible" />
+                    <el-option :label="t('uiAutomation.testCase.assertExists')" value="exists" />
+                    <el-option :label="t('uiAutomation.testCase.assertIsNotVisible')" value="isNotVisible" />
+                    <el-option :label="t('uiAutomation.testCase.assertHasAttribute')" value="hasAttribute" />
+                    <el-option :label="t('uiAutomation.testCase.assertUrlContains')" value="urlContains" />
+                  </el-select>
+                </el-form-item>
+                <!-- 不可见断言无需期望值；属性断言提示属性存在与精确值两种写法。 -->
+                <el-form-item v-if="element.assert_type !== 'isNotVisible'" :class="needsElement(element) ? 'field-span-two' : 'field-last'" :label="t('uiAutomation.stepEditor.assertValue')" label-position="top">
+                  <div class="input-with-helpers">
+                    <el-input v-model="element.assert_value" size="default" :placeholder="element.assert_type === 'hasAttribute' ? t('uiAutomation.stepEditor.attributeValue') : undefined" @input="emitSteps" />
+                    <el-button v-if="helperActions" plain type="primary" size="default" :icon="MagicStick" :title="t('uiAutomation.stepEditor.selectFactoryData')" :aria-label="t('uiAutomation.stepEditor.selectFactoryData')" @click="emit('helper', { step: element, field: 'assert_value' })" />
+                    <el-button v-if="helperActions" plain type="success" size="default" :icon="MagicStick" :title="t('uiAutomation.testCase.insertVariable')" :aria-label="t('uiAutomation.testCase.insertVariable')" @click="emit('variable', { step: element, field: 'assert_value' })" />
+                  </div>
+                </el-form-item>
+              </template>
             </div>
-          </div>
+
+            <!-- 跳过选项跟随点击目标，窄栏下允许复选框换行。 -->
+            <div v-if="element.action_type === 'click'" class="click-options" role="group" :aria-label="t('uiAutomation.stepEditor.clickOptions')">
+              <el-checkbox
+                v-for="option in clickOptions"
+                :key="option.key"
+                :model-value="Boolean(element.action_params?.[option.key])"
+                @change="checked => setClickOption(element, option.key, checked)"
+              >
+                {{ t(`uiAutomation.stepEditor.${option.label}`) }}
+              </el-checkbox>
+              <span class="click-options-engine">{{ t('uiAutomation.stepEditor.clickOptionsPlaywright') }}</span>
+            </div>
+
+            <!-- 条件关闭时只保留开关，启用后使用和动作参数相同的列宽。 -->
+            <div class="condition-editor">
+              <div class="condition-toggle">
+                <el-switch
+                  :model-value="hasCondition(element)"
+                  :aria-label="t('uiAutomation.stepEditor.executionCondition')"
+                  @change="enabled => toggleCondition(element, enabled)"
+                />
+                <span aria-hidden="true">{{ t('uiAutomation.stepEditor.executionCondition') }}</span>
+                <el-checkbox v-if="hasCondition(element)" v-model="element.action_params.condition.negate" class="condition-negate" @change="emitSteps">
+                  {{ t('uiAutomation.stepEditor.conditionNegate') }}
+                </el-checkbox>
+              </div>
+              <div v-if="hasCondition(element)" class="step-fields">
+                <el-form-item :label="t('uiAutomation.stepEditor.assertType')" label-position="top">
+                  <el-select v-model="element.action_params.condition.assert_type" size="default" :placeholder="t('uiAutomation.stepEditor.conditionAssertType')" @change="onConditionAssertTypeChange(element)">
+                    <el-option :label="t('uiAutomation.testCase.assertTextContains')" value="textContains" />
+                    <el-option :label="t('uiAutomation.testCase.assertTextEquals')" value="textEquals" />
+                    <el-option :label="t('uiAutomation.testCase.assertIsVisible')" value="isVisible" />
+                    <el-option :label="t('uiAutomation.testCase.assertExists')" value="exists" />
+                    <el-option :label="t('uiAutomation.testCase.assertIsNotVisible')" value="isNotVisible" />
+                    <el-option :label="t('uiAutomation.testCase.assertHasAttribute')" value="hasAttribute" />
+                    <el-option :label="t('uiAutomation.testCase.assertUrlContains')" value="urlContains" />
+                  </el-select>
+                </el-form-item>
+                <template v-if="conditionNeedsElement(element)">
+                  <el-form-item v-if="pages.length" :label="t('uiAutomation.stepEditor.page')" label-position="top">
+                    <ElementPageSelect
+                      :model-value="getConditionPageId(element)"
+                      :options="pages"
+                      size="default"
+                      :placeholder="t('uiAutomation.testCase.selectPage')"
+                      @change="(id, name) => onConditionPageChange(element, id, name)"
+                    />
+                  </el-form-item>
+                  <el-form-item :class="pages.length ? 'field-last' : 'field-span-two'" :label="t('uiAutomation.stepEditor.conditionElement')" label-position="top">
+                    <el-select
+                      :model-value="getConditionElementId(element)"
+                      class="element-selector"
+                      size="default"
+                      filterable
+                      fit-input-width
+                      popper-class="element-selector-popper"
+                      clearable
+                      :loading="elementsLoading"
+                      :placeholder="t('uiAutomation.testCase.selectElement')"
+                      @visible-change="visible => onConditionSelectorVisible(element, visible)"
+                      @change="id => onConditionElementChange(element, id)"
+                    >
+                      <el-option v-for="item in getElementsForCondition(element)" :key="item.id" :label="elementOptionLabel(item)" :value="item.id" />
+                    </el-select>
+                  </el-form-item>
+                </template>
+                <el-form-item
+                  v-if="!['isVisible', 'isNotVisible', 'exists'].includes(element.action_params.condition.assert_type)"
+                  :class="conditionNeedsElement(element) ? 'field-full-width' : 'field-span-two'"
+                  :label="t('uiAutomation.stepEditor.conditionAssertValue')"
+                  label-position="top"
+                >
+                  <el-input v-model="element.action_params.condition.assert_value" size="default" @input="emitSteps" />
+                </el-form-item>
+              </div>
+            </div>
           </div>
         </section>
       </template>
@@ -203,7 +261,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import draggable from 'vuedraggable'
-import { Rank, MagicStick, ArrowDown, ArrowUp, Lock } from '@element-plus/icons-vue'
+import { Rank, MagicStick, ArrowDown, ArrowUp, Lock, Delete } from '@element-plus/icons-vue'
 import ElementPageSelect from './ElementPageSelect.vue'
 import { getElementPageId } from '@/utils/ui-automation'
 
@@ -234,6 +292,10 @@ const actions = computed(() => actionTypes.map(value => ({
   // 登录态复用管理模块的统一文案，避免维护重复翻译键。
   label: t(value === 'storageState' ? 'uiAutomation.storageState.label' : `uiAutomation.testCase.action${value[0].toUpperCase()}${value.slice(1)}`)
 })))
+const clickOptions = [
+  { key: 'optional', label: 'clickOptional' },
+  { key: 'skip_if_disabled', label: 'clickSkipDisabled' }
+]
 // 使用 computed 代理 v-model，让拖拽排序和字段修改统一向父组件同步。
 const localSteps = computed({
   get: () => props.modelValue,
@@ -350,7 +412,18 @@ const onPageChange = (step, id, name) => {
   emitSteps()
   emit('page-change', { step, refresh: !unmatchedElement })
 }
-const onActionChange = step => {
+const setClickOption = (step, key, checked) => {
+  step.action_params ||= {}
+  if (checked) step.action_params[key] = true
+  else delete step.action_params[key]
+  emitSteps()
+}
+const onActionChange = (step, action) => {
+  // “等待元素”也使用 optional，切换到或离开点击时清除旧动作的跳过选项。
+  if (step.action_params && (step.action_type === 'click' || action === 'click')) {
+    for (const { key } of clickOptions) delete step.action_params[key]
+  }
+  step.action_type = action
   if (!['fill', 'press', 'select', 'navigate', 'switchTab', 'setVariable'].includes(step.action_type)) step.input_value = ''
   if (!['wait', 'waitFor', 'readClipboard'].includes(step.action_type)) step.wait_time = 1000
   if (step.action_type !== 'assert') { step.assert_type = 'textContains'; step.assert_value = '' }
@@ -468,79 +541,145 @@ const onConditionElementChange = (step, id) => {
 </script>
 
 <style scoped>
-.structured-step-editor { box-sizing: border-box; width: 100%; min-width: 0; height: 100%; overflow: auto; padding: 10px; container: step-editor / inline-size; }
-.steps-toolbar, .step-header, .step-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.steps-toolbar { flex-wrap: wrap; justify-content: space-between; margin-bottom: 10px; font-weight: 600; }
-.step-row { min-width: 0; border: 1px solid var(--el-border-color); border-radius: 4px; padding: 9px; margin-bottom: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.step-row.expanded { border-color: var(--el-color-primary-light-5); }
-.step-header { flex-wrap: wrap; }
-/* 输入类控件按剩余空间分配宽度，允许收缩，避免组件默认的 100% 宽度挤出按钮。 */
-.step-field > .el-select, .step-field > .el-input, .step-field > .el-input-number {
-  flex: 1 1 0;
-  width: 0;
+.structured-step-editor {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  overflow: auto;
+  padding: 10px;
+  container: step-editor / inline-size;
+}
+
+.steps-toolbar, .step-header, .condition-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
-/* 动作、页面、元素按比例分配整行；最小宽度只用于保证文案可读，空间不足时换行。 */
-.action-row { flex-wrap: wrap; }
-.condition-editor { border-top: 1px dashed var(--el-border-color); padding-top: 8px; }
-/* 执行条件控制行与步骤名称摘要行保持相同高度，避免展开内容出现高低跳动。 */
-.condition-toggle { display: flex; align-items: center; gap: 10px; min-height: 32px; color: var(--el-text-color-regular); font-size: 13px; }
-.condition-row { flex-wrap: wrap; }
-.condition-row > .page-selector { flex: 2 1 18%; min-width: min(120px, 100%); }
-.condition-row > .element-selector { flex: 4 1 34%; min-width: min(180px, 100%); }
-.condition-row > .condition-assert-type { flex: 3 1 22%; min-width: min(160px, 100%); }
-.condition-row > .condition-assert-value { flex: 3 1 22%; min-width: min(160px, 100%); }
-.action-row > .action-selector { flex: 2 1 22%; min-width: min(180px, 100%); }
-.action-row > .page-selector { flex: 2 1 20%; min-width: min(120px, 100%); }
-.action-row > .element-selector { flex: 5 1 50%; min-width: min(220px, 100%); }
-/* 等待、标签页和 URL 动作与参数按 1:2 分配空间，窄容器下也保持同一行。 */
-.inline-input-action-row { flex-wrap: nowrap; }
-.inline-input-action-row > .action-selector { flex: 1 1 0; min-width: 0; }
-.inline-input-action-row > .el-input, .inline-input-action-row > .el-input-number { flex: 2 1 0; }
-/* 登录态动作与操作平分可用宽度，父容器收窄时仍保持同行。 */
-.storage-state-action-row { flex-wrap: nowrap; }
-.storage-state-action-row > .el-select { flex: 1 1 0; min-width: 0; }
+
+.steps-toolbar { flex-wrap: wrap; justify-content: space-between; margin-bottom: 10px; font-weight: 600; }
+
+.step-row {
+  min-width: 0;
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+  margin-bottom: 8px;
+}
+
+.step-row:focus-within { border-color: var(--el-color-primary-light-5); }
+.step-header { padding: 8px 12px; flex-wrap: wrap; }
+
+.step-row.expanded .step-header {
+  border-radius: 7px 7px 0 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-lighter);
+}
+
+.step-header > .description-field { flex: 1 1 112px; min-width: min(112px, 100%); }
+.step-header > .el-button { flex: 0 0 auto; margin: 0; }
+.drag-handle { flex: 0 0 auto; cursor: grab; color: var(--el-text-color-secondary); }
+
+.step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.prerequisite-step { background: var(--el-fill-color-light); font-size: 14px; }
+.prerequisite-step .step-number { background: var(--el-color-info-light-8); color: var(--el-text-color-regular); }
+.step-lock { color: var(--el-text-color-secondary); }
+.prerequisite-step .step-header { flex-wrap: nowrap; }
+.prerequisite-source { min-width: 0; margin-right: auto; padding: 2px 7px; border-radius: 4px; color: var(--el-color-primary-dark-2); background: var(--el-color-primary-light-9); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.step-content { padding: 10px 12px 8px; }
+
+/* 短字段共用左侧列宽，元素和较长的输入优先使用右侧空间。 */
+.step-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 2fr);
+  gap: 10px 12px;
+  align-items: end;
+}
+
+.step-fields > .el-form-item { min-width: 0; margin: 0; }
+.step-fields :deep(.el-form-item__label) {
+  height: auto;
+  line-height: 16px;
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--el-text-color-regular);
+}
+
+.field-span-two { grid-column: span 2; }
+.field-full-width { grid-column: 1 / -1; }
+.step-fields :deep(.el-input-number) { width: 100%; }
+
+.input-with-helpers { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
+.input-with-helpers > .el-input { min-width: 0; }
+.input-with-helpers > .el-button { flex: 0 0 32px; width: 32px; margin: 0; padding: 0; }
+.variable-field :deep(.el-input__inner) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.click-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  margin-top: 6px;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+}
+
+.click-options :deep(.el-checkbox) { margin: 0; height: auto; min-height: 28px; max-width: 100%; }
+.click-options :deep(.el-checkbox__input) { flex-shrink: 0; }
+.click-options :deep(.el-checkbox__label) { font-size: 14px; white-space: normal; }
+.click-options-engine { margin-inline-start: auto; color: var(--el-text-color-secondary); }
+
+.condition-editor {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.condition-toggle { flex-wrap: wrap; min-height: 28px; color: var(--el-text-color-regular); font-size: 14px; }
+.condition-toggle :deep(.el-switch), .condition-negate { height: 28px; }
+.condition-negate { margin: 0 0 0 auto; }
+
 .element-selector :deep(.el-select__selected-item),
-.element-selector :deep(.el-select__selected-item span) {
+.element-selector :deep(.el-select__selected-item span),
+:deep(.element-selector-popper .el-select-dropdown__item) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 弹层跟随选择器宽度，长定位器保持省略显示。 */
-:deep(.element-selector-popper .el-select-dropdown__item) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.step-content, .storage-state-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
-.storage-state-save-field { flex-wrap: wrap; }
-.storage-state-save-field > .el-radio-group { flex: 0 0 auto; flex-wrap: nowrap; }
-.storage-state-save-field > .el-input, .storage-state-save-field > .el-select { min-width: min(120px, 100%); }
-.variable-set-field :deep(.el-input__inner) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-/* 断言值和定位器占更多空间，辅助按钮独立占位，不随输入框压缩或重叠。 */
-.assertion-field > .el-input, .locator-field > .el-input:nth-child(2) { flex-grow: 2; }
-.step-field > .el-button { flex: 0 0 32px; width: 32px; margin: 0; padding: 0; }
-.step-field > .data-factory-button { background-color: #409eff; border-color: #409eff; color: white; }
-.step-field > .data-factory-button:hover { background-color: #66b1ff; border-color: #66b1ff; }
-.step-field > .variable-helper-button { background-color: #67c23a; border-color: #67c23a; color: white; }
-.step-field > .variable-helper-button:hover { background-color: #5daf34; border-color: #5daf34; }
-/* 描述占满摘要行剩余空间，保持操作按钮可见。 */
-.step-header > .description-field { flex: 1 1 30%; min-width: min(120px, 100%); }
-.step-header > .el-button { flex: 0 0 auto; margin: 0; }
-.drag-handle { cursor: grab; color: var(--el-text-color-secondary); }
-.step-number { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; flex: 0 0 auto; border-radius: 12px; background: #409eff; color: #fff; font-weight: 600; }
-.prerequisite-step { background: var(--el-fill-color-light); font-size: 14px; }
-.prerequisite-step .step-number { background: var(--el-color-info); }
-.step-lock { color: var(--el-text-color-secondary); }
-.prerequisite-step .step-header { flex-wrap: nowrap; }
-.prerequisite-source { min-width: 0; margin-right: auto; padding: 2px 7px; border-radius: 4px; color: var(--el-color-primary-dark-2); background: var(--el-color-primary-light-9); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.storage-state-mode { display: flex; flex-wrap: nowrap; width: 100%; }
+.storage-state-mode :deep(.el-radio-button) { flex: 1 1 auto; }
+.storage-state-mode :deep(.el-radio-button__inner) { width: 100%; padding-inline: 6px; }
 .storage-state-option-name, .storage-state-option-note { display: inline-block; width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .storage-state-option-note { color: var(--el-text-color-secondary); font-size: 12px; text-align: right; }
-/* 以组件所在容器而非浏览器宽度响应，兼容侧栏拖动和脚本编辑器分栏。 */
-@container step-editor (max-width: 480px) {
-  .action-row > .element-selector { flex-basis: 100%; }
-  .assertion-field, .locator-field { flex-wrap: wrap; }
-  .assertion-field > .el-select, .locator-field > .el-select { flex-basis: 100%; }
+
+/* 按编辑器实际宽度换列，侧栏拖宽时也能及时重排。 */
+@container step-editor (max-width: 580px) {
+  .step-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .field-span-two { grid-column: auto; }
+  .field-last { grid-column: 1 / -1; }
+}
+
+@container step-editor (max-width: 380px) {
+  .step-fields { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

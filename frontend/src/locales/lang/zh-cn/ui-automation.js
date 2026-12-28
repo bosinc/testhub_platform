@@ -157,6 +157,7 @@ export default {
     skipped: '跳过',
     error: '错误',
     stopped: '已停止',
+    stopping: '停止中',
     aborted: '已中止',
     draft: '草稿',
     ready: '就绪',
@@ -445,7 +446,11 @@ export default {
     screenshot: '截图',
     rerunTitle: '重跑测试用例',
     confirmRerun: '确认重跑',
+    stop: '停止',
     messages: {
+      stopConfirm: '确定停止用例「{name}」的本次执行吗？',
+      stopSuccess: '已发送停止请求',
+      stopFailed: '停止用例执行失败',
       loadFailed: '获取执行列表失败',
       loadDetailFailed: '加载执行详情失败，请重试',
       deleteConfirm: '确认删除该执行记录吗？',
@@ -1294,6 +1299,12 @@ export default {
 
   // 公共步骤编排组件
   stepEditor: {
+    action: '动作',
+    element: '目标元素',
+    tabIndex: '标签页索引',
+    waitTime: '等待时间（毫秒）',
+    assertType: '断言类型',
+    saveMode: '保存方式',
     title: '结构化步骤',
     recordedSteps: '录制步骤',
     description: '步骤描述',
@@ -1303,6 +1314,9 @@ export default {
     locatorStrategy: '定位策略',
     locator: '定位器',
     optionalName: '名称（可选）',
+    clickOptional: '目标不存在或不可见时跳过',
+    clickSkipDisabled: '目标禁用时跳过',
+    clickOptionsPlaywright: '仅 Playwright 生效',
     variableName: '变量名',
     variableValue: '变量值',
     operation: '操作',

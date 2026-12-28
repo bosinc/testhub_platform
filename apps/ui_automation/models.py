@@ -833,6 +833,8 @@ class TestCaseExecution(models.Model):
     STATUS_CHOICES = [
         ('pending', '待执行'),
         ('running', '执行中'),
+        ('stopping', '停止中'),
+        ('aborted', '已中止'),
         ('passed', '通过'),
         ('failed', '失败'),
         ('skipped', '跳过'),
@@ -873,6 +875,7 @@ class TestCaseExecution(models.Model):
     execution_time = models.FloatField(null=True, blank=True, verbose_name='执行时长(秒)')
     started_at = models.DateTimeField(null=True, blank=True, verbose_name='开始时间')
     finished_at = models.DateTimeField(null=True, blank=True, verbose_name='完成时间')
+    heartbeat_at = models.DateTimeField(null=True, blank=True, verbose_name='单用例执行心跳')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='test_case_executions', verbose_name='执行人')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
 

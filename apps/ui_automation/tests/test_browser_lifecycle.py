@@ -113,7 +113,7 @@ class BrowserCleanupTests(SimpleTestCase):
 
     def test_playwright_context_failure_closes_browser(self):
         executor = Mock(browser='chrome', headless=True, browser_env=None, storage_state_id=None,
-                        playwright_session=None, desktop=None, _cancelled=None)
+                        browser_session=None, desktop=None, _cancelled=None)
         browser = Mock()
         browser.new_context.side_effect = RuntimeError('new context failed')
         context = MagicMock()

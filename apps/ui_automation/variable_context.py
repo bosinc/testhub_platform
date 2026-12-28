@@ -136,13 +136,14 @@ def as_text(value):
 
 
 class UiVariableContext:
-    def __init__(self, definitions=None, run=None, types=None):
+    def __init__(self, definitions=None, run=None, types=None, *, strict=False):
         # 传入的 run 只作为本次套件运行的共享副本，步骤覆盖不会回写项目字段。
         self.values = run if run is not None else {}
         self.types = types if types is not None else {}
         self.temporary_names = set()
         self.factory = _StrictFactory()
-        self.strict = bool(definitions)
+        # 接收已求值的项目变量时，沿用其原有的解析模式。
+        self.strict = strict or bool(definitions)
         definitions = validate_variables([] if definitions is None else definitions)
         # 在临时副本中求值，避免定义错误时污染套件运行上下文。
         original_values = self.values

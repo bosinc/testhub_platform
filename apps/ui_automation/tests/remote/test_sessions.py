@@ -134,15 +134,35 @@ class SessionTests(TestCase):
         self.assertEqual(response.status_code, 202)
         self.assertIn('remote_session_id', response.data)
         launch.assert_called_once()
+        duplicate = self.client.post(f'/api/ui-automation/test-cases/{self.case.pk}/run/',
+                                     {'headless': True}, format='json')
+        self.assertEqual(duplicate.status_code, 409)
+        TestCaseExecution.objects.filter(pk=response.data['execution_id']).update(status='passed')
         for switch, headless in [(False, False), (True, True), (False, True)]:
             with self.subTest(switch=switch, headless=headless), override_settings(UI_REMOTE_ENABLED=switch):
-                with patch('apps.ui_automation.test_executor.run_single_case', return_value={'steps': []}) as run:
+                with patch('apps.ui_automation.test_executor._run_case_playwright',
+                           return_value={'status': 'passed', 'steps': []}) as run:
                     response = self.client.post(f'/api/ui-automation/test-cases/{self.case.pk}/run/',
                                                 {'headless': headless}, format='json')
                     self.assertEqual(response.status_code, 200)
                     self.assertNotIn('remote_session_id', response.data)
                     run.assert_called_once()
         self.assertEqual(UiRemoteSession.objects.count(), 1)
+
+    @patch('apps.ui_automation.test_executor.check_engine_environment', return_value=(True, ''))
+    @patch('apps.ui_automation.remote.sessions.threading.Thread')
+    def test_thread_start_failure_releases_slot_and_case(self, thread, check):
+        thread.return_value.start.side_effect = RuntimeError('线程启动失败')
+        url = f'/api/ui-automation/test-cases/{self.case.pk}/run/'
+        with self.assertRaisesMessage(RuntimeError, '线程启动失败'):
+            self.client.post(url, {'headless': False}, format='json')
+
+        session = UiRemoteSession.objects.get()
+        self.assertEqual(session.status, 'failed')
+        self.assertIsNone(session.slot)
+        self.assertEqual(session.case_execution.status, 'failed')
+        thread.return_value.start.side_effect = None
+        self.assertEqual(self.client.post(url, {'headless': False}, format='json').status_code, 202)
 
     @patch('apps.ui_automation.test_executor.check_engine_environment', return_value=(True, ''))
     def test_allocation_failure_marks_case_execution_failed(self, check):

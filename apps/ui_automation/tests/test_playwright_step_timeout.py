@@ -1,7 +1,8 @@
-"""验证引擎主动返回的超时和执行进程失去响应时的套件行为。"""
+"""验证引擎主动返回的超时和执行进程失去响应时的行为。"""
 
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
 import time
@@ -9,8 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
+from django.db import connections
 from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 from selenium.common.exceptions import TimeoutException
 
 from ..browser_processes import owned_processes
@@ -19,8 +22,8 @@ from ..models import (
     TestSuite, TestSuiteTestCase, UiProject,
 )
 from ..scheduled_tasks import sweep_stale_suite_executions
-from ..suite_worker import SupervisedSuiteSession
-from ..test_executor import TestExecutor
+from ..suite_worker import SupervisedBrowserSession
+from ..test_executor import TestExecutor, run_single_case
 
 
 def step_data(action, wait_time=0, assert_type=''):
@@ -99,11 +102,8 @@ class ActionTimeoutTests(SimpleTestCase):
         self.assertTrue(timeout['timed_out'])
 
     def test_supervisor_prefers_received_result_at_deadline(self):
-        executor = SimpleNamespace(
-            browser_env={'TESTHUB_UI_RUN': 'deadline-test'}, desktop=None,
-            engine='playwright', _cancelled=Event(),
-        )
-        session = SupervisedSuiteSession(executor)
+        executor = TestExecutor(project=SimpleNamespace(base_url=''), storage_state_id=42)
+        session = SupervisedBrowserSession()
         session.process = MagicMock()
         step = step_data('waitFor', 10000)
         result = {'status': 'failed', 'timed_out': True, 'error': 'Locator.wait_for: Timeout 10000ms exceeded',
@@ -118,6 +118,7 @@ class ActionTimeoutTests(SimpleTestCase):
         ):
             self.assertEqual(session.run_case(executor, {'steps': [step]}), result)
         stop.assert_not_called()
+        self.assertEqual(session.outgoing.get_nowait()['storage_state_id'], 42)
 
 
 class LargeSuiteTimeoutTests(TransactionTestCase):
@@ -164,7 +165,7 @@ class LargeSuiteTimeoutTests(TransactionTestCase):
         self.assertLess(time.monotonic() - started, 25)
 
 
-class SuiteWatchdogTests(TransactionTestCase):
+class BrowserWatchdogTests(TransactionTestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username='suite-watchdog')
         self.project = UiProject.objects.create(name='watchdog', owner=self.user)
@@ -200,29 +201,34 @@ class SuiteWatchdogTests(TransactionTestCase):
         self.assertFalse(step.get('watchdog_timeout'))
         self.assertEqual(self.execution.case_executions.get(test_case=self.cases[2]).status, 'passed')
 
-    def test_blocked_step_stops_worker_and_keeps_completed_steps(self):
+    def test_blocked_step_restarts_worker_and_keeps_completed_steps(self):
+        self.project.variables = [{'name': 'run_value', 'type': 'number', 'value': '${timestamp()}'}]
+        self.project.save(update_fields=['variables'])
+        self.cases[1].steps.update(action_type='setVariable', input_value='run_value', assert_value='456')
         TestCaseStep.objects.create(test_case=self.cases[1], step_number=2, action_type='click', wait_time=0)
-        self._run_with_worker('step')
-        self._assert_stopped_suite()
-        current = self.execution.case_executions.get(test_case=self.cases[1])
+        TestCaseStep.objects.create(test_case=self.cases[1], step_number=3, action_type='wait', wait_time=0)
+        with patch('apps.ui_automation.variable_context._StrictFactory._evaluate_expression',
+                   return_value=123) as evaluate:
+            self._run_with_worker('step', expected_workers=2)
+        evaluate.assert_called_once_with('timestamp()')
+        current = self._assert_continued_suite()
         steps = json.loads(current.execution_logs)
         self.assertEqual([(step['step_number'], step['success']) for step in steps], [(1, True), (2, False)])
         self.assertTrue(steps[-1]['watchdog_timeout'])
         self.assertIn('步骤 2 (click) 监控超时', current.error_message)
-        self.assertEqual(
-            self.execution.error_message,
-            f'用例 case 1 (ID={self.cases[1].pk}) 步骤 2 (click) 监控超时（0.5 秒内未返回），已终止套件执行',
-        )
+        self.assertEqual(steps[0]['variables']['run_value'], 456)
+        for case in (self.cases[0], self.cases[2]):
+            execution = self.execution.case_executions.get(test_case=case)
+            self.assertEqual(json.loads(execution.execution_logs)[0]['variables']['run_value'], 123)
 
-    def test_blocked_case_setup_stops_worker(self):
-        self._run_with_worker('case')
-        self._assert_stopped_suite()
-        self.assertIn('用例监控超时', self.execution.case_executions.get(test_case=self.cases[1]).error_message)
+    def test_blocked_case_setup_restarts_worker(self):
+        self._run_with_worker('case', expected_workers=2)
+        current = self._assert_continued_suite()
+        self.assertIn('用例监控超时', current.error_message)
 
-    def test_blocked_case_cleanup_stops_worker_after_step_returned_timeout(self):
-        self._run_with_worker('cleanup')
-        self._assert_stopped_suite()
-        current = self.execution.case_executions.get(test_case=self.cases[1])
+    def test_blocked_case_cleanup_restarts_worker_after_step_returned_timeout(self):
+        self._run_with_worker('cleanup', expected_workers=2)
+        current = self._assert_continued_suite()
         self.assertIn('用例监控超时', current.error_message)
         self.assertTrue(json.loads(current.execution_logs)[0]['timed_out'])
 
@@ -242,18 +248,102 @@ class SuiteWatchdogTests(TransactionTestCase):
                          (2, 1, 0))
         self.assertEqual(self.execution.case_executions.get(test_case=self.cases[2]).status, 'passed')
 
-    def _assert_stopped_suite(self):
+    def test_page_single_case_persists_watchdog_timeout(self):
+        case = self.cases[1]
+        TestCaseStep.objects.create(test_case=case, step_number=2, action_type='click', wait_time=0)
+        client = APIClient()
+        client.force_authenticate(self.user)
+        for engine in ('playwright', 'selenium'):
+            with self.subTest(engine=engine), patch(
+                'apps.ui_automation.test_executor.check_engine_environment', return_value=(True, ''),
+            ):
+                response = self._run_with_worker('step', run=lambda: client.post(
+                    f'/api/ui-automation/test-cases/{case.pk}/run/',
+                    {'engine': engine, 'headless': True}, format='json',
+                ))
+                self.assertEqual(response.status_code, 200)
+                self.assertFalse(response.data['success'])
+                self.assertIn('步骤 2 (click) 监控超时', response.data['errors'][0]['details'])
+                execution = TestCaseExecution.objects.get(test_case=case, engine=engine)
+                self.assertEqual(execution.status, 'failed')
+                self.assertIn('步骤 2 (click) 监控超时', execution.error_message)
+                self.assertIsNotNone(execution.heartbeat_at)
+                self.assertIsNotNone(execution.finished_at)
+                self.assertIsNotNone(execution.execution_time)
+                steps = json.loads(execution.execution_logs)
+                self.assertEqual([step['success'] for step in steps], [True, False])
+                self.assertTrue(steps[-1]['watchdog_timeout'])
+
+    def test_single_case_persists_timeout_when_browser_close_hangs(self):
+        case = self.cases[1]
+        execution = TestCaseExecution.objects.create(
+            status='running', test_case=case, project=self.project, created_by=self.user,
+        )
+        self._run_with_worker('browser-close', run=lambda: run_single_case(
+            case, execution=execution, executed_by=self.user, headless=True,
+        ))
+
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, 'failed')
+        self.assertIn('用例收尾未按时完成', execution.error_message)
+        self.assertEqual([step['success'] for step in json.loads(execution.execution_logs)], [True])
+
+    def test_single_case_stop_terminates_blocked_worker_and_keeps_completed_steps(self):
+        case = self.cases[1]
+        TestCaseStep.objects.create(test_case=case, step_number=2, action_type='click', wait_time=0)
+        execution = TestCaseExecution.objects.create(
+            status='running', test_case=case, project=self.project, created_by=self.user,
+        )
+        blocked = Event()
+
+        def read_messages(stream, messages):
+            try:
+                for line in stream:
+                    event, data = json.loads(line)
+                    messages.put((event, data))
+                    if event == 'step_start' and data['step_number'] == 2:
+                        blocked.set()
+            finally:
+                messages.put(None)
+
+        def run_case():
+            try:
+                return run_single_case(case, execution=execution, executed_by=self.user, headless=True)
+            finally:
+                connections.close_all()
+
+        def stop_while_running():
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                result = executor.submit(run_case)
+                self.assertTrue(blocked.wait(10))
+                client = APIClient()
+                client.force_authenticate(self.user)
+                response = client.post(f'/api/ui-automation/test-case-executions/{execution.pk}/stop/')
+                self.assertEqual(response.status_code, 202, response.data)
+                return result.result(timeout=10)
+
+        # 工作者进程模拟步骤卡死，确认回收发生在步骤监控超时之前。
+        with patch('apps.ui_automation.suite_worker._read_messages', side_effect=read_messages):
+            result = self._run_with_worker('step', run=stop_while_running, watchdog_seconds=20)
+        execution.refresh_from_db()
+        self.assertEqual((result['status'], execution.status), ('aborted', 'aborted'))
+        self.assertEqual([step['step_number'] for step in json.loads(execution.execution_logs)], [1])
+
+    def _assert_continued_suite(self):
         self.execution.refresh_from_db()
         self.assertEqual(self.execution.status, 'FAILED')
-        self.assertIn('监控超时', self.execution.error_message)
-        self.assertTrue(self.execution.error_message.endswith('，已终止套件执行'))
-        self.assertEqual((self.execution.passed_cases, self.execution.failed_cases, self.execution.skipped_cases),
-                         (1, 1, 1))
-        skipped = self.execution.case_executions.get(test_case=self.cases[2])
-        self.assertEqual(skipped.status, 'skipped')
-        self.assertIsNone(skipped.started_at)
+        self.assertEqual(self.execution.error_message, '')
+        self.assertEqual((self.execution.total_cases, self.execution.passed_cases, self.execution.failed_cases,
+                          self.execution.skipped_cases), (3, 2, 1, 0))
+        current = self.execution.case_executions.get(test_case=self.cases[1])
+        self.assertEqual(current.status, 'failed')
+        self.assertIsNotNone(current.finished_at)
+        following = self.execution.case_executions.get(test_case=self.cases[2])
+        self.assertEqual(following.status, 'passed')
+        self.assertGreaterEqual(following.started_at, current.finished_at)
+        return current
 
-    def _run_with_worker(self, failure):
+    def _run_with_worker(self, failure, expected_workers=1, run=None, watchdog_seconds=0.5):
         # 启动真实子进程和子进程内的执行循环，替换浏览器调用以稳定复现永不返回。
         worker_script = """
 import os
@@ -270,6 +360,8 @@ from apps.ui_automation.suite_worker import main
 failure = sys.argv[1]
 
 def run_case(session, executor, plan):
+    if executor.engine == 'selenium':
+        return executor.execute_test_case_selenium_no_db(None, plan)
     if plan['name'] != 'case 1':
         return executor.execute_test_case_playwright_no_db(plan)
     if failure == 'case':
@@ -285,6 +377,8 @@ def hang():
     subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
     time.sleep(60)
 
+original_execute_step = test_executor.TestExecutor._execute_step_playwright
+
 def execute_step(executor, step):
     if step['action_type'] == 'click':
         hang()
@@ -293,16 +387,24 @@ def execute_step(executor, step):
             return {'step_number': 1, 'success': False, 'error': 'ordinary assertion failure'}
         if failure == 'cleanup':
             return {'step_number': 1, 'success': False, 'timed_out': True, 'error': 'engine timeout'}
+    if step['action_type'] == 'setVariable':
+        return original_execute_step(executor, step)
     return {'step_number': step['step_number'], 'success': True}
 
 test_executor.PlaywrightSession.run_case = run_case
-test_executor.TestExecutor.execute_step_playwright = execute_step
+test_executor.SeleniumSession.run_case = run_case
+test_executor.TestExecutor._execute_step_playwright = execute_step
+test_executor.TestExecutor._execute_step_selenium = lambda executor, driver, step: execute_step(executor, step)
+if failure == 'browser-close':
+    test_executor.PlaywrightSession._close = lambda session: hang()
 main()
 """
         popen = subprocess.Popen
         processes = []
 
         def start_worker(command, **kwargs):
+            for previous, _ in processes:
+                self.assertIsNotNone(previous.poll())
             kwargs['env']['TEST_STEP_ID'] = str(self.cases[1].steps.get(step_number=1).pk)
             process = popen([command[0], '-u', '-c', worker_script, failure], **kwargs)
             processes.append((process, kwargs['env']['TESTHUB_UI_WORKER']))
@@ -310,15 +412,19 @@ main()
 
         with (
             patch('apps.ui_automation.suite_worker.subprocess.Popen', side_effect=start_worker),
-            patch('apps.ui_automation.suite_worker.step_watchdog_timeout', return_value=0.5),
+            patch('apps.ui_automation.suite_worker.step_watchdog_timeout', return_value=watchdog_seconds),
             patch('apps.ui_automation.suite_worker.CASE_SETUP_SECONDS', 3),
             patch('apps.ui_automation.suite_worker.CASE_CLEANUP_SECONDS', 1),
         ):
-            TestExecutor(self.suite, execution=self.execution, executed_by=self.user, headless=True).run()
-        self.assertEqual(len(processes), 1)
-        process, marker = processes[0]
-        self.assertIsNotNone(process.poll())
-        self.assertFalse(owned_processes(environment=('TESTHUB_UI_WORKER', marker)))
+            if run is None:
+                result = TestExecutor(self.suite, execution=self.execution, executed_by=self.user, headless=True).run()
+            else:
+                result = run()
+        self.assertEqual(len(processes), expected_workers)
+        for process, marker in processes:
+            self.assertIsNotNone(process.poll())
+            self.assertFalse(owned_processes(environment=('TESTHUB_UI_WORKER', marker)))
+        return result
 
     def test_stale_recovery_preserves_finished_cases(self):
         now = timezone.now()

@@ -114,6 +114,30 @@ class ClickPositionTests(SimpleTestCase):
                 self.assertTrue(result['skipped'])
                 locator.click.assert_not_called()
 
+    async def test_async_optional_click_only_checks_visibility_for_one_match(self):
+        engine = PlaywrightTestEngine()
+        engine.page = MagicMock(screenshot=AsyncMock(return_value=b'failure'))
+        step = coordinate_step(optional=True)
+        for match_count in (0, 1, 2):
+            locator = MagicMock(
+                count=AsyncMock(return_value=match_count),
+                is_visible=AsyncMock(return_value=False),
+                click=AsyncMock(side_effect=RuntimeError('strict mode violation')),
+            )
+            with self.subTest(match_count=match_count), patch(
+                    'apps.ui_automation.playwright_engine.build_playwright_locator', return_value=locator):
+                success, log, _ = await engine.execute_step(SimpleNamespace(**step), step['element'])
+                # 多个匹配不得判为可选跳过，点击仍应报告定位错误。
+                if match_count == 2:
+                    self.assertFalse(success)
+                    self.assertIn('strict mode violation', log)
+                    locator.click.assert_awaited_once()
+                else:
+                    self.assertTrue(success, log)
+                    self.assertIn('已跳过', log)
+                    locator.click.assert_not_awaited()
+                self.assertEqual(locator.is_visible.await_count, int(match_count == 1))
+
     def test_recording_roundtrip_preserves_position_force_and_timeout(self):
         code = 'page.locator("canvas").nth(1).click(position={"x": 700, "y": 300}, force=True, timeout=25000)'
         step = parse_recording(code)[0]

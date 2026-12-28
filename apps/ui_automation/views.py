@@ -62,6 +62,9 @@ from .recording_import import import_recorded_script
 from .recording_sync import UnsupportedRecordingCode, generate_code, parse_recording
 from .script_runner import start_script_execution, stop_script_execution
 from .remote import sessions as remote
+from .case_execution import (
+    ACTIVE_CASE_STATUSES, CaseExecutionBusy, create_running_case_execution, fail_case_execution,
+)
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -2419,25 +2422,22 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             return Response({'error': case_data['validation_error']}, status=status.HTTP_400_BAD_REQUEST)
 
         # 先建记录再检查环境：环境不可用时也要留下一条 failed 记录可追溯。
-        execution = TestCaseExecution.objects.create(
-            test_case=test_case,
-            project=test_case.project,
-            execution_source='manual',
-            status='running',
-            engine=engine_type,
-            browser=browser,
-            headless=headless,
-            created_by=request.user,
-            started_at=timezone.now(),
-        )
+        try:
+            execution = create_running_case_execution(
+                test_case, user=request.user, engine=engine_type, browser=browser, headless=headless,
+            )
+        except CaseExecutionBusy as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
 
-        is_ready, error_msg = check_engine_environment(engine_type, browser)
+        try:
+            is_ready, error_msg = check_engine_environment(engine_type, browser)
+        except Exception as exc:
+            fail_case_execution(execution.pk, str(exc))
+            raise
         if not is_ready:
             logger.error(f"{engine_type} 执行环境检查失败: {error_msg}")
-            execution.status = 'failed'
-            execution.error_message = error_msg
             if engine_type == 'selenium':
-                execution.execution_logs = (
+                logs = (
                     f"浏览器环境检查失败\n\n{error_msg}\n\n建议：\n"
                     f"1. 请确认已安装 {browser.capitalize()} 浏览器\n"
                     f"2. 执行 `python manage.py download_webdrivers --browsers {browser}` 安装对应驱动\n"
@@ -2445,18 +2445,17 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     f"4. 或者使用 Playwright 引擎（支持自动下载浏览器）"
                 )
             else:
-                execution.execution_logs = (
+                logs = (
                     f"Playwright 浏览器环境检查失败\n\n{error_msg}\n\n建议：\n"
                     f"1. 执行 `python -m playwright install` 安装浏览器\n"
                     f"2. 如果 Playwright 模块未安装，请先执行 `pip install playwright`\n"
                     f"3. 或者切换到 Selenium 引擎并安装对应浏览器驱动"
                 )
-            execution.finished_at = timezone.now()
-            execution.save()
+            fail_case_execution(execution.pk, error_msg, logs=logs)
 
             return Response({
                 'success': False,
-                'logs': execution.execution_logs,
+                'logs': logs,
                 'screenshots': [],
                 'execution_time': 0,
                 'errors': [{
@@ -2473,10 +2472,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             try:
                 session = remote.create_session(execution, request.user)
             except Exception as exc:
-                execution.status = 'failed'
-                execution.error_message = str(exc)
-                execution.finished_at = timezone.now()
-                execution.save()
+                fail_case_execution(execution.pk, str(exc))
                 raise
             remote.launch_case(
                 session, test_case, engine=engine_type, browser=browser,
@@ -2501,6 +2497,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             )
         except Exception as exc:  # noqa: BLE001 - 兜底：执行体异常也要返回结构化结果
             logger.exception('执行测试用例失败: %s', exc)
+            fail_case_execution(execution.pk, str(exc))
             return Response({
                 'success': False,
                 'logs': f"执行失败: {exc}",
@@ -2709,8 +2706,8 @@ class TestCaseExecutionViewSet(viewsets.ModelViewSet):
         ).select_related(
             'test_case', 'project', 'test_suite', 'created_by', 'scheduled_task'
         )
-        if self.action == 'list':
-            # 套件内的逐用例记录属于报告明细，执行记录列表只展示单用例执行。
+        if self.action in ('list', 'stop'):
+            # 套件内的逐用例记录属于报告明细，单用例列表和停止入口都应排除。
             # 报告详情仍通过 retrieve 接口读取这些记录，不能把过滤扩展到详情查询。
             queryset = queryset.filter(test_suite__isnull=True, suite_execution__isnull=True)
         if self.action in ('list', 'retrieve'):
@@ -2733,6 +2730,53 @@ class TestCaseExecutionViewSet(viewsets.ModelViewSet):
         name = instance.test_case.name if instance.test_case else f"执行记录#{instance.id}"
         log_operation('delete', 'report', instance.id, name, self.request.user)
         instance.delete()
+
+    @action(detail=True, methods=['post'])
+    @transaction.atomic
+    def stop(self, request, pk=None):
+        from .models import UiRemoteSession
+        from .scheduled_tasks import sweep_stale_case_executions
+
+        visible = self.get_object()
+        execution = get_object_or_404(TestCaseExecution.objects.select_for_update(), pk=visible.pk)
+        if execution.status not in ACTIVE_CASE_STATUSES:
+            return Response({'error': '当前用例未在执行中'}, status=status.HTTP_409_CONFLICT)
+
+        sessions = UiRemoteSession.objects.filter(case_execution=execution, status__in=remote.ACTIVE)
+        if sessions.exclude(owner=request.user).exists():
+            return Response({'error': '只能停止自己的调试会话'}, status=status.HTTP_403_FORBIDDEN)
+
+        # 监督端收到停止请求并回收浏览器后，才把记录写为已中止。
+        TestCaseExecution.objects.filter(pk=execution.pk).update(status='stopping')
+        sessions.filter(status__in=('starting', 'ready')).update(stop_requested=True)
+        # 已失联的旧记录没有监督端确认，按已有超时窗口直接收尾。
+        recovered = sweep_stale_case_executions(execution_id=execution.pk)
+        return Response({'status': 'aborted' if recovered else 'stopping'},
+                        status=status.HTTP_200_OK if recovered else status.HTTP_202_ACCEPTED)
+
+    @staticmethod
+    def _has_active_standalone_execution(ids):
+        # 锁定所有待修改的记录，避免定时用例在检查与删除之间开始执行。
+        records = TestCaseExecution.objects.select_for_update().filter(pk__in=ids).order_by('pk')
+        return any(
+            state in ACTIVE_CASE_STATUSES and suite_id is None and parent_id is None
+            for state, suite_id, parent_id in records.values_list('status', 'test_suite_id', 'suite_execution_id')
+        )
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if self._has_active_standalone_execution([instance.pk]):
+            return Response({'error': '用例正在执行，请等待结束后再修改记录'}, status=status.HTTP_409_CONFLICT)
+        return super().update(request, *args, **kwargs)
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if self._has_active_standalone_execution([instance.pk]):
+            return Response({'error': '用例正在执行，请等待结束后再删除记录'}, status=status.HTTP_409_CONFLICT)
+        self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=False, methods=['post'], url_path='batch-delete')
     def batch_delete(self, request):
@@ -2759,8 +2803,11 @@ class TestCaseExecutionViewSet(viewsets.ModelViewSet):
             # 获取可删除记录的ID列表，避免对带select_related的queryset调用delete()可能出现的问题
             deletable_ids = list(records_to_delete.values_list('id', flat=True))
 
-            # 使用ID列表直接删除
-            deleted_count = TestCaseExecution.objects.filter(id__in=deletable_ids).delete()[0]
+            with transaction.atomic():
+                if self._has_active_standalone_execution(deletable_ids):
+                    return Response({'error': '所选记录中有用例正在执行，请等待结束后再删除'},
+                                    status=status.HTTP_409_CONFLICT)
+                deleted_count = TestCaseExecution.objects.filter(id__in=deletable_ids).delete()[0]
 
             return Response({'message': f'成功删除 {deleted_count} 条记录', 'deleted_count': deleted_count})
         except Exception as e:

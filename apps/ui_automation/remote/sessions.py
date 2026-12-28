@@ -17,7 +17,8 @@ from django.db import IntegrityError, close_old_connections, transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from ..models import UiRemoteSession
+from ..case_execution import fail_case_execution
+from ..models import TestCaseExecution, UiRemoteSession
 
 logger = logging.getLogger(__name__)
 ACTIVE = ('starting', 'ready', 'running')
@@ -42,7 +43,6 @@ def create_session(execution, user):
         if not shutil.which(command):
             raise ValidationError({'error': f'远程调试组件未安装：{command}'})
     reap_expired_sessions()
-    from ..models import TestCaseExecution
     relation = {'case_execution': execution} if isinstance(execution, TestCaseExecution) else {'execution': execution}
     if execution.browser == 'safari' and execution.engine == 'selenium':
         raise ValidationError({'error': '远程桌面不支持 Selenium Safari'})
@@ -152,9 +152,7 @@ def reap_expired_sessions():
 def _fail_execution(session, message):
     """显示启动异常也要结束执行记录，不能留下永久运行中的任务。"""
     if session.case_execution_id:
-        from ..models import TestCaseExecution
-        TestCaseExecution.objects.filter(pk=session.case_execution_id, status__in=['pending', 'running']).update(
-            status='failed', error_message=message, finished_at=timezone.now())
+        fail_case_execution(session.case_execution_id, message)
     elif session.execution_id:
         from ..models import TestExecution
         execution = TestExecution.objects.filter(pk=session.execution_id).first()
@@ -162,7 +160,7 @@ def _fail_execution(session, message):
             TestExecution.objects.filter(pk=execution.pk, status__in=['PENDING', 'RUNNING']).update(
                 status='FAILED', error_message=message, finished_at=timezone.now())
             if execution.test_suite_id:
-                from ..models import TestCaseExecution, TestSuite
+                from ..models import TestSuite
                 TestCaseExecution.objects.filter(suite_execution=execution, status__in=['pending', 'running']).update(
                     status='failed', error_message=message, finished_at=timezone.now())
                 TestSuite.objects.filter(pk=execution.test_suite_id).update(execution_status='failed')
@@ -322,16 +320,27 @@ def launch_case(session, case, *, engine, browser, user, execution, storage_stat
         close_old_connections()
         try:
             from ..test_executor import run_single_case
+            # 停止可能发生在创建桌面之前，启动前补查用例状态。
+            if TestCaseExecution.objects.filter(pk=execution.pk, status='stopping').exists():
+                UiRemoteSession.objects.filter(pk=session.pk).update(stop_requested=True)
             with Desktop(session) as desktop:
                 run_single_case(case, engine=engine, browser=browser, headless=False,
                                 executed_by=user, execution=execution,
                                 storage_state_id=storage_state_id, desktop=desktop, case_data=case_data)
-        except Exception:
+        except Exception as exc:
             logger.exception('远程用例执行失败 session=%s', session.pk)
+            _fail_execution(session, str(exc))
         finally:
             close_old_connections()
-    thread = threading.Thread(target=worker, daemon=True, name=f'ui-case-{session.pk}')
-    thread.start()
+    try:
+        threading.Thread(target=worker, daemon=True, name=f'ui-case-{session.pk}').start()
+    except Exception as exc:
+        # 线程未启动时不会进入 Desktop 的清理流程，直接释放桌面槽位和用例执行名额。
+        UiRemoteSession.objects.filter(pk=session.pk, status__in=ACTIVE).update(
+            status='failed', error=str(exc), slot=None,
+        )
+        _fail_execution(session, str(exc))
+        raise
 
 
 def execution_payload(session):

@@ -958,6 +958,11 @@ export function getTestCaseExecutionDetail(id) {
   })
 }
 
+// 停止正在执行的单用例
+export function stopTestCaseExecution(id) {
+  return request({ url: `/ui-automation/test-case-executions/${id}/stop/`, method: 'post' })
+}
+
 // 删除测试用例执行记录
 export function deleteTestCaseExecution(id) {
   return request({

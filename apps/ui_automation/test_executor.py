@@ -10,6 +10,7 @@ import uuid
 from threading import Event, Thread, Timer
 from asyncio import get_running_loop
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime
 from django.utils import timezone
 from django.db import close_old_connections, connection, connections, transaction
@@ -30,6 +31,7 @@ from .models import (
     TestCaseExecution, Element
 )
 from .case_plans import build_case_plans
+from .case_execution import CASE_STOP_MESSAGE, CaseExecutionStopped, finish_case_execution
 from .case_screenshots import capture_failure_screenshot
 from .variable_context import UiVariableContext, as_text
 from .playwright_engine import PlaywrightTestEngine, build_playwright_locator, click_position
@@ -84,7 +86,10 @@ class TestExecutor:
         self.headless = headless
         self.executed_by = executed_by
         self.storage_state_id = storage_state_id
-        self.playwright_session = None
+        self.browser_session = None
+        self._cancelled = Event()
+        self._case_heartbeat_due = 0
+        self._case_status_check_due = 0
         # 传入 execution 表示调用方已预建执行记录（MCP 需立即返回执行 ID），
         self.execution = execution
         # 预建套件记录和自动创建记录使用同一任务来源，并传递给逐用例记录。
@@ -181,7 +186,7 @@ class TestExecutor:
     def run(self):
         """执行测试套件"""
         print(f"[TestExecutor] 初始化执行器...")
-        from .suite_worker import SupervisedSuiteSession
+        from .suite_worker import SupervisedBrowserSession
 
         monitor_done = Event()
         self._cancelled = Event()
@@ -222,7 +227,7 @@ class TestExecutor:
             print(f"[TestExecutor] 获取到 {len(self.test_cases)} 个测试用例")
 
             # 独立进程持有浏览器，监督端可以打断没有响应的引擎调用。
-            with SupervisedSuiteSession(self) as session:
+            with SupervisedBrowserSession() as session:
                 self._run_suite_cases(self._build_suite_plans(), session)
 
             if self.desktop:
@@ -292,6 +297,24 @@ class TestExecutor:
         finally:
             connections.close_all()
 
+    def _check_case_execution(self):
+        """监督线程接收停止请求，同时为活跃的单用例续约。"""
+        if not isinstance(self.execution, TestCaseExecution):
+            return
+        now = time.monotonic()
+        if now < self._case_status_check_due:
+            return
+        self._case_status_check_due = now + 1
+        record = TestCaseExecution.objects.filter(pk=self.execution.pk)
+        status = record.values_list('status', flat=True).first()
+        if status == 'stopping':
+            raise CaseExecutionStopped(CASE_STOP_MESSAGE)
+        if status not in ('pending', 'running'):
+            raise RuntimeError('用例执行已结束')
+        if now >= self._case_heartbeat_due:
+            record.filter(status__in=['pending', 'running']).update(heartbeat_at=timezone.now())
+            self._case_heartbeat_due = now + 10
+
     def run_with_playwright(self):
         plans = self._build_suite_plans()
         with PlaywrightSession(self.browser, self.headless, self.browser_env) as session:
@@ -357,19 +380,9 @@ class TestExecutor:
                 passed += record.status == 'passed'
                 failed += record.status == 'failed'
                 skipped += record.status == 'skipped'
-                if record.status == 'failed' and result.get('watchdog_timeout'):
-                    # 失败用例、剩余用例与父记录一起收尾，取消接口与失联清理共用父记录锁。
-                    case_name = ' '.join(plan['name'].splitlines())
-                    reason = record.error_message.removeprefix('用例')
-                    error = f"用例 {case_name} (ID={plan['id']}) {reason}，已终止套件执行"
-                    skipped += self.execution.case_executions.filter(status='pending').update(
-                        status='skipped', finished_at=record.finished_at, execution_time=0,
-                        error_message='前序用例失去响应，未执行',
-                    )
-                    self.update_execution_result('FAILED', passed, failed, skipped, time.time() - started, error)
-                    logger.warning('[UiSuite] 套件因用例失去响应终止 execution_id=%s case_id=%s skipped=%s',
-                                   self.execution.pk, plan['id'], skipped)
-                    return
+            if result.get('watchdog_timeout'):
+                logger.warning('[UiSuite] 用例监控超时 execution_id=%s case_id=%s error=%s',
+                               self.execution.pk, plan['id'], record.error_message)
         self.update_execution_result('FAILED' if failed else 'SUCCESS', passed, failed, skipped,
                                      time.time() - started, error_msg=environment_error)
 
@@ -2737,8 +2750,8 @@ def _execute_playwright_case(executor, case_data):
 
 
 def _run_case_playwright(executor, case_data):
-    """单用例独占一次执行，定时批次可传入同线程管理的浏览器会话。"""
-    session = executor.playwright_session
+    """使用调用方提供的会话，或直接执行 Playwright 用例。"""
+    session = executor.browser_session
     if session is not None:
         return session.run_case(executor, case_data)
     with PlaywrightSession(executor.browser, executor.headless, executor.browser_env) as session:
@@ -2782,6 +2795,8 @@ class SeleniumSession:
 
 def _run_case_selenium(executor, case_data):
     """在独立 WebDriver 中执行单个用例（Selenium）。"""
+    if executor.browser_session is not None:
+        return executor.browser_session.run_case(executor, case_data)
     with SeleniumSession() as session:
         return session.run_case(executor, case_data)
 
@@ -2829,14 +2844,16 @@ def _persist_case_execution(execution, case_result, started):
     if execution is None:
         return
     try:
-        execution.status = case_result.get('status') or 'failed'
-        execution.error_message = case_result.get('error') or ''
-        execution.execution_logs = json.dumps(
-            case_result.get('steps') or [], ensure_ascii=False)
-        execution.execution_time = round(time.time() - started, 2)
-        execution.screenshots = case_result.get('screenshots') or []
-        execution.finished_at = timezone.now()
-        execution.save()
+        fields = finish_case_execution(
+            execution.pk, status=case_result.get('status') or 'failed', error_message=case_result.get('error') or '',
+            execution_logs=json.dumps(case_result.get('steps') or [], ensure_ascii=False),
+            execution_time=round(time.monotonic() - started, 2), screenshots=case_result.get('screenshots') or [],
+        )
+        if fields:
+            for name, value in fields.items():
+                setattr(execution, name, value)
+        else:
+            execution.refresh_from_db()
     except Exception:  # noqa: BLE001 - 落库失败不掩盖执行结论
         logger.exception('[UiSingleCase] 执行记录落库失败 execution_id=%s', execution.id)
 
@@ -2856,7 +2873,7 @@ def _mark_case_ready(case, case_result):
 
 
 def run_single_case(case, *, engine='playwright', browser='chrome', headless=False,
-                    executed_by=None, execution=None, storage_state_id=None, desktop=None, playwright_session=None,
+                    executed_by=None, execution=None, storage_state_id=None, desktop=None, browser_session=None,
                     case_data=None):
     """执行单个 UI 用例并把结果写入执行记录。
 
@@ -2874,14 +2891,15 @@ def run_single_case(case, *, engine='playwright', browser='chrome', headless=Fal
     Returns:
         dict: case_result（status / steps / error / screenshots / start_time / end_time）
     """
+    from .suite_worker import SupervisedBrowserSession
+
     executor = TestExecutor(
         test_suite=None, engine=engine, browser=browser, headless=headless,
         executed_by=executed_by, storage_state_id=storage_state_id,
         execution=execution, project=case.project, **({'desktop': desktop} if desktop else {}),
     )
-    executor.playwright_session = playwright_session
-    executor.run_variables = {}
-    started = time.time()
+    started = time.monotonic()
+    started_at = timezone.now()
     try:
         case_data = case_data or executor._build_case_data(case)
         if case_data['validation_error']:
@@ -2889,28 +2907,36 @@ def run_single_case(case, *, engine='playwright', browser='chrome', headless=Fal
         if execution is not None:
             case_data = {**case_data, 'case_execution_id': execution.pk}
         executor.variables = UiVariableContext(case.project.variables, run=executor.run_variables)
-        if engine == 'selenium':
-            case_result = _run_case_selenium(executor, case_data)
-        else:
-            case_result = _run_case_playwright(executor, case_data)
-        if desktop:
+        # 单次运行和定时批次共用监控，批次继续复用响应正常的浏览器。
+        session_context = (nullcontext(browser_session) if browser_session is not None
+                           else SupervisedBrowserSession(reuse=False))
+        with session_context as session:
+            executor.browser_session = session
+            run_case = _run_case_selenium if engine == 'selenium' else _run_case_playwright
+            case_result = run_case(executor, case_data)
+        if desktop and not case_result.get('watchdog_timeout'):
             desktop.check()
+    except CaseExecutionStopped as exc:
+        case_result = {'status': 'aborted', 'steps': [], 'error': str(exc)}
     except Exception as exc:  # noqa: BLE001 - 执行异常必须落库，不能留给调用方
         logger.exception('[UiSingleCase] 用例执行异常 case_id=%s', case.id)
         case_result = {
-            'test_case_id': case.id,
-            'test_case_name': case.name,
             'status': 'failed',
             'steps': [],
             'error': f'执行异常: {exc}',
-            'screenshots': [],
-            'start_time': datetime.now().isoformat(),
-            'end_time': datetime.now().isoformat(),
         }
     finally:
         executor.variables.clear_temporary()
         executor.variables.clear()
 
+    case_result.setdefault('test_case_id', case.id)
+    case_result.setdefault('test_case_name', case.name)
+    case_result.setdefault('screenshots', [])
+    case_result.setdefault('start_time', started_at.isoformat())
+    case_result.setdefault('end_time', timezone.now().isoformat())
     _persist_case_execution(execution, case_result, started)
-    _mark_case_ready(case, case_result)
+    if execution is not None and execution.status == 'aborted':
+        case_result.update(status='aborted', error=execution.error_message)
+    if execution is None or execution.status == 'passed':
+        _mark_case_ready(case, case_result)
     return case_result

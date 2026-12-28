@@ -11,6 +11,7 @@ from rest_framework.test import APIClient
 
 from apps.core.management.commands.run_all_scheduled_tasks import Command
 from apps.ui_automation import scheduled_tasks
+from apps.ui_automation.case_execution import create_running_case_execution
 from apps.ui_automation.models import (
     TestCase as UiTestCase, TestCaseExecution, TestCaseStep, TestExecution, TestSuite,
     TestCasePrerequisite, TestSuiteTestCase, UiProject, UiScheduledTask,
@@ -145,6 +146,27 @@ class ScheduledTaskExecutionTests(TestCase):
         self.assertEqual(self.task.successful_runs, 0)
         self.assertEqual(self.task.last_result['status'], 'failed')
 
+    def test_busy_scheduled_case_fails_and_batch_continues(self):
+        runnable, busy = self.cases  # 定时任务按逆序执行，冲突的用例排在前面。
+        args = self.start()
+        # 排队记录允许页面先运行同一用例，定时任务轮到该条时才检查。
+        active = create_running_case_execution(
+            busy, user=self.user, engine='playwright', browser='chrome', headless=True,
+        )
+        with patch('apps.ui_automation.test_executor._run_case_playwright',
+                   side_effect=lambda executor, case: self.case_result(case)) as browser_run:
+            scheduled_tasks._run_task(*args)
+
+        self.assertEqual([call.args[1]['id'] for call in browser_run.call_args_list], [runnable.id])
+        active.refresh_from_db()
+        self.assertEqual(active.status, 'running')
+        conflict = TestCaseExecution.objects.get(scheduled_task=self.task, test_case=busy)
+        self.assertEqual(conflict.status, 'failed')
+        self.assertIsNone(conflict.started_at)
+        self.assertIn('该用例正在执行', conflict.error_message)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.last_result['status'], 'partial')
+
     def test_partial_case_failure_is_persisted_and_not_counted_as_success(self):
         args = self.start()
 
@@ -272,7 +294,7 @@ class ScheduledTaskExecutionTests(TestCase):
             stopped = self.client.post(abort_url)
             self.assertEqual(stopped.status_code, 200)
             self.assertEqual(stopped.data['status'], 'ABORTED')
-            with patch('apps.ui_automation.suite_worker.SupervisedSuiteSession') as session:
+            with patch('apps.ui_automation.suite_worker.SupervisedBrowserSession') as session:
                 # 已停止的执行即使在线程启动后才读取到状态，也不会再启动浏览器。
                 scheduled_tasks._run_task(*args)
             session.assert_not_called()

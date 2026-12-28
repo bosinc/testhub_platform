@@ -31,6 +31,8 @@
             <el-select v-model="queryParams.status" :placeholder="$t('uiAutomation.execution.statusFilter')" clearable style="width: 150px">
               <el-option :label="$t('uiAutomation.status.pending')" value="pending" />
               <el-option :label="$t('uiAutomation.status.running')" value="running" />
+              <el-option :label="$t('uiAutomation.status.stopping')" value="stopping" />
+              <el-option :label="$t('uiAutomation.status.aborted')" value="aborted" />
               <el-option :label="$t('uiAutomation.status.passed')" value="passed" />
               <el-option :label="$t('uiAutomation.status.failed')" value="failed" />
               <el-option :label="$t('uiAutomation.status.error')" value="error" />
@@ -55,12 +57,11 @@
         <el-table-column prop="id" label="ID" width="60" align="center" />
         <el-table-column prop="test_case_name" :label="$t('uiAutomation.execution.caseName')" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">
-            <!-- 链接内容单独约束宽度，确保长用例名称显示省略号。 -->
+            <!-- 链接内容单独约束宽度，长用例名称由表格统一显示省略号和 tooltip。 -->
             <el-link
               class="case-name-link"
               type="primary"
               :disabled="!row.test_case"
-              :title="row.test_case_name || ''"
               @click="viewTestCase(row)"
             >
               <span class="case-name-text">{{ row.test_case_name }}</span>
@@ -99,7 +100,18 @@
                 {{ $t('uiAutomation.common.details') }}
               </el-button>
               <el-button
-                v-if="row.status === 'failed' || row.status === 'error'"
+                v-if="row.status === 'running'"
+                size="small"
+                text
+                type="danger"
+                :loading="stoppingIds.has(row.id)"
+                @click="handleStop(row)"
+              >
+                <el-icon><CircleClose /></el-icon>
+                {{ $t('uiAutomation.execution.stop') }}
+              </el-button>
+              <el-button
+                v-else-if="['failed', 'error', 'aborted'].includes(row.status)"
                 size="small"
                 text
                 type="warning"
@@ -199,8 +211,8 @@
             </div>
           </el-tab-pane>
 
-          <!-- 错误信息 - 仅失败或错误状态显示 -->
-          <el-tab-pane :label="$t('uiAutomation.execution.errorInfo')" name="error" v-if="currentExecution.status === 'failed' || currentExecution.status === 'error'">
+        <!-- 失败和手动中止的原因随执行详情显示。 -->
+        <el-tab-pane :label="$t('uiAutomation.execution.errorInfo')" name="error" v-if="['failed', 'error', 'aborted'].includes(currentExecution.status)">
             <div class="errors-container">
               <div v-if="currentExecution.error_message" class="error-item">
                 <div class="error-content">
@@ -256,9 +268,9 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, computed, watch } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, View, WarningFilled, Refresh, Delete } from '@element-plus/icons-vue'
+import { Search, View, WarningFilled, Refresh, Delete, CircleClose } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { getPreferredProjectId, useRememberedProject } from '@/utils/projectSelection'
@@ -267,6 +279,7 @@ import ScreenshotViewer from '@/components/ui-automation/ScreenshotViewer.vue'
 import {
   getTestCaseExecutions,
   getTestCaseExecutionDetail,
+  stopTestCaseExecution,
   getUiProjectOptions,
   deleteTestCaseExecution,
   batchDeleteTestCaseExecutions,
@@ -306,6 +319,7 @@ const queryParams = reactive({
   status: ''
 })
 const selectedIds = ref([])
+const stoppingIds = reactive(new Set())
 
 // 详情对话框相关
 const showDetailDialog = ref(false)
@@ -388,6 +402,8 @@ const getStatusType = (status) => {
   const statusMap = {
     'pending': 'info',
     'running': 'warning',
+    'stopping': 'warning',
+    'aborted': 'info',
     'passed': 'success',
     'failed': 'danger',
     'error': 'danger'
@@ -400,6 +416,8 @@ const getStatusText = (status) => {
   const statusMap = {
     'pending': t('uiAutomation.status.pending'),
     'running': t('uiAutomation.status.running'),
+    'stopping': t('uiAutomation.status.stopping'),
+    'aborted': t('uiAutomation.status.aborted'),
     'passed': t('uiAutomation.status.passed'),
     'failed': t('uiAutomation.status.failed'),
     'error': t('uiAutomation.status.error')
@@ -441,10 +459,14 @@ const loadProjects = async () => {
 
 // 加载执行列表
 let listRequestId = 0
-const loadExecutions = async () => {
+let stopRefreshTimer
+let disposed = false
+const loadExecutions = async ({ background = false } = {}) => {
+  if (disposed) return
   // 切换任务或项目时，忽略上一个筛选条件的慢响应。
+  clearTimeout(stopRefreshTimer)
   const requestId = ++listRequestId
-  loading.value = true
+  if (!background) loading.value = true
   try {
     const params = {
       page: pagination.currentPage,
@@ -466,10 +488,16 @@ const loadExecutions = async () => {
     total.value = response.data.count || executions.value.length
   } catch (error) {
     if (requestId !== listRequestId) return
-    ElMessage.error(t('uiAutomation.execution.messages.loadFailed'))
+    if (!background) ElMessage.error(t('uiAutomation.execution.messages.loadFailed'))
     console.error('获取执行列表失败:', error)
   } finally {
-    if (requestId === listRequestId) loading.value = false
+    if (requestId === listRequestId) {
+      loading.value = false
+      // 停止请求和实际退出分开，列表刷新直到浏览器回收完成。
+      if (executions.value.some(row => row.status === 'stopping')) {
+        stopRefreshTimer = setTimeout(() => loadExecutions({ background: true }), 1500)
+      }
+    }
   }
 }
 
@@ -521,6 +549,27 @@ const handleCurrentChange = (val) => {
 // 表格多选
 const handleSelectionChange = (selection) => {
   selectedIds.value = selection.map(item => item.id)
+}
+
+const handleStop = async (row) => {
+  if (stoppingIds.has(row.id)) return
+  stoppingIds.add(row.id)
+  try {
+    await ElMessageBox.confirm(
+      t('uiAutomation.execution.messages.stopConfirm', { name: row.test_case_name }),
+      t('uiAutomation.messages.confirm.tip'),
+      { type: 'warning' }
+    )
+    const response = await stopTestCaseExecution(row.id)
+    row.status = response.data.status
+    ElMessage.success(t('uiAutomation.execution.messages.stopSuccess'))
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(error.response?.data?.error || t('uiAutomation.execution.messages.stopFailed'))
+  } finally {
+    stoppingIds.delete(row.id)
+  }
+  await loadExecutions()
 }
 
 // 删除单个执行记录
@@ -658,6 +707,12 @@ onMounted(async () => {
   }
   initialized = true
   await loadExecutions()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  listRequestId++
+  clearTimeout(stopRefreshTimer)
 })
 </script>
 

@@ -11,17 +11,27 @@
 运行: python manage.py test apps.ui_automation.test_single_case_runner
 """
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from unittest.mock import MagicMock, call, patch
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase as DjangoTestCase
+from django.db import connections
+from django.test import SimpleTestCase, TestCase as DjangoTestCase, TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from ..models import (
-    TestCase, TestCaseExecution, TestCaseStep, UiProject,
+from apps.core.management.commands.run_all_scheduled_tasks import Command
+
+from ..case_execution import (
+    CaseExecutionBusy, begin_pending_case_execution, create_running_case_execution, finish_case_execution,
 )
+from ..mcp_runner import start_case_execution
+from ..models import (
+    TestCase, TestCaseExecution, TestCaseStep, TestSuite, UiProject, UiRemoteSession,
+)
+from ..scheduled_tasks import sweep_stale_case_executions
 from ..test_executor import TestExecutor, run_single_case
 from ..variable_context import UiVariableContext
 
@@ -195,6 +205,63 @@ class RunSingleCaseTest(SingleCaseFixture):
         self.assertEqual(execution.status, 'failed')
         self.assertIn('浏览器崩溃', execution.error_message)
 
+    def test_late_result_preserves_failure_written_by_stale_recovery(self):
+        execution = self._execution()
+        stale_heartbeat = timezone.now() - timedelta(minutes=3)
+
+        def run_case(executor, case_data):
+            TestCaseExecution.objects.filter(pk=execution.pk).update(heartbeat_at=stale_heartbeat)
+            self.assertEqual(sweep_stale_case_executions(), 1)
+            return {'status': 'passed', 'steps': [{'step_number': 1, 'success': True}]}
+
+        with patch('apps.ui_automation.test_executor._run_case_playwright', side_effect=run_case):
+            run_single_case(self.case, execution=execution)
+
+        self.assertEqual(execution.status, 'failed')
+        self.assertIn('失联', execution.error_message)
+        self.case.refresh_from_db()
+        self.assertEqual(self.case.status, 'draft')
+
+
+class SingleCaseStaleRecoveryTests(SingleCaseFixture):
+    def test_scheduler_closes_stale_cases_and_preserves_active_executions(self):
+        now = timezone.now()
+        before = now - timedelta(hours=1)
+
+        def create(**fields):
+            return TestCaseExecution.objects.create(
+                test_case=self.case, project=self.project, created_by=self.user,
+                **{'status': 'running', 'started_at': before, **fields},
+            )
+
+        legacy = create(started_at=now - timedelta(minutes=11), execution_logs='保存的日志')
+        recent_without_heartbeat = create(started_at=now - timedelta(minutes=9))
+        stale = create(heartbeat_at=now - timedelta(minutes=3), started_at=now - timedelta(minutes=4))
+        fresh = create(heartbeat_at=now)
+        remote = create()
+        UiRemoteSession.objects.create(
+            owner=self.user, case_execution=remote, status='running', node='test',
+            display=':99', port=5900, heartbeat_at=now, expires_at=now + timedelta(minutes=1),
+        )
+        pending = create(status='pending')
+        suite = create(test_suite=TestSuite.objects.create(project=self.project, name='suite'))
+
+        Command().sweep_ui_case_executions()
+
+        for execution in (legacy, stale):
+            execution.refresh_from_db()
+            self.assertEqual(execution.status, 'failed')
+            self.assertIn('监控超时', execution.error_message)
+            self.assertIsNotNone(execution.finished_at)
+            self.assertAlmostEqual(execution.execution_time, (execution.finished_at - execution.started_at).total_seconds())
+        self.assertEqual(legacy.execution_logs, '保存的日志')
+        for execution in (recent_without_heartbeat, fresh, remote, suite):
+            execution.refresh_from_db()
+            self.assertEqual(execution.status, 'running')
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, 'pending')
+        self.assertEqual(sweep_stale_case_executions(), 0)
+
 
 class CaseStatusTransitionTest(SingleCaseFixture):
     """单用例运行通过后草稿转就绪；状态只前进，不回退。"""
@@ -280,6 +347,34 @@ class McpWorkerDelegatesTest(SingleCaseFixture):
         self.assertIn('启动失败', execution.error_message)
 
 
+class CaseExecutionConcurrencyTest(TransactionTestCase):
+    @skipUnlessDBFeature('has_select_for_update')
+    def test_manual_and_scheduled_admission_contend_for_the_same_case(self):
+        user = User.objects.create_user(username='ui_case_concurrent')
+        project = UiProject.objects.create(name='并发用例项目', owner=user)
+        case = TestCase.objects.create(name='并发运行', project=project, created_by=user)
+        pending = TestCaseExecution.objects.create(test_case=case, project=project, created_by=user,
+                                                   execution_source='scheduled')
+        barrier = Barrier(2)
+
+        def reserve(scheduled):
+            try:
+                barrier.wait(timeout=10)
+                if scheduled:
+                    return begin_pending_case_execution(pending)
+                create_running_case_execution(case, user=user, engine='playwright', browser='chrome', headless=True)
+                return True
+            except CaseExecutionBusy:
+                return False
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(reserve, scheduled) for scheduled in (False, True)]
+            self.assertEqual(sorted(future.result(timeout=20) for future in futures), [False, True])
+        self.assertEqual(TestCaseExecution.objects.filter(test_case=case, status='running').count(), 1)
+
+
 class RunViewDelegatesTest(SingleCaseFixture):
     def setUp(self):
         super().setUp()
@@ -288,6 +383,95 @@ class RunViewDelegatesTest(SingleCaseFixture):
             description='点击按钮')
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+
+    @patch('apps.ui_automation.test_executor.check_engine_environment', return_value=(True, ''))
+    @patch('apps.ui_automation.test_executor._run_case_playwright', return_value={'status': 'passed', 'steps': []})
+    def test_mcp_execution_blocks_page_and_batch_until_the_case_finishes(self, browser_run, check):
+        member = User.objects.create_user(username='ui_single_member')
+        self.project.members.add(member)
+        self.client.force_authenticate(member)
+        other = TestCase.objects.create(name='另一个用例', project=self.project, created_by=self.user)
+        TestCaseStep.objects.create(test_case=other, step_number=1, action_type='wait', input_value='1')
+        prefix = '/api/ui-automation/test-cases/'
+
+        with self.captureOnCommitCallbacks(execute=False):
+            execution = start_case_execution(self.case, self.user)
+        response = self.client.post(f'{prefix}{self.case.pk}/run/', {'headless': True}, format='json')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertIn('该用例正在执行', response.data['error'])
+        batch = self.client.post(f'{prefix}batch_run/', {'test_case_ids': [self.case.pk]}, format='json')
+        self.assertEqual(batch.data['results'][0]['error'], response.data['error'])
+        browser_run.assert_not_called()
+        self.assertEqual(TestCaseExecution.objects.filter(test_case=self.case).count(), 1)
+
+        self.assertTrue(self.client.post(f'{prefix}{other.pk}/run/', {'headless': True}, format='json').data['success'])
+        # 监控结束失联执行后，同一用例可以重新运行。
+        TestCaseExecution.objects.filter(pk=execution.pk).update(
+            heartbeat_at=timezone.now() - timedelta(minutes=3))
+        self.assertEqual(sweep_stale_case_executions(), 1)
+        retried = self.client.post(f'{prefix}{self.case.pk}/run/', {'headless': True}, format='json')
+        self.assertTrue(retried.data['success'])
+
+    @patch('apps.ui_automation.test_executor.check_engine_environment', return_value=(True, ''))
+    @patch('apps.ui_automation.mcp_runner.threading.Thread')
+    def test_mcp_startup_failure_releases_case(self, thread, check):
+        thread.return_value.start.side_effect = RuntimeError('线程启动失败')
+        with self.captureOnCommitCallbacks(execute=True):
+            execution = start_case_execution(self.case, self.user)
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, 'failed')
+        self.assertIsNotNone(execution.finished_at)
+
+        thread.return_value.start.side_effect = None
+        with self.captureOnCommitCallbacks(execute=True):
+            retry = start_case_execution(self.case, self.user)
+        self.assertEqual(retry.status, 'running')
+
+    def test_running_execution_cannot_be_removed_or_manually_ended(self):
+        execution = self._execution()
+        root = '/api/ui-automation/test-case-executions/'
+        url = f'{root}{execution.pk}/'
+        self.assertEqual(self.client.patch(url, {'status': 'failed'}, format='json').status_code, 409)
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        self.assertEqual(self.client.post(f'{root}batch-delete/', {'ids': [execution.pk]}, format='json').status_code, 409)
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, 'running')
+        TestCaseExecution.objects.filter(pk=execution.pk).update(status='passed')
+        self.assertEqual(self.client.delete(url).status_code, 204)
+
+    def test_stop_holds_admission_until_the_worker_finishes(self):
+        execution = self._execution()
+        url = f'/api/ui-automation/test-case-executions/{execution.pk}/stop/'
+        self.assertEqual(self.client.post(url).status_code, 202)
+        self.assertEqual(self.client.post(url).status_code, 202)
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, 'stopping')
+        self.assertIsNone(execution.finished_at)
+        options = {'user': self.user, 'engine': 'selenium', 'browser': 'chrome', 'headless': True}
+        with self.assertRaises(CaseExecutionBusy):
+            create_running_case_execution(self.case, **options)
+
+        # 收到停止请求后，即使浏览器恰好返回成功，仍按手动中止记录结果。
+        finish_case_execution(execution.pk, status='passed', error_message='', execution_logs='[]')
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, 'aborted')
+        self.assertEqual(execution.error_message, '用户手动终止执行')
+        self.assertIsNotNone(execution.finished_at)
+        self.assertEqual(self.client.post(url).status_code, 409)
+        self.assertEqual(create_running_case_execution(self.case, **options).status, 'running')
+
+    def test_stop_closes_a_stale_record_and_checks_project_access(self):
+        execution = self._execution()
+        TestCaseExecution.objects.filter(pk=execution.pk).update(started_at=timezone.now() - timedelta(minutes=11))
+        url = f'/api/ui-automation/test-case-executions/{execution.pk}/stop/'
+        outsider = User.objects.create_user(username='stop-outsider')
+        self.client.force_authenticate(outsider)
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.client.force_authenticate(self.user)
+        response = self.client.post(url)
+        self.assertEqual((response.status_code, response.data['status']), (200, 'aborted'))
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, 'aborted')
 
     def test_view_returns_structured_errors_from_shared_runner(self):
         case_result = {

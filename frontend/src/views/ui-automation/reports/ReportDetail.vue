@@ -191,7 +191,7 @@
         <div v-if="currentCase.status === 'passed'">
           <h4>{{ $t('uiAutomation.report.executionLogs') }}</h4>
           <el-empty v-if="!currentCase.steps.length" :description="$t('uiAutomation.execution.noLogs')" />
-          <div class="log-container">
+          <div v-if="currentCase.steps.length" class="log-container">
             <div v-for="(step, index) in currentCase.steps || []" :key="index" class="log-item">
               <ExecutionStepHeader :step="step" />
               <div v-if="step.error" class="log-error">
@@ -207,7 +207,7 @@
           <el-tabs v-model="activeTab" type="border-card">
             <el-tab-pane :label="$t('uiAutomation.report.executionLogs')" name="logs">
               <el-empty v-if="!currentCase.steps.length" :description="$t('uiAutomation.execution.noLogs')" />
-              <div class="log-container">
+              <div v-if="currentCase.steps.length" class="log-container">
                 <div v-for="(step, index) in currentCase.steps || []" :key="index" class="log-item">
                   <ExecutionStepHeader :step="step" />
                   <div v-if="step.error" class="log-error">

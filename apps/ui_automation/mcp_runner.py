@@ -18,7 +18,7 @@ import threading
 from django.db import connection, transaction
 from django.utils import timezone
 
-from .models import TestCaseExecution
+from .case_execution import create_running_case_execution, fail_case_execution
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +35,7 @@ def _worker_case(execution, case, engine, browser, headless, case_data=None):
     except Exception as exc:  # noqa: BLE001 - 后台线程兜底，避免记录卡在 running
         logger.exception('[McpRunner] 用例执行异常 case_id=%s', case.id)
         try:
-            execution.status = 'failed'
-            execution.error_message = f'执行异常: {exc}'
-            execution.finished_at = timezone.now()
-            execution.save(update_fields=['status', 'error_message', 'finished_at'])
+            fail_case_execution(execution.pk, f'执行异常: {exc}')
         except Exception:  # noqa: BLE001
             logger.exception('[McpRunner] 执行记录落库失败 execution_id=%s', execution.id)
     finally:
@@ -60,7 +57,7 @@ def start_case_execution(case, user, engine='playwright', browser='chrome',
         TestCaseExecution（status='running'）
 
     Raises:
-        ValueError: 执行环境检查失败（浏览器/驱动缺失等）或用例没有步骤
+        ValueError: 执行环境检查失败、用例没有步骤或已有同一用例在执行
     """
     from .test_executor import check_engine_environment
     from .case_plans import build_case_plan
@@ -72,28 +69,28 @@ def start_case_execution(case, user, engine='playwright', browser='chrome',
     if not is_ready:
         raise ValueError(f'{engine} 执行环境检查失败: {error_msg}')
 
-    execution = TestCaseExecution.objects.create(
-        test_case=case,
-        project=case.project,
-        execution_source='manual',
-        status='running',
-        engine=engine,
-        browser=browser,
-        headless=headless,
-        created_by=user,
-        started_at=timezone.now(),
+    execution = create_running_case_execution(
+        case, user=user, engine=engine, browser=browser, headless=headless,
     )
 
-    thread = threading.Thread(
-        target=_worker_case,
-        args=(execution, case, engine, browser, headless, case_data),
-        name=f'mcp-ui-case-{execution.id}',
-        daemon=False,
-    )
+    def launch():
+        try:
+            threading.Thread(
+                target=_worker_case,
+                args=(execution, case, engine, browser, headless, case_data),
+                name=f'mcp-ui-case-{execution.id}',
+                daemon=False,
+            ).start()
+        except Exception as exc:
+            logger.exception('[McpRunner] 用例线程启动失败 execution_id=%s', execution.id)
+            fail_case_execution(execution.pk, f'用例线程启动失败: {exc}')
+            execution.refresh_from_db(fields=['status'])
+        else:
+            logger.info('[McpRunner] 用例 %s (id=%s) 已异步启动, engine=%s, execution_id=%s',
+                        case.name, case.id, engine, execution.id)
+
     # 确认流程提交后再启动线程，保证后台连接能读取执行记录。
-    transaction.on_commit(thread.start)
-    logger.info('[McpRunner] 用例 %s (id=%s) 已异步启动, engine=%s, execution_id=%s',
-                case.name, case.id, engine, execution.id)
+    transaction.on_commit(launch)
     return execution
 
 

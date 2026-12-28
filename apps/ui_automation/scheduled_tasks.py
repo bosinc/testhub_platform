@@ -8,15 +8,21 @@ from pathlib import Path
 import portalocker
 from django.conf import settings
 from django.db import close_old_connections, connections, transaction
-from django.db.models import Count, Exists, F, Q
+from django.db.models import Count, Exists, F, OuterRef, Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from .case_execution import (
+    ACTIVE_CASE_STATUSES, CASE_STOP_MESSAGE, CaseExecutionBusy,
+    active_standalone_cases, begin_pending_case_execution, fail_case_execution,
+)
 from .models import (
     StorageState, TestCase, TestCaseExecution, TestExecution,
-    TestSuite, UiScheduledTask,
+    TestSuite, UiRemoteSession, UiScheduledTask,
 )
-from .test_executor import PlaywrightSession, TestExecutor, run_single_case
+from .remote.sessions import ACTIVE as ACTIVE_REMOTE_SESSIONS
+from .suite_worker import SupervisedBrowserSession
+from .test_executor import TestExecutor, run_single_case
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +87,32 @@ def sweep_stale_suite_executions():
                 ~Exists(active),
             ).update(execution_status='failed')
             count += 1
+    return count
+
+
+def sweep_stale_case_executions(execution_id=None):
+    """结束失联的单用例执行，保留原有步骤日志和截图。"""
+    now = timezone.now()
+    active_remote = UiRemoteSession.objects.filter(
+        case_execution_id=OuterRef('pk'), status__in=ACTIVE_REMOTE_SESSIONS,
+        heartbeat_at__gte=now - timedelta(minutes=1), expires_at__gt=now,
+    )
+    stale = active_standalone_cases().annotate(active_since=Coalesce('started_at', 'created_at')).filter(
+        Q(heartbeat_at__lt=now - timedelta(minutes=2))
+        # 旧版单用例没有心跳，保留仍有桌面心跳的记录并使用更长的失联窗口。
+        | (Q(heartbeat_at__isnull=True, active_since__lt=now - timedelta(minutes=10)) & ~Exists(active_remote))
+    )
+    if execution_id is not None:
+        stale = stale.filter(pk=execution_id)
+    count = 0
+    for case_execution_id, active_since, state in stale.values_list('pk', 'active_since', 'status').iterator():
+        # 更新时重查心跳和状态，防止覆盖仍在运行或刚落库的结果。
+        stopped = state == 'stopping'
+        count += stale.filter(pk=case_execution_id, status=state).update(
+            status='aborted' if stopped else 'failed',
+            error_message=CASE_STOP_MESSAGE if stopped else '用例执行进程失联，监控超时', finished_at=now,
+            execution_time=(now - active_since).total_seconds(),
+        )
     return count
 
 
@@ -174,17 +206,17 @@ def start_scheduled_task(task_id, *, automatic=False, background=True):
 
 def _fail_unfinished(suite_execution_id, case_execution_ids, error):
     """执行体异常或线程启动失败时，仅收尾本次运行尚未完成的记录。"""
+    if not suite_execution_id:
+        for execution_id in case_execution_ids:
+            fail_case_execution(execution_id, error)
+        return
+
     now = timezone.now()
-    cases = TestCaseExecution.objects.filter(status__in=['pending', 'running'])
-    if suite_execution_id:
-        cases = cases.filter(suite_execution_id=suite_execution_id)
-        parent = TestExecution.objects.filter(pk=suite_execution_id)
-        parent.filter(status__in=['PENDING', 'RUNNING']).update(
-            status='FAILED', error_message=error, finished_at=now)
-        TestSuite.objects.filter(executions__id=suite_execution_id).update(execution_status='failed')
-    else:
-        cases = cases.filter(pk__in=case_execution_ids)
-    cases.update(status='failed', error_message=error, finished_at=now)
+    TestExecution.objects.filter(pk=suite_execution_id, status__in=['PENDING', 'RUNNING']).update(
+        status='FAILED', error_message=error, finished_at=now)
+    TestSuite.objects.filter(executions__id=suite_execution_id).update(execution_status='failed')
+    TestCaseExecution.objects.filter(suite_execution_id=suite_execution_id, status__in=['pending', 'running']).update(
+        status='failed', error_message=error, finished_at=now)
 
 
 def _complete_task(task_id, result):
@@ -258,7 +290,7 @@ def _execute_task(task_id, suite_execution_id, case_execution_ids, config):
             )
         else:
             passed = 0
-            session_context = (PlaywrightSession(config['browser'], config['headless'])
+            session_context = (SupervisedBrowserSession()
                                if config['engine'] == 'playwright' else nullcontext(None))
             # 同一定时任务的顺序用例复用浏览器，Context 和变量仍按用例重建。
             with session_context as session:
@@ -269,16 +301,19 @@ def _execute_task(task_id, suite_execution_id, case_execution_ids, config):
                         # 零步骤会被执行器判为通过：不启动浏览器，直接记为失败，其余用例照常执行。
                         _fail_unfinished(None, [execution_id], '用例没有定义任何步骤，未执行')
                         continue
-                    execution.status = 'running'
-                    execution.started_at = timezone.now()
-                    execution.save(update_fields=['status', 'started_at'])
+                    try:
+                        if not begin_pending_case_execution(execution):
+                            continue
+                    except CaseExecutionBusy as exc:
+                        _fail_unfinished(None, [execution_id], str(exc))
+                        continue
                     try:
                         run_single_case(
                             execution.test_case, executed_by=execution.created_by,
-                            execution=execution, playwright_session=session, **config)
+                            execution=execution, browser_session=session, **config)
                         execution.refresh_from_db(fields=['status'])
                         # 保存失败不能只凭返回值计成功，防止记录一直停留在 running。
-                        if execution.status in ('pending', 'running'):
+                        if execution.status in ('pending', *ACTIVE_CASE_STATUSES):
                             raise RuntimeError('用例执行结果未保存')
                         passed += execution.status == 'passed'
                     except Exception as exc:
