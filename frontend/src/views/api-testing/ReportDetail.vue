@@ -51,7 +51,7 @@
             <span class="report-metrics__value">{{ stats.passRate }}%</span>
           </div>
           <div class="report-metrics__stat">
-            <span class="report-metrics__label">{{ $t('apiTesting.report.totalScenarios') }}</span>
+            <span class="report-metrics__label">{{ $t('apiTesting.report.totalTestCases') }}</span>
             <span class="report-metrics__value">{{ stats.total }}</span>
           </div>
           <div class="report-metrics__track">
@@ -96,23 +96,25 @@
             :data="filteredScenarioResults"
             row-key="key"
             :expand-row-keys="visibleExpandedScenarioKeys"
-            :empty-text="$t('apiTesting.report.noScenarioResults')"
+            :empty-text="$t('apiTesting.report.noTestCaseResults')"
             border
             @expand-change="handleScenarioExpand"
           >
             <el-table-column type="index" :label="$t('apiTesting.report.sequence')" width="60" />
-            <el-table-column :label="$t('apiTesting.report.scenarioCase')" min-width="220" show-overflow-tooltip>
+            <el-table-column :label="$t('apiTesting.report.testCase')" min-width="220">
               <template #default="{ row }">
                 <!-- 沿用场景编排页的用例定位入口，标题链接可直接访问或在新标签页打开。 -->
-                <router-link
-                  v-if="row.scenario.scenario_case_id"
-                  :to="{ name: 'ApiAutomation', query: { scenario_case_id: row.scenario.scenario_case_id } }"
-                  custom
-                  v-slot="{ href, navigate }"
-                >
-                  <el-link type="primary" :href="href" @click="navigate">{{ row.name }}</el-link>
-                </router-link>
-                <span v-else>{{ row.name }}</span>
+                <div class="scenario-name-cell">
+                  <router-link
+                    v-if="row.scenario.scenario_case_id"
+                    :to="{ name: 'ApiAutomation', query: { scenario_case_id: row.scenario.scenario_case_id } }"
+                    custom
+                    v-slot="{ href, navigate }"
+                  >
+                    <el-link class="scenario-name-link" type="primary" :href="href" @click="navigate">{{ row.name }}</el-link>
+                  </router-link>
+                  <span v-else class="scenario-name-link">{{ row.name }}</span>
+                </div>
               </template>
             </el-table-column>
             <el-table-column :label="$t('apiTesting.report.executionStatus')" width="110" align="center">
@@ -140,7 +142,7 @@
                   v-if="!scenario.detail_available || !scenario.id"
                   type="info"
                   :closable="false"
-                  :title="scenario.error || $t('apiTesting.report.stepsUnavailable')"
+                  :title="scenario.error || $t('apiTesting.report.executionRecordUnavailable')"
                 />
                 <div
                   v-else
@@ -228,8 +230,8 @@ const stats = computed(() => {
 })
 
 const metricSegments = [
-  { key: 'passed', class: 'seg--passed', legendClass: 'legend--passed', labelKey: 'apiTesting.report.passedScenarios' },
-  { key: 'failed', class: 'seg--failed', legendClass: 'legend--failed', labelKey: 'apiTesting.report.failedScenarios' }
+  { key: 'passed', class: 'seg--passed', legendClass: 'legend--passed', labelKey: 'apiTesting.report.passedTestCases' },
+  { key: 'failed', class: 'seg--failed', legendClass: 'legend--failed', labelKey: 'apiTesting.report.failedTestCases' }
 ]
 const withValues = () => metricSegments.map((segment) => ({ ...segment, value: stats.value[segment.key] || 0 }))
 const progressSegments = computed(() => withValues().filter((segment) => segment.value > 0))
@@ -377,6 +379,8 @@ onBeforeUnmount(() => { reportRequestId++ })
 /* 只在加载期间预留加载动画需要的高度。 */
 .scenario-detail-loading { min-height: 64px; }
 .scenario-load-error { display: flex; align-items: center; gap: 12px; padding: 16px 0; color: var(--el-color-danger); }
+.scenario-name-cell { width: 100%; min-width: 0; overflow: hidden; }
+.scenario-name-link { display: inline-block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .error-text { margin: 0; padding: 14px; overflow: auto; color: var(--el-color-danger); background: #fff5f5; border-radius: 4px; white-space: pre-wrap; }
 @media screen and (max-width: 720px) { .page-title { font-size: 18px; } .report-metrics__track { flex-basis: 100%; order: 3; } .result-card-heading { flex-wrap: wrap; gap: 8px; } .result-filter { padding: 6px 9px; } }
 </style>

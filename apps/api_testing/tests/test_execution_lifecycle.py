@@ -147,6 +147,12 @@ class ExecutionRecordTests(TestCase):
         self.assertNotIn('output', execution.results)
         self.assertNotIn('logs', execution.results)
 
+        response = self.client.get(f'/api/api-testing/executions/{execution.pk}/steps/')
+        summaries = {item['type_snapshot']: item['summary'] for item in response.data['steps']}
+        self.assertEqual(summaries['break_if']['left'], '{{ loop.index }}')
+        self.assertEqual(summaries['break_if']['operator'], 'gte')
+        self.assertEqual(summaries['for']['count'], 2)
+
     def test_execution_snapshot_records_environment_base_url(self):
         self._save([http_node()])
         with patch('apps.api_testing.request_pipeline.execute_request', transport()):
@@ -178,6 +184,8 @@ class ExecutionRecordTests(TestCase):
         self.assertEqual(len(full.data['steps']), 2)
         self.assertNotIn('request_data', full.data['steps'][0])
         self.assertNotIn('output', full.data['steps'][0])
+        self.assertEqual(full.data['steps'][0]['summary']['method'], 'GET')
+        self.assertEqual(full.data['steps'][0]['summary']['url'], 'https://api.example.com/users')
         self.assertEqual(full.data['conclusion'], 'PASSED')
         self.assertEqual(full.data['summary']['passed_steps'], 2)
 

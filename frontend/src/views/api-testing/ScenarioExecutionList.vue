@@ -30,7 +30,7 @@
 
       <el-table :data="executions" v-loading="loading" style="width: 100%">
         <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="scenario_case_name" :label="$t('apiTesting.scenarioExecutions.scenarioCase')" min-width="200" />
+        <el-table-column prop="scenario_case_name" :label="$t('apiTesting.scenarioExecutions.testCase')" min-width="200" />
         <el-table-column :label="$t('apiTesting.scheduledTask.relatedTask')" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">{{ row.scheduled_task_name || '-' }}</template>
         </el-table-column>
@@ -70,7 +70,7 @@
     <el-dialog v-model="detailVisible" :title="$t('apiTesting.scenarioExecutions.detail')" width="900px">
       <div v-if="detailExecution" v-loading="detailLoading">
         <el-descriptions :column="3" border>
-          <el-descriptions-item :label="$t('apiTesting.scenarioExecutions.scenarioCase')">{{ detailExecution.scenario_case_name || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('apiTesting.scenarioExecutions.testCase')">{{ detailExecution.scenario_case_name || '-' }}</el-descriptions-item>
           <el-descriptions-item :label="$t('apiTesting.common.status')">{{ getStatusText(detailExecution) }}</el-descriptions-item>
         </el-descriptions>
         <StepResultPanel

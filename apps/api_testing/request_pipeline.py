@@ -47,9 +47,16 @@ def run_request_pipeline(dto, *, environment, scope=None, session=None, deadline
             metadata=metadata, cancel_check=cancel_check, reserved_names=reserved,
             validate_mutations=validate_mutations, runtime=runtime)
         redactor.journal(outcome.get('journal', []))
-        # ``executed_script`` 只服务于场景脚本步骤的执行记录，HTTP 阶段不重复保存源码。
-        details['stages'].append(outcome.get('display') or {
-            key: value for key, value in outcome.items() if key not in ('display', 'executed_script')})
+        stage_display = outcome.get('display') or {
+            key: value for key, value in outcome.items() if key not in ('display', 'executed_script')}
+        # HTTP 步骤详情需要展示实际执行的前置/后置脚本，使用已脱敏的执行快照，避免泄露脚本中的敏感值。
+        executed_script = outcome.get('executed_script')
+        if isinstance(executed_script, dict) and executed_script.get('code'):
+            stage_display['executed_script'] = executed_script
+        request_mutations = outcome.get('request_mutations')
+        if request_mutations:
+            stage_display['request_mutations'] = redactor.display(request_mutations)
+        details['stages'].append(stage_display)
         if outcome['status'] not in ('PASSED', 'SKIPPED'):
             details['status'], details['error'] = outcome['status'], outcome.get('error')
             if outcome['status'] == 'FAILED':

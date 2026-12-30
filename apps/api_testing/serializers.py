@@ -576,14 +576,71 @@ class StepExecutionSerializer(serializers.ModelSerializer):
 class StepExecutionSummarySerializer(serializers.ModelSerializer):
     """Lightweight step row used by execution trees before a detail is opened."""
 
+    summary = serializers.SerializerMethodField()
+
     class Meta:
         model = StepExecution
         fields = [
             'id', 'execution', 'step_id_snapshot', 'name_snapshot', 'type_snapshot',
             'invocation_id', 'parent_invocation_id', 'iteration_path', 'sequence',
-            'status', 'started_at', 'finished_at', 'error',
+            'status', 'started_at', 'finished_at', 'error', 'summary',
         ]
         read_only_fields = fields
+
+    def get_summary(self, instance):
+        """Return only the fields needed to render a step row.
+
+        The complete request, response, logs, and loop items remain available
+        through the step detail endpoint. This keeps the tree response small
+        while still showing the same method, loop, and condition summaries as
+        the scenario editor.
+        """
+        request_data = instance.request_data if isinstance(instance.request_data, dict) else {}
+        output = instance.output if isinstance(instance.output, dict) else {}
+        step_type = instance.type_snapshot
+
+        if step_type == 'http':
+            return {
+                'method': request_data.get('method') or '',
+                'url': request_data.get('url') or '',
+            }
+        if step_type in ('condition', 'break_if'):
+            return {
+                key: output.get(key)
+                for key in ('left', 'operator', 'right', 'right_type')
+            }
+        if step_type == 'foreach':
+            return {
+                key: output.get(key)
+                for key in (
+                    'array_expression', 'item_count', 'iterations',
+                    'completed_iterations', 'break_iteration',
+                )
+            }
+        if step_type == 'for':
+            return {
+                key: output.get(key)
+                for key in ('count', 'iterations', 'completed_iterations', 'break_iteration')
+            }
+        if step_type == 'wait':
+            return {'duration_ms': output.get('duration_ms')}
+        if step_type == 'database':
+            connection = request_data.get('connection')
+            connection = connection if isinstance(connection, dict) else {}
+            return {
+                'connection_name': connection.get('name') or '',
+                'sql': str(request_data.get('sql') or '').split('\n', 1)[0],
+                'row_count': output.get('row_count'),
+                'total_row_count': output.get('total_row_count'),
+                'affected_rows': output.get('affected_rows'),
+            }
+        if step_type == 'script':
+            code = str(request_data.get('code') or '')
+            return {
+                'language': request_data.get('language') or '',
+                'code_preview': next((line.strip() for line in code.splitlines() if line.strip()), ''),
+            }
+        return {}
 
 
 class ScheduledTaskSerializer(serializers.ModelSerializer):

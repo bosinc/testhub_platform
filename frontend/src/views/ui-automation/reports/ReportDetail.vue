@@ -129,11 +129,19 @@
           </template>
           <el-table :data="filteredCaseList" row-key="id" border :empty-text="$t('uiAutomation.common.noData')">
             <el-table-column type="index" :label="$t('uiAutomation.report.sequence')" width="60" />
-            <el-table-column :label="$t('uiAutomation.report.testCase')" min-width="220" show-overflow-tooltip>
+            <el-table-column :label="$t('uiAutomation.report.testCase')" min-width="220">
               <template #default="{ row }">
-                <el-link type="primary" :disabled="!row.test_case" @click="viewTestCase(row)">
-                  {{ row.test_case_name }}
-                </el-link>
+                <!-- 用例标题按文字宽度展示，避免链接下划线扩展到整行。 -->
+                <div class="test-case-name-cell">
+                  <el-link
+                    class="test-case-name-link"
+                    type="primary"
+                    :disabled="!row.test_case"
+                    @click="viewTestCase(row)"
+                  >
+                    {{ row.test_case_name }}
+                  </el-link>
+                </div>
               </template>
             </el-table-column>
             <el-table-column :label="$t('uiAutomation.report.executionStatus')" width="110" align="center">
@@ -507,6 +515,21 @@ watch(reportId, () => {
   :deep(.el-card__body) {
     padding: 20px;
   }
+}
+
+.test-case-name-cell {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.test-case-name-link {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-header {

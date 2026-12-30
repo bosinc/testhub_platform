@@ -1282,10 +1282,9 @@ class TestExecutionViewSet(mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewS
     def steps(self, request, pk=None):
         """Read lightweight step rows; ``after_sequence`` remains the polling cursor."""
         execution = self.get_object()
-        # 列表只读取树结构和状态字段，详情 JSON 在单步接口中按需加载。
+        # 列表读取树结构、状态和行内展示摘要，完整详情 JSON 仍按需加载。
         queryset = execution.step_executions.defer(
-            'request_data', 'response_data', 'assertion_results',
-            'extraction_results', 'logs', 'output',
+            'response_data', 'assertion_results', 'extraction_results', 'logs',
         ).order_by('sequence')
         after = request.query_params.get('after_sequence')
         if after not in (None, ''):

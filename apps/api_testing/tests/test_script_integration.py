@@ -274,6 +274,24 @@ class ScriptIntegrationTests(TestCase):
         # 脚本正文只落在请求数据里，执行输出不重复保存。
         self.assertNotIn('code', step.output)
 
+    def test_http_step_record_keeps_pre_request_script_for_result_details(self):
+        from ..models import StepExecution
+
+        scenario = ScenarioCase.objects.create(name='HTTP 前置脚本详情', project=self.project, created_by=self.user)
+        node = {
+            'id': str(uuid4()), 'type': 'http', 'parent': None, 'position': 0, 'name': '请求', 'enabled': True,
+            'source_type': None, 'source_id': None, 'config': {'request': request_from_model(self.request)},
+        }
+        save_definition(scenario, [node], user=self.user)
+        execution = execute_scenario_tree(scenario, self.environment, self.user)
+        self.assertTrue(execution['success'], execution)
+
+        step = StepExecution.objects.get(execution_id=execution['execution_id'])
+        pre_request = next(item for item in step.output['stages'] if item['stage'] == 'pre_request')
+        self.assertEqual(pre_request['executed_script']['language'], 'python')
+        self.assertIn("ctx.variables.set('payload'", pre_request['executed_script']['code'])
+        self.assertTrue(pre_request['request_mutations'])
+
     def test_script_debug_returns_the_executed_source(self):
         scenario = ScenarioCase.objects.create(name='script debug record', project=self.project,
                                               created_by=self.user)

@@ -4,10 +4,10 @@
       <div class="executed-script-head">
         <span class="executed-script-label">{{ $t('apiTesting.script.executedScript') }}</span>
         <span class="executed-script-meta">
-          <el-tag v-if="script.language" size="small" type="info">{{ languageLabel }}</el-tag>
+          <el-tag v-if="displayedScript.language" size="small" type="info">{{ languageLabel }}</el-tag>
         </span>
       </div>
-      <pre class="executed-script-code">{{ script.code }}</pre>
+      <pre class="executed-script-code">{{ displayedScript.code }}</pre>
       <div v-if="inputRows.length" class="executed-script-inputs">
         <span class="executed-script-label">{{ $t('apiTesting.script.executedInputs') }}</span>
         <div v-for="row in inputRows" :key="row.name" class="executed-input-row">
@@ -53,6 +53,7 @@
         <pre v-if="result.error?.traceback?.length">{{ result.error.traceback.map(frame => `${frame.filename} · ${frame.name} · ${frame.line}:${frame.column || '?'}`).join('\n') }}</pre>
         <pre v-if="result.logs?.length">{{ result.logs.join('\n') }}</pre>
         <pre v-if="result.journal?.length">{{ JSON.stringify(result.journal, null, 2) }}</pre>
+        <pre v-if="result.request_mutations?.length">{{ JSON.stringify(result.request_mutations, null, 2) }}</pre>
         <p v-if="result.truncated">{{ $t('apiTesting.execution.logsTruncated') }}</p>
         <p v-if="result.partial_result_lost">{{ $t('apiTesting.execution.changesDiscarded') }}</p>
       </component>
@@ -74,13 +75,18 @@ const props = defineProps({
   stage: { type: String, default: '' },
   showSummary: { type: Boolean, default: true }
 })
-const scriptCode = computed(() => props.script?.code || '')
+const stageScript = computed(() => {
+  if (!props.stage) return null
+  return (props.details?.stages || []).find(item => item.stage === props.stage)?.executed_script || null
+})
+const displayedScript = computed(() => props.script || stageScript.value || {})
+const scriptCode = computed(() => displayedScript.value.code || '')
 const languageLabel = computed(() => {
-  const language = props.script?.language || ''
+  const language = displayedScript.value.language || ''
   return { python: 'Python', javascript: 'JavaScript' }[language]
     || (language ? language[0].toUpperCase() + language.slice(1) : '')
 })
-const inputRows = computed(() => Object.entries(props.script?.inputs || {})
+const inputRows = computed(() => Object.entries(displayedScript.value.inputs || {})
   .map(([name, value]) => ({ name, value: formatInput(value) })))
 
 function formatInput(value) {

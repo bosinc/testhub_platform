@@ -39,7 +39,8 @@
             class="result-item"
             :class="{
               'is-selected': selectedSequence === item.row.sequence,
-              'is-instance': item.kind === 'instance'
+              'is-instance': item.kind === 'instance',
+              'has-summary': item.kind !== 'iteration' && rowSummary(item.row)
             }"
             :style="{ paddingLeft: `${item.depth * 18 + 8}px` }"
             @click="selectResult(item.row)"
@@ -56,13 +57,18 @@
             <span class="result-name" :title="item.kind === 'iteration' ? iterationLabelFromPath(item.iterationPath) : displayName(item.row)">
               {{ item.kind === 'iteration' ? iterationLabelFromPath(item.iterationPath) : displayName(item.row) }}
             </span>
-            <span v-if="item.kind !== 'iteration' && item.row.type_snapshot === 'http'" class="result-type">
+            <span
+              v-if="item.kind !== 'iteration' && item.row.type_snapshot === 'http' && !rowSummary(item.row)"
+              class="result-type"
+            >
               {{ item.row.type_snapshot }}
             </span>
             <span v-if="item.kind === 'instance'" class="result-iteration">
               {{ iterationLabel(item.row) }}
             </span>
-            <span v-if="item.kind !== 'iteration'" class="result-summary">{{ rowSummary(item.row) }}</span>
+            <span v-if="item.kind !== 'iteration' && rowSummary(item.row)" class="result-summary">
+              {{ rowSummary(item.row) }}
+            </span>
             <span class="result-duration">{{ formatDuration(item.row) }}</span>
           </div>
         </div>
@@ -480,6 +486,8 @@ function iconFor(row) {
 
 function displayName(row) {
   const name = row.name_snapshot
+  const summary = row.summary || {}
+  const output = row.output || summary
   const typeLabels = {
     condition: 'apiTesting.scenarioEditor.typeCondition',
     else: 'apiTesting.scenarioEditor.typeElse',
@@ -492,6 +500,16 @@ function displayName(row) {
     http: 'apiTesting.scenarioEditor.typeHttp',
     database: 'apiTesting.scenarioEditor.typeDatabase',
     break_if: 'apiTesting.scenarioEditor.breakIfRow'
+  }
+  if (row.type_snapshot === 'foreach') {
+    const expression = output.array_expression || ''
+    if (expression) return t('apiTesting.scenarioEditor.foreachExecutionName', { expression })
+  }
+  if (row.type_snapshot === 'for') {
+    const count = output.count
+    if (count !== null && count !== undefined && count !== '') {
+      return t('apiTesting.scenarioEditor.forExecutionName', { count })
+    }
   }
   // 系统默认名称直接显示类型文案，自定义名称不再重复拼接类型前缀。
   if (!name || name === row.type_snapshot) {
@@ -525,30 +543,11 @@ function rowSummary(row) {
   if (row.type_snapshot === 'condition') return conditionSummary(output)
   if (row.type_snapshot === 'break_if') return conditionSummary(output)
   if (row.type_snapshot === 'foreach') {
-    return output.array_expression || ''
+    return output.item_count == null ? '' : `${output.item_count}`
   }
-  if (row.type_snapshot === 'for') return String(output.count ?? '')
+  if (row.type_snapshot === 'for') return ''
   if (row.type_snapshot === 'wait') return `${output.duration_ms ?? 0} ms`
-  if (row.type_snapshot === 'database') {
-    const connection = requestData.connection?.name || summary.connection_name || ''
-    const sql = String(requestData.sql || summary.sql || '').split('\n')[0]
-    const result = responseData
-    const total = result.total_row_count ?? (result.truncated ? null : output.row_count)
-    let counts = ''
-    if (result.columns?.length) {
-      counts = total === null
-        ? t('apiTesting.database.keptRows', { count: output.row_count })
-        : t('apiTesting.database.totalRows', { count: total })
-    } else if (output.affected_rows != null) {
-      counts = `${output.affected_rows} ${t('apiTesting.database.affectedRows')}`
-    }
-    return [connection, sql, counts].filter(Boolean).join(' · ')
-  }
-  if (row.type_snapshot === 'script') {
-    const language = requestData.language || summary.language || ''
-    const firstLine = String(requestData.code || summary.code_preview || '').split('\n').find(line => line.trim()) || ''
-    return [language, firstLine.trim()].filter(Boolean).join(' · ')
-  }
+  if (row.type_snapshot === 'database' || row.type_snapshot === 'script') return ''
   if (row.type_snapshot === 'group') return ''
   return output.passed === false ? '失败' : ''
 }
@@ -587,8 +586,8 @@ function controlDetails(row) {
   const output = row.output || {}
   const details = []
   if (row.type_snapshot === 'condition') {
-    details.push({ label: '条件结果', value: output.matched ? '成立' : '不成立' })
     details.push({ label: '表达式', value: conditionSummary(output) })
+    details.push({ label: '条件结果', value: output.matched ? '成立' : '不成立' })
   }
   if (row.type_snapshot === 'break_if') {
     details.push({ label: '条件结果', value: output.matched ? '命中，中断循环' : '未命中，继续循环' })
@@ -683,10 +682,13 @@ function formatDuration(step) {
 .status-dot.is-passed { background: #67c23a; }
 .status-dot.is-failed { background: #f56c6c; }
 .status-dot.is-neutral { background: #c0c4cc; }
-.result-name { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.result-type, .result-iteration { flex: 0 0 auto; color: #909399; font-size: 12px; }
+.result-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+/* 有步骤摘要时保留名称的内容宽度，让摘要紧跟在名称右侧。 */
+.result-item.has-summary .result-name { flex: 0 1 auto; max-width: 42%; }
+.result-type { flex: 0 0 auto; color: #909399; font-size: 12px; }
+.result-iteration { flex: 0 0 auto; color: #909399; font-size: 12px; }
 .result-iteration { color: var(--el-color-primary); }
-.result-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #909399; font-size: 12px; }
+.result-summary { flex: 1 1 auto; max-width: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #909399; font-size: 14px; }
 .result-duration { margin-left: auto; flex: 0 0 auto; color: #909399; font-size: 12px; }
 .result-drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; min-height: 32px; }
 .result-drawer-title { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }

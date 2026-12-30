@@ -262,8 +262,8 @@ const getResultSegments = (report) => {
   if (!total) return []
 
   return [
-    { key: 'passed', count: Number(report?.passed_scenarios) || 0, label: t('apiTesting.report.passedScenarios') },
-    { key: 'failed', count: Number(report?.failed_scenarios) || 0, label: t('apiTesting.report.failedScenarios') }
+    { key: 'passed', count: Number(report?.passed_scenarios) || 0, label: t('apiTesting.report.passedTestCases') },
+    { key: 'failed', count: Number(report?.failed_scenarios) || 0, label: t('apiTesting.report.failedTestCases') }
   ]
     .filter((segment) => segment.count > 0)
     .map((segment) => ({
